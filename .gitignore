@@ -8,6 +8,14 @@ out/
 dist/
 *.tsbuildinfo
 
+# Python / Backend
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
 # Local editor and system files
 .vscode/
 .idea/
