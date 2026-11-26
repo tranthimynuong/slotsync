@@ -55,12 +55,32 @@ def get_current_user(
 CurrentUserDep = Annotated[User, Depends(get_current_user)]
 
 
-def require_manager(current_user: CurrentUserDep) -> User:
-    if current_user.role != UserRole.MANAGER:
+def require_admin(current_user: CurrentUserDep) -> User:
+    if current_user.role != UserRole.ADMIN:
         raise AppError(
             status.HTTP_403_FORBIDDEN,
             "FORBIDDEN",
-            "Thao tác này chỉ dành cho quản lý.",
+            "Thao tác này chỉ dành cho quản trị viên (Admin).",
+        )
+    return current_user
+
+
+def require_manager(current_user: CurrentUserDep) -> User:
+    if current_user.role not in (UserRole.MANAGER, UserRole.ADMIN, UserRole.TEAM_LEAD):
+        raise AppError(
+            status.HTTP_403_FORBIDDEN,
+            "FORBIDDEN",
+            "Thao tác này dành cho quản lý ca, tổ trưởng hoặc quản trị viên.",
+        )
+    return current_user
+
+
+def require_hr(current_user: CurrentUserDep) -> User:
+    if current_user.role not in (UserRole.HR, UserRole.MANAGER, UserRole.ADMIN):
+        raise AppError(
+            status.HTTP_403_FORBIDDEN,
+            "FORBIDDEN",
+            "Thao tác này dành cho bộ phận Nhân sự (HR), quản lý hoặc quản trị viên.",
         )
     return current_user
 
@@ -75,5 +95,7 @@ def require_employee(current_user: CurrentUserDep) -> User:
     return current_user
 
 
+AdminUserDep = Annotated[User, Depends(require_admin)]
 ManagerUserDep = Annotated[User, Depends(require_manager)]
+HrUserDep = Annotated[User, Depends(require_hr)]
 EmployeeUserDep = Annotated[User, Depends(require_employee)]

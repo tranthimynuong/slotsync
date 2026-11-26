@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from fastapi import status
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.errors import AppError
@@ -469,23 +469,87 @@ def serialize_draft(db: Session, draft: ScheduleDraft) -> DraftOut:
     )
 
 
+def serialize_draft_summaries(db: Session, drafts: list[ScheduleDraft]) -> list[DraftSummaryOut]:
+    if not drafts:
+        return []
+    draft_ids = [d.id for d in drafts]
+    scopes = db.execute(select(DraftWeekScope).where(DraftWeekScope.draft_id.in_(draft_ids))).scalars().all()
+    scope_by_draft = {s.draft_id: s for s in scopes}
+    week_starts = {s.week_start for s in scopes}
+
+    cur_versions = db.execute(
+        select(ScheduleVersion).where(
+            ScheduleVersion.week_start.in_(week_starts),
+            ScheduleVersion.is_current.is_(True),
+        )
+    ).scalars().all() if week_starts else []
+    cur_ver_by_week = {v.week_start: v.id for v in cur_versions}
+
+    shortage_rows = db.execute(
+        select(DraftShortage.draft_id, func.coalesce(func.sum(DraftShortage.missing_count), 0))
+        .where(DraftShortage.draft_id.in_(draft_ids))
+        .group_by(DraftShortage.draft_id)
+    ).all()
+    shortage_by_draft = {did: int(cnt) for did, cnt in shortage_rows}
+
+    ot_asgs = db.execute(
+        select(DraftAssignment.id, DraftAssignment.draft_id).where(
+            DraftAssignment.draft_id.in_(draft_ids),
+            DraftAssignment.overtime_minutes > 0,
+        )
+    ).all()
+    ot_asg_ids = [aid for aid, _ in ot_asgs]
+    approved_asg_ids: set[uuid.UUID] = set()
+    if ot_asg_ids:
+        approved_asg_ids = set(
+            db.execute(
+                select(OvertimeConsentRequest.draft_assignment_id).where(
+                    OvertimeConsentRequest.draft_assignment_id.in_(ot_asg_ids),
+                    OvertimeConsentRequest.status == ConsentStatusEnum.APPROVED,
+                )
+            ).scalars().all()
+        )
+    pending_by_draft: dict[uuid.UUID, int] = defaultdict(int)
+    for aid, did in ot_asgs:
+        if aid not in approved_asg_ids:
+            pending_by_draft[did] += 1
+
+    runs = db.execute(
+        select(SolverRun)
+        .where(SolverRun.draft_id.in_(draft_ids))
+        .order_by(SolverRun.started_at.desc())
+    ).scalars().all()
+    last_status_by_draft: dict[uuid.UUID, str] = {}
+    for r in runs:
+        if r.draft_id not in last_status_by_draft:
+            last_status_by_draft[r.draft_id] = r.solver_status.value
+
+    result: list[DraftSummaryOut] = []
+    for d in drafts:
+        sc = scope_by_draft.get(d.id)
+        if not sc:
+            continue
+        cur_vid = cur_ver_by_week.get(sc.week_start)
+        stale = bool(cur_vid and sc.base_schedule_version_id != cur_vid)
+        result.append(
+            DraftSummaryOut(
+                id=d.id,
+                week_start=sc.week_start,
+                revision=d.revision,
+                base_version_id=sc.base_schedule_version_id,
+                leave_request_id=d.leave_request_id,
+                shortage_count=shortage_by_draft.get(d.id, 0),
+                pending_consents=pending_by_draft.get(d.id, 0),
+                stale=stale,
+                solver_status=last_status_by_draft.get(d.id),
+                updated_at=d.updated_at,
+            )
+        )
+    return result
+
+
 def serialize_draft_summary(db: Session, draft: ScheduleDraft) -> DraftSummaryOut:
-    full = serialize_draft(db, draft)
-    pending_consents = sum(
-        1 for a in full.assignments if a.consent_status in ("not_requested", "pending", "rejected")
-    )
-    return DraftSummaryOut(
-        id=full.id,
-        week_start=full.week_start,
-        revision=full.revision,
-        base_version_id=full.base_version_id,
-        leave_request_id=full.leave_request_id,
-        shortage_count=sum(s.missing_count for s in full.shortages),
-        pending_consents=pending_consents,
-        stale=full.stale,
-        solver_status=full.solver.solver_status if full.solver else None,
-        updated_at=full.updated_at,
-    )
+    return serialize_draft_summaries(db, [draft])[0]
 
 
 def create_draft_for_week(
@@ -535,57 +599,73 @@ def create_draft_for_week(
         ).unique().scalars().all()
 
         slot_map: dict[tuple[uuid.UUID, int], DraftRequirementSlot] = {}
+        new_reqs: list[DraftRequirement] = []
+        new_slots: list[DraftRequirementSlot] = []
         for pr in pub_reqs:
-            dr = DraftRequirement(
-                draft_id=draft.id,
-                week_start=week_start,
-                shift_id=pr.shift_id,
-                position_id=pr.position_id,
-                team_id=pr.team_id,
-                starts_at=pr.starts_at,
-                ends_at=pr.ends_at,
-                required_count=pr.required_count,
+            dr_id = uuid.uuid4()
+            new_reqs.append(
+                DraftRequirement(
+                    id=dr_id,
+                    draft_id=draft.id,
+                    week_start=week_start,
+                    shift_id=pr.shift_id,
+                    position_id=pr.position_id,
+                    team_id=pr.team_id,
+                    starts_at=pr.starts_at,
+                    ends_at=pr.ends_at,
+                    required_count=pr.required_count,
+                )
             )
-            db.add(dr)
-            db.flush()
             for slot_num in range(1, pr.required_count + 1):
                 slot = DraftRequirementSlot(
-                    draft_requirement_id=dr.id,
+                    id=uuid.uuid4(),
+                    draft_requirement_id=dr_id,
                     draft_id=draft.id,
                     slot_number=slot_num,
                 )
-                db.add(slot)
-                db.flush()
+                new_slots.append(slot)
                 slot_map[(pr.id, slot_num)] = slot
+        db.add_all(new_reqs)
+        db.flush()
+        db.add_all(new_slots)
+        db.flush()
 
+        new_asgs: list[DraftAssignment] = []
+        new_ot_segs: list[DraftAssignmentOvertimeSegment] = []
         for pa in pub_asgs:
             slot = slot_map.get((pa.published_requirement_id, pa.slot_number))
             if not slot:
                 continue
-            da = DraftAssignment(
-                draft_id=draft.id,
-                requirement_slot_id=slot.id,
-                employee_id=pa.employee_id,
-                starts_at=pa.starts_at,
-                ends_at=pa.ends_at,
-                assigned_team_id=pa.assigned_team_id,
-                home_team_id_snapshot=pa.home_team_id_snapshot,
-                assignment_type=pa.assignment_type,
-                is_locked=(pa.starts_at <= now),
-                source_assignment_id=pa.id,
-                overtime_minutes=pa.overtime_minutes,
+            da_id = uuid.uuid4()
+            new_asgs.append(
+                DraftAssignment(
+                    id=da_id,
+                    draft_id=draft.id,
+                    requirement_slot_id=slot.id,
+                    employee_id=pa.employee_id,
+                    starts_at=pa.starts_at,
+                    ends_at=pa.ends_at,
+                    assigned_team_id=pa.assigned_team_id,
+                    home_team_id_snapshot=pa.home_team_id_snapshot,
+                    assignment_type=pa.assignment_type,
+                    is_locked=(pa.starts_at <= now),
+                    source_assignment_id=pa.id,
+                    overtime_minutes=pa.overtime_minutes,
+                )
             )
-            db.add(da)
-            db.flush()
             for seg in pa.overtime_segments:
-                db.add(
+                new_ot_segs.append(
                     DraftAssignmentOvertimeSegment(
-                        draft_assignment_id=da.id,
+                        draft_assignment_id=da_id,
                         starts_at=seg.starts_at,
                         ends_at=seg.ends_at,
                         minutes=seg.minutes,
                     )
                 )
+        db.add_all(new_asgs)
+        db.flush()
+        if new_ot_segs:
+            db.add_all(new_ot_segs)
     else:
         # Copy from staffing_requirements for shifts in this week if any exist
         week_shifts = db.execute(select(Shift).where(Shift.week_start == week_start)).scalars().all()
@@ -594,28 +674,36 @@ def create_draft_for_week(
             staffing = db.execute(
                 select(StaffingRequirement).where(StaffingRequirement.shift_id.in_(shift_ids))
             ).scalars().all()
+            new_reqs = []
+            new_slots = []
             for sr in staffing:
-                dr = DraftRequirement(
-                    draft_id=draft.id,
-                    week_start=week_start,
-                    source_requirement_id=sr.id,
-                    shift_id=sr.shift_id,
-                    position_id=sr.position_id,
-                    team_id=sr.team_id,
-                    starts_at=sr.starts_at,
-                    ends_at=sr.ends_at,
-                    required_count=sr.required_count,
+                dr_id = uuid.uuid4()
+                new_reqs.append(
+                    DraftRequirement(
+                        id=dr_id,
+                        draft_id=draft.id,
+                        week_start=week_start,
+                        source_requirement_id=sr.id,
+                        shift_id=sr.shift_id,
+                        position_id=sr.position_id,
+                        team_id=sr.team_id,
+                        starts_at=sr.starts_at,
+                        ends_at=sr.ends_at,
+                        required_count=sr.required_count,
+                    )
                 )
-                db.add(dr)
-                db.flush()
                 for slot_num in range(1, sr.required_count + 1):
-                    db.add(
+                    new_slots.append(
                         DraftRequirementSlot(
-                            draft_requirement_id=dr.id,
+                            id=uuid.uuid4(),
+                            draft_requirement_id=dr_id,
                             draft_id=draft.id,
                             slot_number=slot_num,
                         )
                     )
+            db.add_all(new_reqs)
+            db.flush()
+            db.add_all(new_slots)
 
     db.flush()
     _, _, snap_hash = load_scheduling_context(db, drafts=[draft], target_leave_request_id=leave_request_id)
@@ -752,21 +840,17 @@ def run_optimizer_for_drafts(
         slot_lookup = {(s.draft_requirement_id, s.slot_number): s for s in slots}
         req_ctx_by_id = {r.id: r for r in reqs_by_draft.get(d.id, [])}
 
-        # Delete unlocked assignments and old shortages
-        old_unlocked = db.execute(
-            select(DraftAssignment).where(
+        # Bulk delete unlocked assignments and old shortages
+        db.execute(
+            delete(DraftAssignment).where(
                 DraftAssignment.draft_id == d.id,
                 DraftAssignment.is_locked.is_(False),
             )
-        ).scalars().all()
-        for old_a in old_unlocked:
-            db.delete(old_a)
+        )
+        db.execute(delete(DraftShortage).where(DraftShortage.draft_id == d.id))
 
-        old_shortages = db.execute(select(DraftShortage).where(DraftShortage.draft_id == d.id)).scalars().all()
-        for old_sh in old_shortages:
-            db.delete(old_sh)
-        db.flush()
-
+        new_asgs: list[DraftAssignment] = []
+        new_ot_segs: list[DraftAssignmentOvertimeSegment] = []
         for cand in asgs_by_draft.get(d.id, []):
             slot = slot_lookup.get((cand.requirement_id, cand.slot_number))
             emp = emp_by_id.get(cand.employee_id)
@@ -785,34 +869,43 @@ def run_optimizer_for_drafts(
             else:
                 atype = AssignmentType.REGULAR
 
-            da = DraftAssignment(
-                draft_id=d.id,
-                requirement_slot_id=slot.id,
-                employee_id=emp.id,
-                starts_at=cand.starts_at,
-                ends_at=cand.ends_at,
-                assigned_team_id=req_ctx.team_id,
-                home_team_id_snapshot=emp.home_team_id,
-                assignment_type=atype,
-                is_locked=False,
-                overtime_minutes=ot_mins,
+            da_id = uuid.uuid4()
+            new_asgs.append(
+                DraftAssignment(
+                    id=da_id,
+                    draft_id=d.id,
+                    requirement_slot_id=slot.id,
+                    employee_id=emp.id,
+                    starts_at=cand.starts_at,
+                    ends_at=cand.ends_at,
+                    assigned_team_id=req_ctx.team_id,
+                    home_team_id_snapshot=emp.home_team_id,
+                    assignment_type=atype,
+                    is_locked=False,
+                    overtime_minutes=ot_mins,
+                )
             )
-            db.add(da)
-            db.flush()
             for seg_s, seg_e, seg_m in ot_segs:
-                db.add(
+                new_ot_segs.append(
                     DraftAssignmentOvertimeSegment(
-                        draft_assignment_id=da.id,
+                        draft_assignment_id=da_id,
                         starts_at=seg_s,
                         ends_at=seg_e,
                         minutes=seg_m,
                     )
                 )
 
+        if new_asgs:
+            db.add_all(new_asgs)
+            db.flush()
+        if new_ot_segs:
+            db.add_all(new_ot_segs)
+
+        new_shortages: list[DraftShortage] = []
         for req_ctx, s, e, cnt in shortages_by_draft.get(d.id, []):
             slot = slot_lookup.get((req_ctx.id, 1))
             if slot:
-                db.add(
+                new_shortages.append(
                     DraftShortage(
                         draft_id=d.id,
                         requirement_slot_id=slot.id,
@@ -822,6 +915,8 @@ def run_optimizer_for_drafts(
                         reason_code="UNCOVERED",
                     )
                 )
+        if new_shortages:
+            db.add_all(new_shortages)
 
         d.revision += 1
         d.input_snapshot_hash = snap_hash

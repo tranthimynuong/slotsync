@@ -7,9 +7,9 @@ Usage:
 
 from datetime import date, time, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
-from app.core.database import SessionLocal
+from app.core.database import SessionLocal, engine
 from app.core.security import hash_password
 from app.core.time import combine_vn, now_vn, week_start_of
 from app.models import (
@@ -83,23 +83,37 @@ def _days_mask(days: list[int]) -> int:
 
 
 def seed() -> None:
+    # Ensure extended role enum values exist in PostgreSQL before inserting seed users
+    with engine.begin() as conn:
+        for role_val in ("ADMIN", "TEAM_LEAD", "HR"):
+            conn.execute(text(f"ALTER TYPE slotsync.user_role ADD VALUE IF NOT EXISTS '{role_val}'"))
+
     db = SessionLocal()
     try:
         pw_hash = hash_password(DEMO_PASSWORD)
         w0 = week_start_of(now_vn())
         w1 = w0 + timedelta(days=7)
 
-        # 1. Manager account
-        mgr = db.execute(select(User).where(func.lower(User.email) == "manager@slotsync.vn")).scalar_one_or_none()
-        if not mgr:
-            mgr = User(
-                email="manager@slotsync.vn",
-                password_hash=pw_hash,
-                role=UserRole.MANAGER,
-                is_active=True,
-            )
-            db.add(mgr)
-            db.flush()
+        # 1. Admin, Manager, Team Lead, and HR accounts
+        system_accounts = [
+            ("admin@slotsync.vn", UserRole.ADMIN),
+            ("quanly@slotsync.vn", UserRole.MANAGER),
+            ("manager@slotsync.vn", UserRole.MANAGER),
+            ("totruong@slotsync.vn", UserRole.TEAM_LEAD),
+            ("hr@slotsync.vn", UserRole.HR),
+        ]
+        for acct_email, acct_role in system_accounts:
+            existing_u = db.execute(select(User).where(func.lower(User.email) == acct_email)).scalar_one_or_none()
+            if not existing_u:
+                db.add(
+                    User(
+                        email=acct_email,
+                        password_hash=pw_hash,
+                        role=acct_role,
+                        is_active=True,
+                    )
+                )
+        db.flush()
 
         # 2. Teams & 3+3 rotations
         team_by_code: dict[str, Team] = {}

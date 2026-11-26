@@ -1,7 +1,7 @@
 // Kiểu dữ liệu theo hợp đồng API (THIET_KE_API.md). Frontend chỉ đọc/hiển thị,
 // mọi phán quyết ràng buộc (độ phủ, kỹ năng, nghỉ 12 giờ, làm thêm...) đến từ backend.
 
-export type Role = "manager" | "employee";
+export type Role = "admin" | "manager" | "team_lead" | "hr" | "employee";
 export type ShiftType = "day" | "night";
 export type LeaveStatus = "pending" | "approved" | "rejected";
 export type ConsentStatus = "not_required" | "not_requested" | "pending" | "approved" | "rejected";
@@ -362,4 +362,26 @@ export interface PayrollRow {
   allowance: number;
   base_rate: number;
   total: number;
+}
+
+export interface AdminUser {
+  id: string;
+  email: string;
+  role: Role;
+  is_active: boolean;
+  employee_id: string | null;
+  employee_code: string | null;
+  employee_name: string | null;
+  created_at: string;
+}
+
+export interface AdminSummary {
+  total_users: number;
+  active_users: number;
+  inactive_users: number;
+  admins: number;
+  managers: number;
+  team_leads: number;
+  hrs: number;
+  employees: number;
 }

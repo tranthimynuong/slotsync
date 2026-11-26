@@ -1,6 +1,8 @@
 "use client";
 
 import type {
+  AdminSummary,
+  AdminUser,
   ApiErrorBody,
   AppNotification,
   Assignment,
@@ -132,6 +134,20 @@ async function request<T>(
   return data as T;
 }
 
+export interface ActiveRules {
+  rule_mode: string;
+  mode_label: string;
+  min_rest_hours: number;
+  max_shifts_per_week: number;
+  max_consecutive_work_days: number | null;
+  sunday_off: boolean;
+  alternating_saturday_off: boolean;
+  split_shift_enabled: boolean;
+  ot_daily_limit_hours: number;
+  ot_monthly_limit_hours: number;
+  ot_yearly_limit_hours: number;
+}
+
 export interface DashboardData {
   week_start: string;
   published: { version_id: string; number: number; published_at: string } | null;
@@ -140,6 +156,7 @@ export interface DashboardData {
   shortage_count: number;
   pending_leaves: number;
   pending_consents: number;
+  active_rules?: ActiveRules;
   tasks: {
     kind: string;
     severity: "high" | "medium" | "low";
@@ -294,6 +311,21 @@ export const api = {
   markAllNotificationsRead: () => request<{ ok: boolean }>("POST", "/notifications/read-all"),
   solverRuns: () => request<{ items: SolverRun[] }>("GET", "/solver-runs"),
   auditLogs: () => request<{ items: AuditLog[] }>("GET", "/audit-logs"),
+
+  // Admin User Management
+  adminSummary: () => request<AdminSummary>("GET", "/admin/summary"),
+  adminUsers: (params: { q?: string; role?: string; active?: string } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.role) qs.set("role", params.role);
+    if (params.active !== undefined && params.active !== "") qs.set("active", params.active);
+    const s = qs.toString();
+    return request<{ items: AdminUser[] }>("GET", `/admin/users${s ? `?${s}` : ""}`);
+  },
+  createAdminUser: (body: { email: string; password: string; role: "admin" | "manager" | "team_lead" | "hr" | "employee"; is_active?: boolean }) =>
+    request<AdminUser>("POST", "/admin/users", { body }),
+  updateAdminUser: (id: string, body: { role?: "admin" | "manager" | "team_lead" | "hr" | "employee"; is_active?: boolean; password?: string }) =>
+    request<AdminUser>("PATCH", `/admin/users/${id}`, { body }),
 
   // Post-MVP
   timesheets: (weekStart: string) =>

@@ -9,10 +9,11 @@ import { DEMO_PASSWORD } from "@/lib/mock/seed";
 import { Badge } from "@/components/ui";
 
 const DEMO_USERS = [
+  { email: "admin@slotsync.vn", name: "Quản trị hệ thống", role: "Admin" },
   { email: "quanly@slotsync.vn", name: "Nguyễn Hải Đăng", role: "Quản lý ca" },
-  { email: "khoa@slotsync.vn", name: "Trần Minh Khoa (NV015)", role: "KTV · Xin nghỉ" },
-  { email: "hung@slotsync.vn", name: "Lê Văn Hùng (NV024)", role: "KTV · Làm thêm" },
-  { email: "ha@slotsync.vn", name: "Đặng Thu Hà (NV018)", role: "KTV · Chia ca" },
+  { email: "totruong@slotsync.vn", name: "Tổ trưởng sản xuất", role: "Tổ trưởng" },
+  { email: "hr@slotsync.vn", name: "Bộ phận Nhân sự", role: "HR" },
+  { email: "khoa@slotsync.vn", name: "Trần Minh Khoa (NV015)", role: "Nhân viên" },
 ];
 
 export default function LoginPage() {
@@ -25,7 +26,15 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!loading && user) {
-      router.replace(user.role === "manager" ? "/manager" : "/employee");
+      const dest =
+        user.role === "admin"
+          ? "/admin"
+          : user.role === "hr"
+            ? "/manager/people"
+            : user.role === "manager" || user.role === "team_lead"
+              ? "/manager"
+              : "/employee";
+      router.replace(dest);
     }
   }, [user, loading, router]);
 
@@ -36,7 +45,15 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       const me = await login(email, password);
-      router.replace(me.role === "manager" ? "/manager" : "/employee");
+      const dest =
+        me.role === "admin"
+          ? "/admin"
+          : me.role === "hr"
+            ? "/manager/people"
+            : me.role === "manager" || me.role === "team_lead"
+              ? "/manager"
+              : "/employee";
+      router.replace(dest);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Không thể đăng nhập. Thử lại sau.");
     } finally {
@@ -262,40 +279,38 @@ export default function LoginPage() {
             </button>
           </form>
 
-          {API_MODE === "mock" && (
-            <div style={{ borderTop: "1px solid var(--hairline)", paddingTop: 16, display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ fontSize: 12, fontWeight: 500, color: "var(--text-2)" }}>
-                Tài khoản demo nhanh · mật khẩu <span className="mono" style={{ color: "var(--text)", fontWeight: 600 }}>{DEMO_PASSWORD}</span>
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                {DEMO_USERS.map((u) => {
-                  const selected = email === u.email;
-                  return (
-                    <button
-                      key={u.email}
-                      type="button"
-                      className="btn btn--secondary btn--sm"
-                      style={{
-                        justifyContent: "space-between",
-                        borderRadius: "var(--r-thumb)",
-                        minHeight: 38,
-                        borderColor: selected ? "var(--ink)" : undefined,
-                        background: selected ? "var(--surface-muted)" : undefined,
-                      }}
-                      onClick={() => {
-                        setEmail(u.email);
-                        setPassword(DEMO_PASSWORD);
-                        setError(null);
-                      }}
-                    >
-                      <span style={{ fontWeight: 600 }}>{u.name}</span>
-                      <Badge tone={u.email.startsWith("quanly") ? "accent" : "neutral"}>{u.role}</Badge>
-                    </button>
-                  );
-                })}
-              </div>
+          <div style={{ borderTop: "1px solid var(--hairline)", paddingTop: 16, display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ fontSize: 12, fontWeight: 500, color: "var(--text-2)" }}>
+              Tài khoản demo nhanh · mật khẩu <span className="mono" style={{ color: "var(--text)", fontWeight: 600 }}>{DEMO_PASSWORD}</span>
             </div>
-          )}
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {DEMO_USERS.map((u) => {
+                const selected = email === u.email;
+                return (
+                  <button
+                    key={u.email}
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    style={{
+                      justifyContent: "space-between",
+                      borderRadius: "var(--r-thumb)",
+                      minHeight: 38,
+                      borderColor: selected ? "var(--ink)" : undefined,
+                      background: selected ? "var(--surface-muted)" : undefined,
+                    }}
+                    onClick={() => {
+                      setEmail(u.email);
+                      setPassword(DEMO_PASSWORD);
+                      setError(null);
+                    }}
+                  >
+                    <span style={{ fontWeight: 600 }}>{u.name}</span>
+                    <Badge tone={u.email.startsWith("quanly") ? "accent" : "neutral"}>{u.role}</Badge>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </section>
       </div>
     </div>

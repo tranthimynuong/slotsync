@@ -255,3 +255,108 @@ def test_greedy_baseline_runs_cleanly():
     assert res.objective_metrics is not None
     assert res.objective_metrics.shortage_person_minutes == 0
     assert len(res.assignments) == 2
+
+
+def test_8h_4crew_max_4_consecutive_days_and_rest_2_after_shift1():
+    """In shift_8h_4crew mode: after 4 consecutive days of Ca 1, must rest 2 full days (d+1 & d+2 off)."""
+    ws = date(2026, 11, 23)  # Monday
+    team_a = uuid.uuid4()
+    pos_op = uuid.uuid4()
+    qual_op = uuid.uuid4()
+
+    # Employee just finished 4 consecutive days of Ca 1 (Nov 19, 20, 21, 22)
+    prev_4_days = [
+        Interval(combine_vn(date(2026, 11, 19 + i), time(6, 0)), combine_vn(date(2026, 11, 19 + i), time(14, 0)))
+        for i in range(4)
+    ]
+    emp = _make_emp(
+        "NV001",
+        team_a,
+        qual_op,
+        work_days=[1, 2, 3, 4, 5, 6, 7],
+        week_start=ws,
+        external_assignments=prev_4_days,
+    )
+    reqs = []
+    for offset in range(4):  # Nov 23, 24, 25, 26
+        d = ws + timedelta(days=offset)
+        s = combine_vn(d, time(6, 0))
+        reqs.append(
+            RequirementContext(
+                id=uuid.uuid4(),
+                shift_id=uuid.uuid4(),
+                position_id=pos_op,
+                position_code="OPERATOR",
+                team_id=team_a,
+                team_code="A",
+                shift_type="DAY",
+                starts_at=s,
+                ends_at=s + timedelta(hours=8),
+                week_start=ws,
+                required_count=1,
+                required_qualification_ids={qual_op},
+            )
+        )
+
+    res = solve_cp_sat(
+        requirements=reqs,
+        employees=[emp],
+        limits=ConstraintLimits(rule_mode="shift_8h_4crew"),
+    )
+    assert res.solver_status == "OPTIMAL"
+    worked_days = {a.starts_at.date() for a in res.assignments}
+    # Nov 23 and Nov 24 MUST be off (2 rest days after 4-day Ca 1 block); Nov 25 & 26 allowed
+    assert date(2026, 11, 23) not in worked_days
+    assert date(2026, 11, 24) not in worked_days
+    assert date(2026, 11, 25) in worked_days
+
+
+def test_12h_sunday_off_and_alternating_saturday():
+    """In shift_12h_alt_sat mode: Sunday is always off, and employee cannot work two consecutive Saturdays."""
+    ws = date(2026, 11, 23)  # Monday; Saturday = 2026-11-28, Sunday = 2026-11-29
+    prev_sat = date(2026, 11, 21)
+    team_a = uuid.uuid4()
+    pos_op = uuid.uuid4()
+    qual_op = uuid.uuid4()
+
+    # Employee already worked previous Saturday (2026-11-21) -> must get 2026-11-28 Saturday off + Sunday off
+    emp = _make_emp(
+        "NV001",
+        team_a,
+        qual_op,
+        work_days=[1, 2, 3, 4, 5, 6, 7],
+        week_start=ws,
+        external_assignments=[Interval(combine_vn(prev_sat, time(7, 0)), combine_vn(prev_sat, time(19, 0)))],
+    )
+    reqs = []
+    for offset in (4, 5, 6):  # Fri, Sat, Sun
+        d = ws + timedelta(days=offset)
+        s = combine_vn(d, time(7, 0))
+        reqs.append(
+            RequirementContext(
+                id=uuid.uuid4(),
+                shift_id=uuid.uuid4(),
+                position_id=pos_op,
+                position_code="OPERATOR",
+                team_id=team_a,
+                team_code="A",
+                shift_type="DAY",
+                starts_at=s,
+                ends_at=s + timedelta(hours=12),
+                week_start=ws,
+                required_count=1,
+                required_qualification_ids={qual_op},
+            )
+        )
+
+    res = solve_cp_sat(
+        requirements=reqs,
+        employees=[emp],
+        limits=ConstraintLimits(rule_mode="shift_12h_alt_sat"),
+    )
+    assert res.solver_status == "OPTIMAL"
+    worked_weekdays = {a.starts_at.weekday() for a in res.assignments}
+    assert 4 in worked_weekdays  # Friday allowed
+    assert 5 not in worked_weekdays  # Consecutive Saturday blocked
+    assert 6 not in worked_weekdays  # Sunday blocked
+

@@ -2,7 +2,7 @@ import time
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from ortools.sat.python import cp_model
 
@@ -12,6 +12,7 @@ from app.core.time import (
     intervals_overlap,
     midpoint,
     split_by_local_day,
+    to_vn,
     week_start_of,
 )
 from app.services.constraints import (
@@ -21,6 +22,7 @@ from app.services.constraints import (
     Interval,
     RequirementContext,
     check_single_candidate_violations,
+    classify_8h_shift_slot,
     compute_overtime_segments,
     compute_requirement_shortages,
     has_required_qualifications,
@@ -259,6 +261,111 @@ def solve_cp_sat(
         for y, terms in year_terms.items():
             base_ot = emp.ot_minutes_by_year.get(y, 0)
             model.add(sum(v * m for v, m in terms) <= max(0, lim.ot_yearly_limit_minutes - base_ot))
+
+    # 5b. Shift-mode rest rules (8h 4-crew & 12h Sunday off + alternating Saturday)
+    if lim.max_consecutive_work_days or lim.sunday_off or lim.alternating_saturday_off or lim.rule_mode == "shift_8h_4crew":
+        all_req_dates = sorted({to_vn(r.starts_at).date() for r in requirements})
+        if all_req_dates:
+            min_d = all_req_dates[0] - timedelta(days=7)
+            max_d = all_req_dates[-1] + timedelta(days=2)
+            span_days = [min_d + timedelta(days=i) for i in range((max_d - min_d).days + 1)]
+
+            for emp in employees:
+                emp_items = vars_by_emp.get(emp.id, [])
+                vars_on_day: dict[date, list[cp_model.IntVar]] = defaultdict(list)
+                vars_on_day_slot: dict[tuple[date, str], list[cp_model.IntVar]] = defaultdict(list)
+
+                for var, opt, _ in emp_items:
+                    d = to_vn(opt.starts_at).date()
+                    if lim.sunday_off and d.weekday() == 6:
+                        model.add(var == 0)
+                        continue
+                    vars_on_day[d].append(var)
+                    if lim.rule_mode == "shift_8h_4crew":
+                        vars_on_day_slot[(d, classify_8h_shift_slot(opt.starts_at))].append(var)
+
+                fixed_days: set[date] = set()
+                fixed_day_slots: set[tuple[date, str]] = set()
+                for iv in [*emp.external_assignments, *locked_intervals_by_emp.get(emp.id, [])]:
+                    d = to_vn(iv.starts_at).date()
+                    fixed_days.add(d)
+                    if lim.rule_mode == "shift_8h_4crew":
+                        fixed_day_slots.add((d, classify_8h_shift_slot(iv.starts_at)))
+
+                works_day: dict[date, cp_model.LinearExprT] = {}
+                for d in span_days:
+                    if d in fixed_days:
+                        works_day[d] = 1
+                    elif d in vars_on_day:
+                        wvar = model.new_bool_var(f"wd_{emp.code}_{d.isoformat()}")
+                        for v in vars_on_day[d]:
+                            model.add(wvar >= v)
+                        model.add(wvar <= sum(vars_on_day[d]))
+                        works_day[d] = wvar
+                    else:
+                        works_day[d] = 0
+
+                # Max consecutive work days (e.g., 4 days on -> at least 1 day off)
+                if lim.max_consecutive_work_days:
+                    k = lim.max_consecutive_work_days
+                    for i in range(len(span_days) - k):
+                        window = [works_day[span_days[i + j]] for j in range(k + 1)]
+                        if any(not isinstance(w, int) for w in window):
+                            model.add(sum(window) <= k)
+
+                # 12h alternating Saturday off: cannot work two consecutive Saturdays
+                if lim.alternating_saturday_off:
+                    for d in span_days:
+                        if d.weekday() == 5:
+                            next_sat = d + timedelta(days=7)
+                            if next_sat in works_day:
+                                w1, w2 = works_day[d], works_day[next_sat]
+                                if not (isinstance(w1, int) and isinstance(w2, int)):
+                                    model.add(w1 + w2 <= 1)
+
+                # 8h 4-crew: Ca 1 & Ca 3 -> nghỉ 2 ngày; Ca 2 -> nghỉ 1 ngày
+                if lim.rule_mode == "shift_8h_4crew":
+                    slots_8h = ("SHIFT_1", "SHIFT_2", "SHIFT_3")
+                    works_slot: dict[tuple[date, str], cp_model.LinearExprT] = {}
+                    for d in span_days:
+                        for sl in slots_8h:
+                            if (d, sl) in fixed_day_slots:
+                                works_slot[(d, sl)] = 1
+                            elif (d, sl) in vars_on_day_slot:
+                                svar = model.new_bool_var(f"ws_{emp.code}_{d.isoformat()}_{sl}")
+                                for v in vars_on_day_slot[(d, sl)]:
+                                    model.add(svar >= v)
+                                model.add(svar <= sum(vars_on_day_slot[(d, sl)]))
+                                works_slot[(d, sl)] = svar
+                            else:
+                                works_slot[(d, sl)] = 0
+
+                    for d in span_days:
+                        d1 = d + timedelta(days=1)
+                        d2 = d + timedelta(days=2)
+                        # Transition rest between different shift slots
+                        for sl_a in slots_8h:
+                            wa = works_slot[(d, sl_a)]
+                            rest_days = 2 if sl_a in ("SHIFT_1", "SHIFT_3") else 1
+                            for sl_b in slots_8h:
+                                if sl_b == sl_a:
+                                    continue
+                                if d1 in works_day:
+                                    wb1 = works_slot[(d1, sl_b)]
+                                    if not (isinstance(wa, int) and isinstance(wb1, int)):
+                                        model.add(wa + wb1 <= 1)
+                                if rest_days >= 2 and d2 in works_day:
+                                    wb2 = works_slot[(d2, sl_b)]
+                                    if not (isinstance(wa, int) and isinstance(wb2, int)):
+                                        model.add(wa + wb2 <= 1)
+
+                        # After 4 consecutive days of SHIFT_1 or SHIFT_3, enforce 2 full rest days (d+1 & d+2 off)
+                        if all((d - timedelta(days=j)) in works_day for j in range(4)) and d2 in works_day:
+                            for sl_2rest in ("SHIFT_1", "SHIFT_3"):
+                                block4 = [works_slot[(d - timedelta(days=j), sl_2rest)] for j in range(4)]
+                                if any(not isinstance(x, int) for x in [*block4, works_day[d1], works_day[d2]]):
+                                    model.add(sum(block4) + works_day[d1] <= 4)
+                                    model.add(sum(block4) + works_day[d2] <= 4)
 
     # 6. Lexicographic-style weighted objective (minimize)
     # Priority:

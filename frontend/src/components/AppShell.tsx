@@ -52,18 +52,18 @@ const BRANCH_LABELS: Record<Branch, { title: string; short: string; desc: string
 };
 
 const QUICK_ACCOUNTS = [
+  { email: "admin@slotsync.vn", label: "Quản trị hệ thống", role: "Admin" },
   { email: "quanly@slotsync.vn", label: "Nguyễn Hải Đăng", role: "Quản lý" },
   { email: "khoa@slotsync.vn", label: "Trần Minh Khoa (NV015)", role: "Người xin nghỉ" },
   { email: "hung@slotsync.vn", label: "Lê Văn Hùng (NV024)", role: "Nhận làm thêm 01:00–07:00" },
   { email: "ha@slotsync.vn", label: "Đặng Thu Hà (NV018)", role: "Nhận đoạn 19:00–01:00" },
-  { email: "bao@slotsync.vn", label: "Phạm Quốc Bảo (NV017)", role: "Thay trọn ca (Nhánh 1)" },
 ];
 
 export function AppShell({
   role,
   children,
 }: {
-  role: "manager" | "employee";
+  role: "admin" | "manager" | "employee";
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -166,10 +166,26 @@ export function AppShell({
     },
   ];
 
-  const groups = role === "manager" ? managerGroups : employeeGroups;
+  const adminGroups: NavGroup[] = [
+    {
+      label: "Quản trị hệ thống",
+      items: [
+        { href: "/admin", label: "Người dùng & phân quyền", icon: <Users size={16} strokeWidth={1.75} /> },
+      ],
+    },
+    {
+      label: "Điều hành ca",
+      items: [
+        { href: "/manager", label: "Tổng quan ca", icon: <LayoutDashboard size={16} strokeWidth={1.75} /> },
+        { href: "/manager/schedule", label: "Lịch tuần", icon: <Calendar size={16} strokeWidth={1.75} /> },
+      ],
+    },
+  ];
+
+  const groups = role === "admin" ? adminGroups : role === "manager" ? managerGroups : employeeGroups;
 
   const isActive = (href: string) => {
-    if (href === "/manager" || href === "/employee") return pathname === href;
+    if (href === "/admin" || href === "/manager" || href === "/employee") return pathname === href;
     return pathname === href || pathname.startsWith(`${href}/`);
   };
 
@@ -202,7 +218,7 @@ export function AppShell({
       const me = await login(email, DEMO_PASSWORD);
       setDemoOpen(false);
       toast(`Đang xem với tài khoản ${me.name}`, "info");
-      router.push(me.role === "manager" ? "/manager" : "/employee");
+      router.push(me.role === "admin" ? "/admin" : me.role === "manager" ? "/manager" : "/employee");
     } catch (e: unknown) {
       toast((e as Error).message, "error");
     }

@@ -13,9 +13,13 @@ Thiết kế này dựa trên [kế hoạch MVP](KE_HOACH.md), [mô hình dữ l
 
 | Method và route sau `/api/v1` | Quyền | Nội dung |
 |---|---|---|
-| `POST /auth/login` | Công khai | Nhận `email`, `password`. Trả `access_token`, `token_type`, `expires_in` và thông tin vai trò |
+| `POST /auth/login` | Công khai | Nhận `email`, `password`. Trả `access_token`, `token_type`, `expires_in` và thông tin vai trò (`admin` / `manager` / `team_lead` / `hr` / `employee`) |
 | `GET /auth/me` | Đã đăng nhập | Trả `user_id`, `role`, `employee_id` nếu có |
-| `GET, POST /teams`, `/employees`, `/positions` | Quản lý | Đọc danh sách hoặc tạo tổ, hồ sơ nhân viên và vị trí |
+| `GET /admin/summary` | Admin | Thống kê tổng tài khoản, đang hoạt động, đã khóa và phân bố theo 5 vai trò |
+| `GET, POST /admin/users` | Admin | Danh sách (lọc `q`, `role`, `active`) hoặc tạo tài khoản mới kèm mật khẩu băm Argon2 |
+| `PATCH /admin/users/{id}` | Admin | Đổi vai trò (`admin` / `manager` / `team_lead` / `hr` / `employee`), khóa/mở khóa hoặc đặt lại mật khẩu (chặn tự khóa/tự hạ quyền) |
+| `GET /dashboard?week_start=...` | Quản lý / Tổ trưởng / Admin | Tổng quan tuần: phiên bản công bố, bản nháp, số ca thiếu, đơn nghỉ/OT chờ, danh sách `tasks` cần xử lý và `active_rules` CP-SAT |
+| `GET, POST /teams`, `/employees`, `/positions` | HR / Quản lý / Admin | Đọc danh sách hoặc tạo tổ, hồ sơ nhân viên và vị trí |
 | `PATCH /teams/{id}`, `/employees/{id}`, `/positions/{id}` | Quản lý | Sửa cấu hình tổ, hồ sơ hoặc vị trí |
 | `PUT /employees/{id}/qualifications`, `/work-plan` | Quản lý | Thay danh sách năng lực hoặc khoảng làm việc bình thường. Với `work-plan`, truyền `week_start` và chỉ thay dữ liệu trong tuần đó |
 | `GET, POST /shifts` | Quản lý | Danh sách theo tuần hoặc tạo ca với `shift_type`, `starts_at`, `ends_at` |

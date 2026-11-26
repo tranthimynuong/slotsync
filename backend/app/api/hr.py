@@ -10,7 +10,7 @@ from app.core.database import DbSessionDep
 from app.core.errors import AppError
 from app.core.security import hash_password
 from app.core.time import ensure_monday, now_vn, week_start_of
-from app.deps.auth import require_manager
+from app.deps.auth import require_hr
 from app.models import (
     Employee,
     EmployeeQualification,
@@ -47,7 +47,7 @@ from app.schemas.hr import (
     WorkPlanPut,
 )
 
-router = APIRouter(tags=["hr"], dependencies=[Depends(require_manager)])
+router = APIRouter(tags=["hr"], dependencies=[Depends(require_hr)])
 
 
 def _days_mask_from_list(work_days: list[int]) -> int:
@@ -231,16 +231,23 @@ def update_position(position_id: uuid.UUID, payload: PositionUpdate, db: DbSessi
     return PositionOut(id=pos.id, code=pos.code, name=pos.name, description=pos.description, required_certs=[])
 
 
-def _serialize_employee(db: DbSessionDep, emp: Employee) -> EmployeeOut:
+def _serialize_employee(
+    db: DbSessionDep,
+    emp: Employee,
+    ot_totals: dict[uuid.UUID, tuple[int, int]] | None = None,
+) -> EmployeeOut:
     home_team_id = None
     for m in sorted(emp.memberships, key=lambda x: x.valid_from, reverse=True):
         if m.is_home_team and m.valid_to is None:
             home_team_id = m.team_id
             break
-    now_d = now_vn().date()
-    ot_rows = db.execute(select(OvertimeHistory).where(OvertimeHistory.employee_id == emp.id)).scalars().all()
-    ot_month = sum(r.overtime_minutes for r in ot_rows if r.local_date.year == now_d.year and r.local_date.month == now_d.month)
-    ot_year = sum(r.overtime_minutes for r in ot_rows if r.local_date.year == now_d.year)
+    if ot_totals is not None:
+        ot_month, ot_year = ot_totals.get(emp.id, (0, 0))
+    else:
+        now_d = now_vn().date()
+        ot_rows = db.execute(select(OvertimeHistory).where(OvertimeHistory.employee_id == emp.id)).scalars().all()
+        ot_month = sum(r.overtime_minutes for r in ot_rows if r.local_date.year == now_d.year and r.local_date.month == now_d.month)
+        ot_year = sum(r.overtime_minutes for r in ot_rows if r.local_date.year == now_d.year)
     return EmployeeOut(
         id=emp.id,
         code=emp.employee_code,
@@ -283,7 +290,19 @@ def list_employees(
     if active is not None:
         stmt = stmt.where(Employee.status == (EmployeeStatus.ACTIVE if active else EmployeeStatus.INACTIVE))
     emps = db.execute(stmt).unique().scalars().all()
-    items = [_serialize_employee(db, e) for e in emps]
+
+    now_d = now_vn().date()
+    ot_rows = db.execute(select(OvertimeHistory)).scalars().all()
+    ot_totals: dict[uuid.UUID, list[int]] = {}
+    for r in ot_rows:
+        if r.local_date.year == now_d.year:
+            pair = ot_totals.setdefault(r.employee_id, [0, 0])
+            pair[1] += r.overtime_minutes
+            if r.local_date.month == now_d.month:
+                pair[0] += r.overtime_minutes
+    ot_map = {k: (v[0], v[1]) for k, v in ot_totals.items()}
+
+    items = [_serialize_employee(db, e, ot_map) for e in emps]
     if q:
         ql = q.lower()
         items = [e for e in items if ql in e.code.lower() or ql in e.name.lower()]

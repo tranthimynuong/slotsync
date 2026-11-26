@@ -86,11 +86,44 @@ class Violation:
 
 @dataclass
 class ConstraintLimits:
+    rule_mode: str = settings.shift_rule_mode  # default | shift_8h_4crew | shift_12h_alt_sat
     min_rest_minutes: int = settings.min_rest_minutes
     max_shifts_per_week: int = settings.max_shifts_per_week
     ot_daily_limit_minutes: int = settings.ot_daily_limit_minutes
     ot_monthly_limit_minutes: int = settings.ot_monthly_limit_minutes
     ot_yearly_limit_minutes: int = settings.ot_yearly_limit_minutes
+    max_consecutive_work_days: int | None = None
+    sunday_off: bool = False
+    alternating_saturday_off: bool = False
+
+    def __post_init__(self) -> None:
+        if self.rule_mode == "shift_8h_4crew":
+            if self.max_consecutive_work_days is None:
+                self.max_consecutive_work_days = 4
+            if self.min_rest_minutes == 720:
+                self.min_rest_minutes = 480  # 8h shift cycle
+            if self.max_shifts_per_week == 4:
+                self.max_shifts_per_week = 6
+        elif self.rule_mode == "shift_12h_alt_sat":
+            self.sunday_off = True
+            self.alternating_saturday_off = True
+            if self.max_shifts_per_week == 4:
+                self.max_shifts_per_week = 6
+
+
+def classify_8h_shift_slot(starts_at: datetime) -> str:
+    """Classify an 8h shift by local start hour: Ca 1 (05-12), Ca 2 (12-20), Ca 3 (20-05)."""
+    hour = to_vn(starts_at).hour
+    if 5 <= hour < 12:
+        return "SHIFT_1"
+    if 12 <= hour < 20:
+        return "SHIFT_2"
+    return "SHIFT_3"
+
+
+def required_rest_days_after_8h_shift(shift_slot: str) -> int:
+    """Ca 1 & Ca 3 -> nghỉ 2 ngày; Ca 2 -> nghỉ 1 ngày."""
+    return 2 if shift_slot in ("SHIFT_1", "SHIFT_3") else 1
 
 
 def has_required_qualifications(

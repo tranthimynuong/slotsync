@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     solver_time_limit_seconds: float = 10.0
+    shift_rule_mode: str = "default"  # default | shift_8h_4crew | shift_12h_alt_sat
     min_rest_minutes: int = 720
     max_shifts_per_week: int = 4
     ot_daily_limit_minutes: int = 240

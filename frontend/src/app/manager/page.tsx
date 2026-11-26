@@ -526,6 +526,30 @@ export default function ManagerOverviewPage() {
 
               <div className="panel">
                 <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 600 }}>Quy tắc xếp lịch (CP-SAT)</span>
+                    <Badge tone="ok">{data.active_rules?.rule_mode ?? "default"}</Badge>
+                  </div>
+                  <div style={{ fontSize: 12.5, color: "var(--text-2)", lineHeight: 1.5 }}>
+                    {data.active_rules?.mode_label ?? "Ca 12h tiêu chuẩn (tối đa 4 ca/tuần, nghỉ ≥12h)"}
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    <Badge tone="neutral">Nghỉ ≥ {data.active_rules?.min_rest_hours ?? 12}h</Badge>
+                    <Badge tone="neutral">Tối đa {data.active_rules?.max_shifts_per_week ?? 4} ca/tuần</Badge>
+                    {data.active_rules?.max_consecutive_work_days && (
+                      <Badge tone="accent">≤ {data.active_rules.max_consecutive_work_days} ngày liên tiếp</Badge>
+                    )}
+                    {data.active_rules?.sunday_off && <Badge tone="accent">Nghỉ CN</Badge>}
+                    {data.active_rules?.alternating_saturday_off && <Badge tone="accent">T7 cách tuần</Badge>}
+                    <Badge tone="neutral">
+                      OT ≤ {data.active_rules?.ot_daily_limit_hours ?? 4}h/ngày · {data.active_rules?.ot_monthly_limit_hours ?? 40}h/tháng
+                    </Badge>
+                  </div>
+                </div>
+              </div>
+
+              <div className="panel">
+                <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                   <div style={{ fontSize: 13.5, fontWeight: 600 }}>Thao tác nhanh</div>
                   <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                     <Link href={`/manager/setup?week=${weekStart}`} className="btn btn--secondary btn--sm" style={{ justifyContent: "space-between" }}>

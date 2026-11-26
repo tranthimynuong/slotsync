@@ -4,7 +4,7 @@
 
 ## Triển khai
 
-1. Tạo dự án Supabase dành cho phát triển. Mở SQL Editor và chạy toàn bộ migration một lần trên database chưa có schema `slotsync`. Dùng một phương thức áp migration cho mỗi môi trường để tránh chạy lại cùng script.
+1. Tạo dự án Supabase dành cho phát triển. Mở SQL Editor và chạy toàn bộ migration nền [20261126000100_slotsync.sql](supabase/migrations/20261126000100_slotsync.sql) và migration bổ sung vai trò Admin [20261127000100_add_admin_role.sql](supabase/migrations/20261127000100_add_admin_role.sql). Dùng một phương thức áp migration cho mỗi môi trường để tránh chạy lại cùng script.
 2. Trong Dashboard, mở **Connect**. Dùng **Direct connection** cho migration hoặc FastAPI nếu môi trường hỗ trợ kết nối trực tiếp. Trên mạng chỉ có IPv4, dùng **Session pooler** cổng 5432. Với SQLAlchemy và psycopg 3, đặt `DATABASE_URL` ở backend, dùng tiền tố `postgresql+psycopg://` và thêm `sslmode=require` cho môi trường Supabase. [Hướng dẫn kết nối PostgreSQL của Supabase](https://supabase.com/docs/guides/database/connecting-to-postgres)
 3. Khai báo schema `slotsync` trong model SQLAlchemy. Next.js gọi FastAPI. FastAPI tiếp tục xác thực bằng bảng `slotsync.users` và hợp đồng Bearer hiện tại. Giữ schema `slotsync` ngoài danh sách schema được Data API công khai. Connection string chỉ dùng phía backend. [Bảo vệ dữ liệu trên Supabase](https://supabase.com/docs/guides/database/secure-data)
 4. Migration nạp hai mẫu ca, hai vị trí và danh mục kỹ năng mẫu. Script seed của backend sẽ tạo tài khoản đã băm mật khẩu, tổ, nhân viên, ca thực tế và lịch đã công bố để demo.

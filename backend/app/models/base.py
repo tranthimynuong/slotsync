@@ -12,7 +12,10 @@ class Base(DeclarativeBase):
 
 
 class UserRole(str, enum.Enum):
+    ADMIN = "ADMIN"
     MANAGER = "MANAGER"
+    TEAM_LEAD = "TEAM_LEAD"
+    HR = "HR"
     EMPLOYEE = "EMPLOYEE"
 
 

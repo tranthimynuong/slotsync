@@ -24,8 +24,6 @@ from app.models import (
     DraftShortage,
     DraftStatus,
     DraftWeekScope,
-    LeaveRequest,
-    LeaveStatus,
     OvertimeConsentEvent,
     OvertimeConsentRequest,
     PublishedAssignment,
@@ -68,9 +66,10 @@ from app.services.scheduler import (
     publish_drafts_atomic,
     run_optimizer_for_drafts,
     serialize_draft,
-    serialize_draft_summary,
+    serialize_draft_summaries,
     validate_draft_for_publish,
 )
+from app.viewmodels import DashboardViewModel
 
 router = APIRouter(tags=["scheduling"], dependencies=[Depends(require_manager)])
 
@@ -121,43 +120,7 @@ def _serialize_version(db: DbSessionDep, ver: ScheduleVersion) -> dict:
 
 @router.get("/dashboard")
 def get_dashboard(week_start: Annotated[date, Query()], db: DbSessionDep) -> dict:
-    ensure_monday(week_start)
-    ver = db.execute(
-        select(ScheduleVersion).where(
-            ScheduleVersion.week_start == week_start,
-            ScheduleVersion.is_current.is_(True),
-        )
-    ).scalar_one_or_none()
-    shifts = db.execute(select(Shift.id).where(Shift.week_start == week_start)).scalars().all()
-    drafts = db.execute(
-        select(ScheduleDraft)
-        .join(DraftWeekScope, DraftWeekScope.draft_id == ScheduleDraft.id)
-        .where(
-            DraftWeekScope.week_start == week_start,
-            ScheduleDraft.status != DraftStatus.ARCHIVED,
-        )
-        .order_by(ScheduleDraft.updated_at.desc())
-    ).scalars().all()
-    summaries = [serialize_draft_summary(db, d) for d in drafts]
-    pending_leaves = db.execute(select(LeaveRequest).where(LeaveRequest.status == LeaveStatus.PENDING)).scalars().all()
-    pending_consents = db.execute(
-        select(OvertimeConsentRequest).where(OvertimeConsentRequest.status == ConsentStatusEnum.PENDING)
-    ).scalars().all()
-
-    return {
-        "week_start": week_start.isoformat(),
-        "published": (
-            {"version_id": str(ver.id), "number": ver.version_number, "published_at": ver.published_at.isoformat()}
-            if ver
-            else None
-        ),
-        "has_shifts": len(shifts) > 0,
-        "drafts": [s.model_dump(mode="json") for s in summaries],
-        "shortage_count": sum(s.shortage_count for s in summaries),
-        "pending_leaves": len(pending_leaves),
-        "pending_consents": len(pending_consents),
-        "tasks": [],
-    }
+    return DashboardViewModel(db).get_weekly_overview(week_start)
 
 
 @router.get("/schedule-weeks/{week_start}")
@@ -184,7 +147,7 @@ def get_schedule_week(week_start: date, db: DbSessionDep) -> dict:
         "week_start": week_start.isoformat(),
         "input_revision": 1,
         "current_version": _serialize_version(db, ver) if ver else None,
-        "drafts": [serialize_draft_summary(db, d).model_dump(mode="json") for d in drafts],
+        "drafts": [s.model_dump(mode="json") for s in serialize_draft_summaries(db, list(drafts))],
         "shifts": [
             {
                 "id": str(s.id),
@@ -246,7 +209,7 @@ def list_drafts(
         ensure_monday(week_start)
         stmt = stmt.where(DraftWeekScope.week_start == week_start)
     rows = db.execute(stmt).scalars().all()
-    return ItemsResponse(items=[serialize_draft_summary(db, d) for d in rows])
+    return ItemsResponse(items=serialize_draft_summaries(db, list(rows)))
 
 
 @router.get("/schedule-drafts/{draft_id}")
