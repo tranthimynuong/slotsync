@@ -1,0 +1,45 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1370 1250" role="img" aria-labelledby="title">
+<title id="title">SlotSync — Tái lập lịch khi nhân viên xin nghỉ</title>
+<style>
+:root{--bg:#0f172a;--text:#ffffff;--text-muted:#94a3b8;--arrow:#64748b;--primary:#22d3ee;--secondary:#34d399;--tertiary:#a78bfa}
+text{font:14px 'Cascadia Code','DejaVu Sans Mono',monospace;fill:var(--text)} .title{font-size:24px;font-weight:700} .sub,.caption{fill:var(--text-muted)} .caption{font-size:13px;font-weight:700;paint-order:stroke;stroke:var(--bg);stroke-width:6px} .head{font-size:16px;font-weight:700;text-anchor:middle} .msg{text-anchor:middle;paint-order:stroke;stroke:var(--bg);stroke-width:6px;stroke-linejoin:round}
+.frame{fill:none;stroke:var(--arrow);stroke-dasharray:6 5} .line{stroke:var(--arrow);stroke-width:1.5} .primary{stroke:var(--primary)} .secondary{stroke:var(--secondary)} .tertiary{stroke:var(--tertiary)}
+</style>
+<defs><marker id="arrow" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8Z" fill="var(--arrow)"/></marker></defs>
+<rect width="1370" height="1250" fill="var(--bg)"/>
+<text x="30" y="51" class="title">SlotSync · Tái lập lịch khi nhân viên xin nghỉ</text>
+<text x="30" y="82" class="sub">Ca bảo trì 19:00–07:00 đã công bố · Thời gian đi từ trên xuống</text>
+<line x1="150" x2="150" y1="190" y2="1220" class="line" stroke-dasharray="5 6"/>
+<line x1="420" x2="420" y1="190" y2="1220" class="line" stroke-dasharray="5 6"/>
+<line x1="690" x2="690" y1="190" y2="1220" class="line" stroke-dasharray="5 6"/>
+<line x1="960" x2="960" y1="190" y2="1220" class="line" stroke-dasharray="5 6"/>
+<line x1="1230" x2="1230" y1="190" y2="1220" class="line" stroke-dasharray="5 6"/>
+<rect x="30" y="562" width="1310" height="65" rx="8" class="frame"/><text x="45" y="584" class="caption">Nếu không có phương án nhận cả ca hợp lệ</text>
+<rect x="30" y="798" width="1310" height="122" rx="8" class="frame"/><text x="45" y="820" class="caption">Nếu phương án có làm thêm</text>
+<rect x="30" y="980" width="1310" height="225" rx="8" class="frame"/><text x="45" y="1002" class="caption">Khi quản lý yêu cầu công bố</text>
+<text x="45" y="1021" class="caption">Đủ người, đủ xác nhận và lịch còn hợp lệ</text>
+<line x1="30" x2="1340" y1="1120" y2="1120" class="line" stroke-dasharray="6 5"/>
+<text x="45" y="1144" class="caption">Còn thiếu người, thiếu xác nhận hoặc dữ liệu đã đổi</text>
+<rect x="58" y="135" width="184" height="55" rx="8" fill="var(--bg)" class="primary"/><text x="150" y="169" class="head">Nhân viên</text>
+<rect x="328" y="135" width="184" height="55" rx="8" fill="var(--bg)" class="primary"/><text x="420" y="169" class="head">Quản lý</text>
+<rect x="598" y="135" width="184" height="55" rx="8" fill="var(--bg)" class="secondary"/><text x="690" y="169" class="head">FastAPI</text>
+<rect x="868" y="135" width="184" height="55" rx="8" fill="var(--bg)" class="secondary"/><text x="960" y="169" class="head">CP-SAT</text>
+<rect x="1138" y="135" width="184" height="55" rx="8" fill="var(--bg)" class="tertiary"/><text x="1230" y="169" class="head">PostgreSQL</text>
+<line x1="150" x2="690" y1="290" y2="290" class="line"  marker-end="url(#arrow)"/><text x="420" y="280" class="msg">Gửi đơn nghỉ theo khoảng ngày giờ</text>
+<line x1="690" x2="1230" y1="335" y2="335" class="line"  marker-end="url(#arrow)"/><text x="960" y="325" class="msg">Lưu đơn chờ duyệt, tìm ca giao với khoảng nghỉ</text>
+<line x1="690" x2="150" y1="380" y2="380" class="line" stroke-dasharray="7 4" marker-end="url(#arrow)"/><text x="420" y="370" class="msg">Trả trạng thái đơn và ca bị ảnh hưởng</text>
+<line x1="420" x2="690" y1="425" y2="425" class="line"  marker-end="url(#arrow)"/><text x="555" y="415" class="msg">Yêu cầu tái lập lịch từ phiên bản đã công bố</text>
+<line x1="690" x2="1230" y1="470" y2="470" class="line"  marker-end="url(#arrow)"/><text x="960" y="460" class="msg">Đọc lịch, đơn nghỉ, định biên và hạn mức</text>
+<line x1="690" x2="960" y1="515" y2="515" class="line"  marker-end="url(#arrow)"/><text x="825" y="505" class="msg">Khóa ca đã bắt đầu và tìm người nhận cả ca</text>
+<line x1="690" x2="960" y1="610" y2="610" class="line"  marker-end="url(#arrow)"/><text x="825" y="600" class="msg">Thử hai đoạn 19:00–01:00 và 01:00–07:00</text>
+<line x1="960" x2="690" y1="655" y2="655" class="line" stroke-dasharray="7 4" marker-end="url(#arrow)"/><text x="825" y="645" class="msg">Trả phân công và đoạn còn thiếu nếu có</text>
+<line x1="690" x2="1230" y1="710" y2="710" class="line"  marker-end="url(#arrow)"/><text x="960" y="700" class="msg">Lưu bản nháp cùng phiên bản lịch gốc</text>
+<line x1="690" x2="420" y1="755" y2="755" class="line" stroke-dasharray="7 4" marker-end="url(#arrow)"/><text x="555" y="745" class="msg">Hiển thị thay đổi, độ phủ và giờ làm thêm</text>
+<line x1="690" x2="150" y1="850" y2="850" class="line"  marker-end="url(#arrow)"/><text x="420" y="840" class="msg">Yêu cầu người nhận phần làm thêm xác nhận</text>
+<line x1="150" x2="690" y1="895" y2="895" class="line"  marker-end="url(#arrow)"/><text x="420" y="885" class="msg">Gửi phản hồi cho phân công cụ thể</text>
+<line x1="420" x2="690" y1="950" y2="950" class="line"  marker-end="url(#arrow)"/><text x="555" y="940" class="msg">Xác nhận duyệt nghỉ và công bố</text>
+<line x1="690" x2="1230" y1="1045" y2="1045" class="line"  marker-end="url(#arrow)"/><text x="960" y="1035" class="msg">Kiểm tra lại và ghi đơn + lịch trong một giao dịch</text>
+<line x1="690" x2="420" y1="1090" y2="1090" class="line" stroke-dasharray="7 4" marker-end="url(#arrow)"/><text x="555" y="1080" class="msg">Xác nhận lịch mới đã được công bố</text>
+<line x1="690" x2="420" y1="1180" y2="1180" class="line" stroke-dasharray="7 4" marker-end="url(#arrow)"/><text x="555" y="1170" class="msg">Giữ bản nháp, trả lý do cần xử lý</text>
+<text x="30" y="230" class="sub">Nhân viên có thể là người xin nghỉ hoặc người được đề xuất nhận phần làm thêm.</text>
+</svg>

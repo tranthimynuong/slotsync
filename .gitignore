@@ -1,0 +1,15 @@
+# Local configuration and generated files
+.env
+.env.*
+!.env.example
+node_modules/
+.next/
+out/
+dist/
+*.tsbuildinfo
+
+# Local editor and system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
