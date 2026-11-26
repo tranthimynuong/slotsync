@@ -4,25 +4,27 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  AlertTriangle,
   Bell,
+  Building2,
   Calendar,
   CalendarCheck,
   CalendarClock,
+  ChevronRight,
   Clock,
   FileCheck2,
+  FlaskConical,
   GitBranch,
   History,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
   RefreshCw,
   Sliders,
-  Sparkles,
   Users,
   Wallet,
   X,
-  FlaskConical,
-  AlertTriangle,
 } from "lucide-react";
 import { API_MODE, api, demo } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -42,11 +44,11 @@ interface NavGroup {
   items: NavItem[];
 }
 
-const BRANCH_LABELS: Record<Branch, { title: string; desc: string }> = {
-  1: { title: "Nhánh 1 — Thay trọn ca", desc: "Phạm Quốc Bảo đủ điều kiện nhận trọn ca đêm 19:00–07:00." },
-  2: { title: "Nhánh 2 — Chia ca & làm thêm", desc: "Đặng Thu Hà (19:00–01:00) + Lê Văn Hùng (01:00–07:00, làm thêm 6 giờ chờ đồng ý)." },
-  3: { title: "Nhánh 3 — Thiếu đoạn 01:00–07:00", desc: "Lê Văn Hùng đã nghỉ phép → thiếu 1 kỹ thuật viên đoạn 01:00–07:00." },
-  4: { title: "Nhánh 4 — Bản nháp cũ (Stale)", desc: "Bản nháp tạo từ phiên bản 1, lịch hiện hành đã sang phiên bản 2." },
+const BRANCH_LABELS: Record<Branch, { title: string; short: string; desc: string }> = {
+  1: { title: "Nhánh 1 — Thay trọn ca", short: "Nhánh 1 · Thay trọn ca", desc: "Phạm Quốc Bảo đủ điều kiện nhận trọn ca đêm 19:00–07:00." },
+  2: { title: "Nhánh 2 — Chia ca & làm thêm", short: "Nhánh 2 · Chia ca & OT", desc: "Đặng Thu Hà (19:00–01:00) + Lê Văn Hùng (01:00–07:00, làm thêm 6 giờ chờ đồng ý)." },
+  3: { title: "Nhánh 3 — Thiếu đoạn 01:00–07:00", short: "Nhánh 3 · Thiếu người", desc: "Lê Văn Hùng đã nghỉ phép, thiếu 1 kỹ thuật viên đoạn 01:00–07:00." },
+  4: { title: "Nhánh 4 — Bản nháp cũ (Stale)", short: "Nhánh 4 · Bản nháp cũ", desc: "Bản nháp tạo từ phiên bản 1, lịch hiện hành đã sang phiên bản 2." },
 };
 
 const QUICK_ACCOUNTS = [
@@ -113,53 +115,53 @@ export function AppShell({
 
   const managerGroups: NavGroup[] = [
     {
-      label: "Điều hành ca (MVP)",
+      label: "Điều hành ca",
       items: [
-        { href: "/manager", label: "Tổng quan", icon: <LayoutDashboard size={17} /> },
-        { href: "/manager/schedule", label: "Lịch tuần", icon: <Calendar size={17} /> },
-        { href: "/manager/setup", label: "Ca & định biên", icon: <Sliders size={17} /> },
-        { href: "/manager/people", label: "Nhân viên, tổ & vị trí", icon: <Users size={17} /> },
-        { href: "/manager/leave", label: "Yêu cầu nghỉ", icon: <CalendarClock size={17} /> },
-        { href: "/manager/drafts", label: "Lập & tái lập lịch", icon: <Sparkles size={17} /> },
+        { href: "/manager", label: "Tổng quan", icon: <LayoutDashboard size={16} strokeWidth={1.75} /> },
+        { href: "/manager/schedule", label: "Lịch tuần", icon: <Calendar size={16} strokeWidth={1.75} /> },
+        { href: "/manager/setup", label: "Ca & định biên", icon: <Sliders size={16} strokeWidth={1.75} /> },
+        { href: "/manager/people", label: "Nhân sự & tổ", icon: <Users size={16} strokeWidth={1.75} /> },
+        { href: "/manager/leave", label: "Yêu cầu nghỉ", icon: <CalendarClock size={16} strokeWidth={1.75} /> },
+        { href: "/manager/drafts", label: "Bản nháp & tối ưu", icon: <Layers size={16} strokeWidth={1.75} /> },
       ],
     },
     {
-      label: "Bổ sung sau luồng chính",
+      label: "Theo dõi & lịch sử",
       items: [
-        { href: "/manager/notifications", label: "Thông báo", icon: <Bell size={17} />, badge: unread || undefined },
-        { href: "/manager/rotation", label: "Xem trước chu kỳ", icon: <RefreshCw size={17} /> },
-        { href: "/manager/versions", label: "Lịch sử phiên bản", icon: <GitBranch size={17} /> },
-        { href: "/manager/solver-history", label: "Lịch sử tối ưu", icon: <History size={17} /> },
+        { href: "/manager/notifications", label: "Thông báo", icon: <Bell size={16} strokeWidth={1.75} />, badge: unread || undefined },
+        { href: "/manager/rotation", label: "Chu kỳ xoay ca", icon: <RefreshCw size={16} strokeWidth={1.75} /> },
+        { href: "/manager/versions", label: "Phiên bản lịch", icon: <GitBranch size={16} strokeWidth={1.75} /> },
+        { href: "/manager/solver-history", label: "Lịch sử tối ưu", icon: <History size={16} strokeWidth={1.75} /> },
       ],
     },
     {
-      label: "Giai đoạn sau",
+      label: "Chấm công & lương",
       items: [
-        { href: "/manager/timesheets", label: "Đối soát chấm công", icon: <Clock size={17} /> },
-        { href: "/manager/payroll", label: "Tổng hợp lương theo kỳ", icon: <Wallet size={17} /> },
+        { href: "/manager/timesheets", label: "Đối soát chấm công", icon: <Clock size={16} strokeWidth={1.75} /> },
+        { href: "/manager/payroll", label: "Tổng hợp lương", icon: <Wallet size={16} strokeWidth={1.75} /> },
       ],
     },
   ];
 
   const employeeGroups: NavGroup[] = [
     {
-      label: "Cổng nhân viên (MVP)",
+      label: "Cổng nhân viên",
       items: [
-        { href: "/employee", label: "Lịch của tôi", icon: <Calendar size={17} /> },
-        { href: "/employee/preferences", label: "Nguyện vọng ca", icon: <CalendarCheck size={17} /> },
-        { href: "/employee/leave", label: "Yêu cầu nghỉ của tôi", icon: <CalendarClock size={17} /> },
+        { href: "/employee", label: "Lịch của tôi", icon: <Calendar size={16} strokeWidth={1.75} /> },
+        { href: "/employee/preferences", label: "Nguyện vọng ca", icon: <CalendarCheck size={16} strokeWidth={1.75} /> },
+        { href: "/employee/leave", label: "Đơn nghỉ của tôi", icon: <CalendarClock size={16} strokeWidth={1.75} /> },
         {
           href: "/employee/overtime",
           label: "Xác nhận làm thêm",
-          icon: <FileCheck2 size={17} />,
+          icon: <FileCheck2 size={16} strokeWidth={1.75} />,
           badge: pendingConsents || undefined,
         },
       ],
     },
     {
-      label: "Bổ sung sau luồng chính",
+      label: "Thông tin",
       items: [
-        { href: "/employee/notifications", label: "Thông báo", icon: <Bell size={17} />, badge: unread || undefined },
+        { href: "/employee/notifications", label: "Thông báo", icon: <Bell size={16} strokeWidth={1.75} />, badge: unread || undefined },
       ],
     },
   ];
@@ -181,7 +183,6 @@ export function AppShell({
   const handleSwitchBranch = async (b: Branch) => {
     demo.switchBranch(b);
     setBranch(b);
-    // Đăng nhập lại cùng tài khoản trên DB mới để không bị 401
     if (user?.email) {
       try {
         await login(user.email, DEMO_PASSWORD);
@@ -217,114 +218,195 @@ export function AppShell({
         />
       )}
 
-      <aside className={`app-sidebar ${mobileOpen ? "mobile-open" : ""}`} aria-label="Điều hướng chính">
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <Link href={role === "manager" ? "/manager" : "/employee"} className="brand-mark">
-            <span className="brand-logo">SS</span>
-            <div>
-              <div className="brand-name">SlotSync</div>
-              <div className="brand-sub">{role === "manager" ? "Khu vực Quản lý" : "Cổng Nhân viên"}</div>
-            </div>
-          </Link>
-          <button
-            type="button"
-            className="btn btn--ghost btn--sm mobile-only"
-            onClick={() => setMobileOpen(false)}
-            aria-label="Đóng menu"
-          >
-            <X size={18} />
-          </button>
-        </div>
-
-        <nav style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          {groups.map((g) => (
-            <div key={g.label} className="nav-group">
-              <div className="nav-group__label">{g.label}</div>
-              {g.items.map((it) => (
-                <Link
-                  key={it.href}
-                  href={it.href}
-                  className={`nav-item ${isActive(it.href) ? "active" : ""}`}
-                  onClick={() => setMobileOpen(false)}
-                >
-                  <span className="nav-item__left">
-                    {it.icon}
-                    <span>{it.label}</span>
-                  </span>
-                  {it.badge !== undefined && <span className="nav-badge">{it.badge}</span>}
-                </Link>
-              ))}
-            </div>
-          ))}
-        </nav>
-
-        <div className="sidebar-footer">
-          <div className="user-chip">
-            <span className="user-avatar">{initials}</span>
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {user?.name}
+      <div className="app-sidebar-wrap">
+        <aside className={`app-sidebar ${mobileOpen ? "mobile-open" : ""}`} aria-label="Điều hướng chính">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <Link href={role === "manager" ? "/manager" : "/employee"} className="brand-mark">
+              <span className="brand-logo">SS</span>
+              <div>
+                <div className="brand-name">SlotSync</div>
+                <div className="brand-sub">{role === "manager" ? "Điều hành ca" : "Cổng nhân viên"}</div>
               </div>
-              <div style={{ fontSize: 11.5, color: "var(--text-3)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {user?.email}
+            </Link>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm mobile-only"
+              onClick={() => setMobileOpen(false)}
+              aria-label="Đóng menu"
+            >
+              <X size={18} />
+            </button>
+          </div>
+
+          <div className="workspace-pill">
+            <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
+              <span
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 8,
+                  background: "var(--surface)",
+                  border: "1px solid var(--hairline)",
+                  display: "grid",
+                  placeItems: "center",
+                  flexShrink: 0,
+                  color: "var(--text-2)",
+                }}
+              >
+                <Building2 size={14} strokeWidth={1.75} />
+              </span>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text)", lineHeight: 1.2 }}>
+                  Sản xuất 24/7
+                </div>
+                <div style={{ fontSize: 11, color: "var(--text-3)" }}>Giờ VN · UTC+7</div>
               </div>
             </div>
           </div>
-          <button type="button" className="btn btn--ghost btn--sm" style={{ justifyContent: "flex-start" }} onClick={logout}>
-            <LogOut size={15} /> Đăng xuất
-          </button>
-        </div>
-      </aside>
+
+          <nav style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            {groups.map((g) => (
+              <div key={g.label} className="nav-group">
+                <div className="nav-group__label">{g.label}</div>
+                {g.items.map((it) => (
+                  <Link
+                    key={it.href}
+                    href={it.href}
+                    className={`nav-item ${isActive(it.href) ? "active" : ""}`}
+                    onClick={() => setMobileOpen(false)}
+                  >
+                    <span className="nav-item__left">
+                      {it.icon}
+                      <span>{it.label}</span>
+                    </span>
+                    {it.badge !== undefined && <span className="nav-badge">{it.badge}</span>}
+                  </Link>
+                ))}
+              </div>
+            ))}
+          </nav>
+
+          <div className="sidebar-footer">
+            {API_MODE === "mock" && (
+              <div className="sidebar-callout">
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                    <span
+                      style={{
+                        width: 24,
+                        height: 24,
+                        borderRadius: 7,
+                        background: "var(--ink)",
+                        color: "var(--lime)",
+                        display: "grid",
+                        placeItems: "center",
+                      }}
+                    >
+                      <FlaskConical size={13} strokeWidth={2} />
+                    </span>
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 700, lineHeight: 1.15 }}>Kịch bản demo</div>
+                      <div style={{ fontSize: 11, opacity: 0.72 }}>{BRANCH_LABELS[branch].short}</div>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="sidebar-callout__btn"
+                  onClick={() => setDemoOpen(true)}
+                >
+                  <span>Đổi nhánh / tài khoản</span>
+                  <ChevronRight size={13} />
+                </button>
+              </div>
+            )}
+
+            <div className="user-chip">
+              <span className="user-avatar">{initials}</span>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {user?.name}
+                </div>
+                <div style={{ fontSize: 11.5, color: "var(--text-3)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {user?.email}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                style={{ padding: "0 7px", minHeight: 30 }}
+                onClick={logout}
+                title="Đăng xuất"
+                aria-label="Đăng xuất"
+              >
+                <LogOut size={15} strokeWidth={1.75} />
+              </button>
+            </div>
+          </div>
+        </aside>
+      </div>
 
       <div className="app-main">
         <header className={`app-topbar glass-nav ${scrolled ? "scrolled" : ""}`}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <button
               type="button"
-              className="btn btn--ghost btn--sm mobile-only"
+              className="btn btn--secondary btn--sm mobile-only"
               onClick={() => setMobileOpen(true)}
               aria-label="Mở menu"
             >
-              <Menu size={18} />
+              <Menu size={17} />
             </button>
-            <span style={{ fontSize: 13, color: "var(--text-2)" }}>
-              Bộ phận Sản xuất 24/7 · <strong style={{ color: "var(--text)", fontWeight: 600 }}>Giờ Việt Nam (UTC+7)</strong>
-            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--text-2)" }}>
+              <span className="status-dot" style={{ background: "var(--ok-bright)" }} />
+              <span>Hệ thống ca 24/7</span>
+              <span style={{ color: "var(--faint)" }}>/</span>
+              <span style={{ color: "var(--text)", fontWeight: 500 }}>
+                {role === "manager" ? "Quản lý điều hành" : "Nhân viên"}
+              </span>
+            </div>
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             {API_MODE === "mock" && (
               <button
                 type="button"
-                className="btn btn--secondary btn--sm"
+                className="btn btn--secondary btn--sm hide-sm"
                 onClick={() => setDemoOpen(true)}
                 title="Đổi nhanh nhánh kịch bản, tài khoản hoặc mô phỏng lỗi"
               >
-                <FlaskConical size={14} />
-                <span>Kịch bản: Nhánh {branch}</span>
+                <FlaskConical size={14} strokeWidth={1.75} />
+                <span>Nhánh {branch}</span>
               </button>
             )}
             <Link
               href={role === "manager" ? "/manager/notifications" : "/employee/notifications"}
-              className="btn btn--ghost btn--sm"
+              className="btn btn--secondary btn--sm"
               aria-label="Thông báo"
               style={{ position: "relative", padding: "0 10px" }}
             >
-              <Bell size={17} />
+              <Bell size={15} strokeWidth={1.75} />
               {unread > 0 && (
                 <span
+                  className="tabular"
                   style={{
-                    position: "absolute",
-                    top: 5,
-                    right: 6,
-                    width: 7,
-                    height: 7,
-                    borderRadius: "50%",
-                    background: "var(--heat)",
+                    fontSize: 11,
+                    fontWeight: 600,
+                    background: "var(--lime)",
+                    color: "var(--ink)",
+                    padding: "0 5px",
+                    borderRadius: 999,
                   }}
-                />
+                >
+                  {unread}
+                </span>
               )}
             </Link>
+            {role === "manager" && (
+              <Link href="/manager/drafts" className="btn btn--primary btn--sm hide-sm">
+                Bản nháp & tối ưu <ChevronRight size={14} />
+              </Link>
+            )}
           </div>
         </header>
 
@@ -338,10 +420,10 @@ export function AppShell({
         subtitle="Chuyển nhanh 4 nhánh tình huống ca bảo trì đêm thứ Tư, đổi vai trò hoặc kiểm thử trạng thái lỗi."
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={{ fontSize: 12, fontWeight: 650, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+          <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-2)" }}>
             4 nhánh tình huống mẫu
           </div>
-          <div className="panel" style={{ boxShadow: "none", border: "1px solid var(--hairline-strong)" }}>
+          <div className="panel" style={{ boxShadow: "none" }}>
             {([1, 2, 3, 4] as Branch[]).map((b) => (
               <div
                 key={b}
@@ -361,10 +443,10 @@ export function AppShell({
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={{ fontSize: 12, fontWeight: 650, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+          <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-2)" }}>
             Chuyển nhanh tài khoản (giữ nguyên dữ liệu hiện tại)
           </div>
-          <div className="panel" style={{ boxShadow: "none", border: "1px solid var(--hairline-strong)" }}>
+          <div className="panel" style={{ boxShadow: "none" }}>
             {QUICK_ACCOUNTS.map((acc) => (
               <div
                 key={acc.email}
@@ -384,7 +466,7 @@ export function AppShell({
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={{ fontSize: 12, fontWeight: 650, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+          <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-2)" }}>
             Kiểm thử trạng thái biên
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>

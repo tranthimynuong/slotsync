@@ -42,6 +42,7 @@ from app.models import (
     PublishedAssignment,
     PublishedAssignmentOvertimeSegment,
     PublishedRequirement,
+    RotationPattern,
     ScheduleDraft,
     SchedulePublication,
     SchedulePublicationItem,
@@ -155,7 +156,7 @@ def load_scheduling_context(
 
     rotations = db.execute(
         select(TeamRotation)
-        .options(joinedload(TeamRotation.pattern).joinedload("weeks"))
+        .options(joinedload(TeamRotation.pattern).joinedload(RotationPattern.weeks))
         .where(TeamRotation.is_active.is_(True))
     ).unique().scalars().all()
     rotation_by_team = _compute_rotation_by_date(list(rotations), week_starts)

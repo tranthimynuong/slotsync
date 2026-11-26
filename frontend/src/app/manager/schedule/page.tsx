@@ -3,7 +3,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Moon, Plus, Sparkles, Sun, Lock, AlertTriangle } from "lucide-react";
+import { ArrowRight, Layers, Moon, Plus, Sun, Lock, AlertTriangle } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { Draft, Employee, LeaveRequest, Position, ScheduleWeek, Shift, Team } from "@/lib/types";
@@ -157,7 +157,7 @@ function ScheduleContent() {
             </Link>
           ) : (
             <button type="button" className="btn btn--primary btn--sm" disabled={busy || !weekData?.shifts.length} onClick={handleCreateDraft}>
-              <Sparkles size={14} /> Tạo bản nháp
+              <Layers size={14} /> Tạo bản nháp
             </button>
           )}
         </div>
@@ -249,7 +249,7 @@ function ScheduleContent() {
             </p>
             <div style={{ marginTop: 14 }}>
               <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={handleCreateDraft}>
-                <Sparkles size={14} /> Tạo bản nháp mới
+                <Layers size={14} /> Tạo bản nháp mới
               </button>
             </div>
           </div>
@@ -261,7 +261,7 @@ function ScheduleContent() {
             </p>
             <div style={{ marginTop: 14 }}>
               <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={handleCreateDraft}>
-                <Sparkles size={14} /> Tạo bản nháp
+                <Layers size={14} /> Tạo bản nháp
               </button>
             </div>
           </div>
