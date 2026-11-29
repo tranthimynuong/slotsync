@@ -1,124 +1,230 @@
-import uuid
 from datetime import date, datetime
+from typing import Any
+from uuid import UUID
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, SmallInteger, Text, func
-from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import CHAR, Date, DateTime, Enum, ForeignKey, Integer, SmallInteger, String, Text
+from sqlalchemy.dialects.postgresql import INET, JSONB
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, ConsentEventType, ConsentStatusEnum, pg_enum
+from app.models.base import SCHEMA_NAME, Base, CreatedAtMixin, TimestampMixin, UUIDMixin
+from app.models.enums import (
+    AuditScope,
+    IncidentStatus,
+    OTLedgerSource,
+    OTLedgerStatus,
+    OTRequestStatus,
+    ProposalStatus,
+)
 
 
-class OvertimeConsentRequest(Base):
-    __tablename__ = "overtime_consent_requests"
+class OvertimeRequest(Base, UUIDMixin, TimestampMixin):
+    __tablename__ = "overtime_requests"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    draft_assignment_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("draft_assignments.id", ondelete="CASCADE"), nullable=False
-    )
-    employee_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), nullable=False
-    )
-    status: Mapped[ConsentStatusEnum] = mapped_column(
-        pg_enum(ConsentStatusEnum, "consent_status"),
+    version_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.schedule_versions.id", ondelete="CASCADE"),
         nullable=False,
-        default=ConsentStatusEnum.PENDING,
     )
-    requested_by: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    assignment_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.assignments.id", ondelete="CASCADE"),
+        nullable=False,
     )
-    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    assignment_signature_hash: Mapped[str] = mapped_column(Text, nullable=False)
-
-    events: Mapped[list["OvertimeConsentEvent"]] = relationship(
-        back_populates="consent_request", cascade="all, delete-orphan"
+    employee_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.employees.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    ot_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    assignment_signature_hash: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    status: Mapped[OTRequestStatus] = mapped_column(
+        Enum(OTRequestStatus, name="ot_request_status", schema=SCHEMA_NAME, create_type=False),
+        nullable=False,
+        default=OTRequestStatus.PENDING,
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    response_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"),
+        nullable=True,
     )
 
 
-class OvertimeConsentEvent(Base):
-    __tablename__ = "overtime_consent_events"
+class OvertimeLedger(Base, UUIDMixin, CreatedAtMixin):
+    __tablename__ = "overtime_ledger"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    consent_request_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("overtime_consent_requests.id", ondelete="CASCADE"), nullable=False
+    employee_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.employees.id", ondelete="RESTRICT"),
+        nullable=False,
     )
-    event_type: Mapped[ConsentEventType] = mapped_column(
-        pg_enum(ConsentEventType, "consent_event_type"), nullable=False
+    source: Mapped[OTLedgerSource] = mapped_column(
+        Enum(OTLedgerSource, name="ot_ledger_source", schema=SCHEMA_NAME, create_type=False),
+        nullable=False,
     )
-    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    version_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.schedule_versions.id", ondelete="CASCADE"),
+        nullable=True,
     )
-    details_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-    consent_request: Mapped[OvertimeConsentRequest] = relationship(back_populates="events")
-
-
-class OvertimeHistory(Base):
-    __tablename__ = "overtime_history"
-
-    employee_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="RESTRICT"), primary_key=True
+    assignment_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.assignments.id", ondelete="CASCADE"),
+        nullable=True,
     )
-    local_date: Mapped[date] = mapped_column(Date, primary_key=True)
-    overtime_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
-
-
-class IdempotencyRecord(Base):
-    __tablename__ = "idempotency_records"
-
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True
+    calendar_date: Mapped[date] = mapped_column(Date, nullable=False)
+    ot_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[OTLedgerStatus] = mapped_column(
+        Enum(OTLedgerStatus, name="ot_ledger_status", schema=SCHEMA_NAME, create_type=False),
+        nullable=False,
     )
-    route: Mapped[str] = mapped_column(Text, primary_key=True)
-    request_key: Mapped[str] = mapped_column(Text, primary_key=True)
-    request_hash: Mapped[str] = mapped_column(Text, nullable=False)
-    response_status: Mapped[int] = mapped_column(SmallInteger, nullable=False)
-    response_body: Mapped[dict] = mapped_column(JSONB, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class ConstraintConfig(Base):
-    __tablename__ = "constraint_configs"
+class Incident(Base, UUIDMixin, TimestampMixin):
+    __tablename__ = "incidents"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    code: Mapped[str] = mapped_column(Text, nullable=False)
-    value_json: Mapped[dict] = mapped_column(JSONB, nullable=False)
-    effective_from: Mapped[date] = mapped_column(Date, nullable=False)
-    effective_to: Mapped[date | None] = mapped_column(Date)
-    updated_by: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    shift_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.shift_instances.id", ondelete="RESTRICT"),
+        nullable=False,
     )
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    employee_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.employees.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    leave_request_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.leave_requests.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reported_by: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    unavailable_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[IncidentStatus] = mapped_column(
+        Enum(IncidentStatus, name="incident_status", schema=SCHEMA_NAME, create_type=False),
+        nullable=False,
+        default=IncidentStatus.OPEN,
+    )
+    resolution_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_by: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class Notification(Base):
+class TransferProposal(Base, UUIDMixin, TimestampMixin):
+    __tablename__ = "transfer_proposals"
+
+    team_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.teams.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    proposer_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    target_shift_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.shift_instances.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    source_shift_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.shift_instances.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    position_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.positions.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    segment_no: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    employee_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.employees.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[ProposalStatus] = mapped_column(
+        Enum(ProposalStatus, name="proposal_status", schema=SCHEMA_NAME, create_type=False),
+        nullable=False,
+        default=ProposalStatus.PENDING,
+    )
+    reviewed_by: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class Notification(Base, UUIDMixin, CreatedAtMixin):
     __tablename__ = "notifications"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="CASCADE"),
+        nullable=False,
     )
     type: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
-    body: Mapped[str] = mapped_column(Text, nullable=False)
-    related_entity_type: Mapped[str | None] = mapped_column(Text)
-    related_entity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
-    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class AuditLog(Base):
+class AuditLog(Base, UUIDMixin, CreatedAtMixin):
     __tablename__ = "audit_logs"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    actor_user_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"),
+        nullable=True,
     )
-    action: Mapped[str] = mapped_column(Text, nullable=False)
-    entity_type: Mapped[str] = mapped_column(Text, nullable=False)
-    entity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
-    before_json: Mapped[dict | None] = mapped_column(JSONB)
-    after_json: Mapped[dict | None] = mapped_column(JSONB)
-    request_id: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    audit_scope: Mapped[AuditScope] = mapped_column(
+        Enum(AuditScope, name="audit_scope", schema=SCHEMA_NAME, create_type=False),
+        nullable=False,
+    )
+    action: Mapped[str] = mapped_column(String(100), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    entity_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    before_state: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    after_state: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        "metadata",
+        JSONB,
+        nullable=False,
+        default=dict,
+    )
+    request_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(INET, nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class IdempotencyKey(Base, CreatedAtMixin):
+    __tablename__ = "idempotency_keys"
+
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    route: Mapped[str] = mapped_column(Text, primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    request_hash: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    response_status: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    response_body: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

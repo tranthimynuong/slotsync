@@ -1,30 +1,38 @@
 from collections.abc import Generator
-from typing import Annotated
 
-from fastapi import Depends
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.config import settings
+from app.core.config import get_settings
+
+settings = get_settings()
 
 engine = create_engine(
     settings.database_url,
+    pool_pre_ping=True,
     pool_size=10,
     max_overflow=20,
-    pool_recycle=300,
-    connect_args={"connect_timeout": 10} if settings.database_url.startswith("postgresql") else {},
+    connect_args={"connect_timeout": 5},
     future=True,
 )
 
 
 @event.listens_for(engine, "connect")
 def _set_search_path(dbapi_connection, _connection_record) -> None:
-    if engine.dialect.name == "postgresql":
-        with dbapi_connection.cursor() as cursor:
-            cursor.execute("SET search_path TO slotsync, extensions, public")
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("SET search_path TO slotsync, extensions, public")
+    finally:
+        cursor.close()
 
 
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+SessionLocal = sessionmaker(
+    bind=engine,
+    autoflush=False,
+    autocommit=False,
+    expire_on_commit=False,
+    class_=Session,
+)
 
 
 def get_db() -> Generator[Session, None, None]:
@@ -33,6 +41,3 @@ def get_db() -> Generator[Session, None, None]:
         yield db
     finally:
         db.close()
-
-
-DbSessionDep = Annotated[Session, Depends(get_db)]

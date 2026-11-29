@@ -1,122 +1,111 @@
-import uuid
 from datetime import date, datetime
-from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-
-class TeamCreate(BaseModel):
-    code: str = Field(min_length=1, max_length=50)
-    name: str = Field(min_length=1, max_length=200)
-    description: str | None = None
-    cycle_start: date | None = None
-    first_phase: Literal["day", "night"] = "day"
-    work_days: list[int] = Field(default_factory=lambda: [1, 2, 3, 4])
+from app.models.enums import CapabilityType, EmployeeStatus, WorkPlanSource
+from app.schemas.common import ORMModel
 
 
-class TeamUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=200)
-    description: str | None = None
-    is_active: bool | None = None
-    cycle_start: date | None = None
-    first_phase: Literal["day", "night"] | None = None
-    work_days: list[int] | None = None
-
-
-class TeamOut(BaseModel):
-    id: uuid.UUID
+class TeamOut(ORMModel):
+    id: UUID
     code: str
     name: str
-    description: str | None = None
-    cycle_start: date | None = None
-    first_phase: Literal["day", "night"] = "day"
-    work_days: list[int] = Field(default_factory=list)
-    member_count: int = 0
+    lead_user_id: UUID | None = None
+    is_active: bool
 
 
-class PositionCreate(BaseModel):
-    code: str = Field(min_length=1, max_length=50)
-    name: str = Field(min_length=1, max_length=200)
-    description: str | None = None
-    required_qualification_ids: list[uuid.UUID] = Field(default_factory=list)
-
-
-class PositionUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=200)
-    description: str | None = None
-    is_active: bool | None = None
-
-
-class PositionOut(BaseModel):
-    id: uuid.UUID
+class CapabilityOut(ORMModel):
+    id: UUID
     code: str
     name: str
-    description: str | None = None
-    required_certs: list[str] = Field(default_factory=list)
+    type: CapabilityType
+    is_active: bool
 
 
-class QualificationItemIn(BaseModel):
-    qualification_id: uuid.UUID
-    valid_from: date
-    valid_to: date | None = None
+class PositionOut(ORMModel):
+    id: UUID
+    code: str
+    name: str
+    is_active: bool
+    required_capability_ids: list[UUID] = []
+
+
+class EmployeeCapabilityCreate(BaseModel):
+    capability_id: UUID
+    valid_from: datetime
+    valid_to: datetime | None = None
     note: str | None = None
 
 
-class QualificationOut(BaseModel):
-    id: uuid.UUID
-    qualification_id: uuid.UUID
-    code: str
-    cert_name: str
-    valid_from: date
-    valid_to: date | None = None
+class EmployeeCapabilityUpdate(BaseModel):
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    note: str | None = None
 
 
-class EmployeeQualificationsPut(BaseModel):
-    items: list[QualificationItemIn]
-
-
-class WorkPlanIntervalIn(BaseModel):
-    starts_at: datetime
-    ends_at: datetime
-    position_id: uuid.UUID | None = None
-    team_id: uuid.UUID | None = None
-
-
-class WorkPlanPut(BaseModel):
-    week_start: date
-    items: list[WorkPlanIntervalIn]
-
-
-class WorkPlanOut(BaseModel):
-    week_start: date
-    items: list[WorkPlanIntervalIn]
+class EmployeeCapabilityOut(ORMModel):
+    id: UUID
+    employee_id: UUID
+    capability_id: UUID
+    valid_from: datetime
+    valid_to: datetime | None = None
+    note: str | None = None
 
 
 class EmployeeCreate(BaseModel):
-    code: str = Field(min_length=1, max_length=50)
-    name: str = Field(min_length=1, max_length=200)
-    email: str | None = None
-    password: str | None = None
-    phone: str | None = None
-    team_id: uuid.UUID | None = None
-    hire_date: date | None = None
-    active: bool = True
+    emp_code: str = Field(min_length=2, max_length=32)
+    full_name: str = Field(min_length=2, max_length=120)
+    team_id: UUID
+    user_id: UUID | None = None
+    status: EmployeeStatus = EmployeeStatus.ACTIVE
+    effective_from: datetime | None = None
+    effective_to: datetime | None = None
 
 
 class EmployeeUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=200)
-    phone: str | None = None
-    team_id: uuid.UUID | None = None
-    active: bool | None = None
+    full_name: str | None = Field(default=None, min_length=2, max_length=120)
+    team_id: UUID | None = None
+    user_id: UUID | None = None
+    status: EmployeeStatus | None = None
+    effective_to: datetime | None = None
 
 
-class EmployeeOut(BaseModel):
-    id: uuid.UUID
-    code: str
-    name: str
-    email: str | None = None
-    team_id: uuid.UUID | None = None
-    active: bool
-    qualifications: list[QualificationOut] = Field(default_factory=list)
-    overtime_month_minutes: int = 0
-    overtime_year_minutes: int = 0
+class EmployeeOut(ORMModel):
+    id: UUID
+    user_id: UUID | None = None
+    emp_code: str
+    full_name: str
+    team_id: UUID
+    status: EmployeeStatus
+    effective_from: datetime
+    effective_to: datetime | None = None
+    capabilities: list[EmployeeCapabilityOut] = []
+
+
+class WorkPlanGenerateRequest(BaseModel):
+    week_start: date
+    rotation_code: str = "CYCLE_42D_4TEAMS"
+    overwrite: bool = False
+
+
+class WorkPlanUpdate(BaseModel):
+    start_at: datetime | None = None
+    end_at: datetime | None = None
+
+
+class WorkPlanOut(ORMModel):
+    id: UUID
+    employee_id: UUID
+    shift_id: UUID | None = None
+    week_start: date
+    start_at: datetime
+    end_at: datetime
+    source: WorkPlanSource
+    revision: int
+
+
+class InitialOTBalanceCreate(BaseModel):
+    employee_id: UUID
+    calendar_date: date
+    ot_minutes: int = Field(gt=0, le=1440)

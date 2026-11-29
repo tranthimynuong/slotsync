@@ -4,7 +4,7 @@ import React, { Suspense, useCallback, useEffect, useMemo, useState } from "reac
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Layers, Moon, Plus, Sun, Lock, AlertTriangle } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, type AnnualPlan } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { Draft, Employee, LeaveRequest, Position, ScheduleWeek, Shift, Team } from "@/lib/types";
 import { addDays, dowShort, fmtDay, fmtHourRange, fmtMinutes, fmtRange, weekDays, weekStartOf, ymdOf } from "@/lib/time";
@@ -17,6 +17,9 @@ function ScheduleContent() {
 
   const initialWeek = params.get("week") || addDays(weekStartOf(new Date()), 7);
   const [weekStart, setWeekStart] = useState(initialWeek);
+  const [annualPlans, setAnnualPlans] = useState<AnnualPlan[]>([]);
+  const [moduleNames, setModuleNames] = useState<Map<string, string>>(new Map());
+  const [annualId, setAnnualId] = useState("");
   const [mode, setMode] = useState<"published" | "draft">("published");
   const [selectedDraftId, setSelectedDraftId] = useState<string>("");
 
@@ -28,6 +31,7 @@ function ScheduleContent() {
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
 
   const [teamFilter, setTeamFilter] = useState("");
+  const [moduleFilter, setModuleFilter] = useState("");
   const [posFilter, setPosFilter] = useState("");
   const [typeFilter, setTypeFilter] = useState<"" | "day" | "night">("");
 
@@ -72,6 +76,14 @@ function ScheduleContent() {
     load();
   }, [load]);
 
+  useEffect(() => {
+    Promise.all([api.annualPlans(), api.modules()]).then(([plans, modules]) => {
+      setAnnualPlans(plans);
+      setModuleNames(new Map(modules.map((item) => [item.id, item.name])));
+      setAnnualId(plans.find((plan) => plan.plan_year === Number(weekStart.slice(0, 4)))?.id ?? "");
+    }).catch((e) => setError((e as Error).message));
+  }, [weekStart]);
+
   const empMap = useMemo(() => new Map(employees.map((e) => [e.id, e])), [employees]);
   const posMap = useMemo(() => new Map(positions.map((p) => [p.id, p])), [positions]);
   const teamMap = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
@@ -83,6 +95,7 @@ function ScheduleContent() {
     const map = new Map<string, Shift[]>();
     days.forEach((d) => map.set(d, []));
     for (const s of weekData?.shifts ?? []) {
+      if (moduleFilter && s.module_id !== moduleFilter) continue;
       if (typeFilter && s.shift_type !== typeFilter) continue;
       const reqs = (source?.requirements ?? []).filter((r) => r.shift_id === s.id);
       if (teamFilter && !reqs.some((r) => r.team_id === teamFilter)) continue;
@@ -91,17 +104,16 @@ function ScheduleContent() {
       if (map.has(d)) map.get(d)!.push(s);
     }
     return map;
-  }, [days, weekData, source, typeFilter, teamFilter, posFilter]);
+  }, [days, weekData, source, typeFilter, teamFilter, moduleFilter, posFilter]);
 
   const openShift = weekData?.shifts.find((s) => s.id === openShiftId) ?? null;
 
   const handleGenerateDefault = async () => {
+    if (!annualId) return;
     setBusy(true);
     try {
-      const tpls = await api.shiftTemplates();
-      const ids = tpls.items.map((t) => t.id);
-      const res = await api.generateShifts(weekStart, ids);
-      toast(`Đã sinh ${res.created.length} ca mới (dùng lại ${res.reused.length} ca đã có).`, "success");
+      const res = await api.generateWeekFromMonthly(annualId, weekStart);
+      toast(`Đã tạo ${res.shift_count} ca và ${res.requirement_count} nhu cầu từ kế hoạch tháng.`, "success");
       await load();
     } catch (e) {
       toast(e instanceof ApiError ? e.message : (e as Error).message, "error");
@@ -142,15 +154,22 @@ function ScheduleContent() {
         <div>
           <div className="page-eyebrow">Lịch phân công 7 ngày</div>
           <h1 className="page-title">Lịch tuần</h1>
-          <p className="page-sub">
-            Ca ngày 07:00–19:00 và ca đêm 19:00–07:00 hôm sau. Nhấn vào từng ca để xem định biên, người làm, đơn nghỉ và khoảng thiếu.
-          </p>
         </div>
         <div className="page-actions">
           <WeekNavigator weekStart={weekStart} onChange={setWeekStart} />
-          <Link href={`/manager/setup?week=${weekStart}`} className="btn btn--secondary btn--sm">
-            Sinh ca từ mẫu
-          </Link>
+          <select
+            className="select"
+            style={{ width: "auto", minWidth: 164, minHeight: 32, padding: "4px 32px 4px 12px", fontSize: 12.5 }}
+            aria-label="Module lập lịch"
+            value={annualId}
+            onChange={(e) => setAnnualId(e.target.value)}
+          >
+            <option value="">Chọn module</option>
+            {annualPlans.filter((plan) => plan.plan_year === Number(weekStart.slice(0, 4))).map((plan) => (
+              <option key={plan.id} value={plan.id}>{moduleNames.get(plan.module_id ?? "") ?? "Module"}</option>
+            ))}
+          </select>
+          <button type="button" className="btn btn--secondary btn--sm" disabled={busy || !annualId} onClick={handleGenerateDefault}>Sinh lịch từ tháng</button>
           {activeDraft ? (
             <Link href={`/manager/drafts/${activeDraft.id}`} className="btn btn--primary btn--sm">
               Mở bản nháp <ArrowRight size={14} />
@@ -198,6 +217,7 @@ function ScheduleContent() {
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <select className="select" style={{ width: 160, minHeight: 36 }} value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)} aria-label="Lọc theo module"><option value="">Tất cả module</option>{Array.from(moduleNames.entries()).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select>
             <select className="select" style={{ width: 132, minHeight: 36 }} value={teamFilter} onChange={(e) => setTeamFilter(e.target.value)} aria-label="Lọc theo tổ">
               <option value="">Tất cả tổ</option>
               {teams.map((t) => (
@@ -230,11 +250,11 @@ function ScheduleContent() {
           <div className="panel-body" style={{ padding: "36px 22px", textAlign: "center" }}>
             <div style={{ fontWeight: 650, fontSize: 15.5 }}>Tuần này chưa có ca làm việc</div>
             <p style={{ color: "var(--text-2)", fontSize: 13.5, marginTop: 4 }}>
-              Sinh ca từ mẫu ca ngày (07:00–19:00) và ca đêm (19:00–07:00) để bắt đầu lập lịch.
+              Chọn module và sinh ca từ kế hoạch tháng để bắt đầu lập lịch tuần.
             </p>
             <div style={{ marginTop: 14, display: "inline-flex", gap: 8 }}>
-              <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={handleGenerateDefault}>
-                <Plus size={14} /> Sinh ca từ mẫu mặc định
+              <button type="button" className="btn btn--primary btn--sm" disabled={busy || !annualId} onClick={handleGenerateDefault}>
+                <Plus size={14} /> Sinh lịch từ tháng
               </button>
               <Link href={`/manager/setup?week=${weekStart}`} className="btn btn--secondary btn--sm">
                 Tùy chỉnh mẫu ca
@@ -306,7 +326,7 @@ function ScheduleContent() {
                                 {shift.shift_type === "night" ? "Ca đêm" : "Ca ngày"}
                               </span>
                               <span className="mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
-                                Tổ {teamLabel || "–"}
+                                {shift.module_id ? moduleNames.get(shift.module_id) ?? "Module" : "Chưa gán module"} · Tổ {teamLabel || "–"}
                               </span>
                             </div>
 

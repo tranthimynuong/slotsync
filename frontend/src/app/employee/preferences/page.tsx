@@ -63,13 +63,6 @@ function PreferencesContent() {
         <div>
           <div className="page-eyebrow">Đăng ký mong muốn</div>
           <h1 className="page-title">Nguyện vọng ca</h1>
-          <p className="page-sub">
-            Nguyện vọng thể hiện ca bạn mong muốn làm để bộ tối ưu ưu tiên. Ca được giao chính thức luôn hiển thị trong{" "}
-            <Link href="/employee" style={{ color: "var(--accent-link)", fontWeight: 600 }}>
-              Lịch của tôi
-            </Link>
-            .
-          </p>
         </div>
         <div className="page-actions">
           <WeekNavigator weekStart={weekStart} onChange={setWeekStart} />
@@ -90,7 +83,6 @@ function PreferencesContent() {
           <div className="panel-head">
             <div>
               <h2 className="panel-title">Danh sách ca trong tuần ({items.length})</h2>
-              <p className="panel-sub">Mỗi thao tác chọn hoặc bỏ chọn được lưu trực tiếp lên hệ thống.</p>
             </div>
             <Badge tone="accent">Đã chọn {selectedCount} ca</Badge>
           </div>

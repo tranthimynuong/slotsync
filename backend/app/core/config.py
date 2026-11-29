@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,31 +11,40 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/slotsync"
-    jwt_secret: str = "dev-secret-change-in-production"
-    jwt_algorithm: str = "HS256"
-    jwt_expire_minutes: int = 480
-
+    app_name: str = "SlotSync API"
     app_env: str = "development"
     app_timezone: str = "Asia/Ho_Chi_Minh"
-    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+
+    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/slotsync"
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_database_url(cls, value: str) -> str:
+        if isinstance(value, str):
+            if value.startswith("postgres://"):
+                return "postgresql+psycopg://" + value[len("postgres://") :]
+            if value.startswith("postgresql://"):
+                return "postgresql+psycopg://" + value[len("postgresql://") :]
+        return value
+
+    jwt_secret_key: str = "dev-only-secret-key-change-in-production-32chars"
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 60
+    refresh_token_expire_days: int = 7
+
+    max_failed_login_attempts: int = 5
+    login_lockout_minutes: int = 15
 
     solver_time_limit_seconds: float = 10.0
-    shift_rule_mode: str = "default"  # default | shift_8h_4crew | shift_12h_alt_sat
-    min_rest_minutes: int = 720
-    max_shifts_per_week: int = 4
-    ot_daily_limit_minutes: int = 240
-    ot_monthly_limit_minutes: int = 2400
-    ot_yearly_limit_minutes: int = 18000
+    solver_default_seed: int = 42
+
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     @property
-    def cors_origins_list(self) -> list[str]:
+    def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
 
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-
-
-settings = get_settings()

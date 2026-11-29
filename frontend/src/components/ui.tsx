@@ -267,7 +267,7 @@ export function WeeklyBarChart({
                   width: "100%",
                   height: `${pct}%`,
                   borderRadius: "10px 10px 0 0",
-                  background: it.hasShortage ? "var(--lime)" : "var(--ink)",
+                  background: it.hasShortage ? "var(--primary-soft)" : "var(--primary)",
                   borderTop: it.hasShortage ? "1px solid rgba(20,20,18,0.12)" : "none",
                   transition: "height 0.3s var(--ease-out-quart)",
                 }}

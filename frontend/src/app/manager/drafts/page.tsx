@@ -56,9 +56,6 @@ function DraftsListContent() {
         <div>
           <div className="page-eyebrow">Lập lịch & Tái lập lịch</div>
           <h1 className="page-title">Danh sách bản nháp</h1>
-          <p className="page-sub">
-            Tạo bản nháp mới cho tuần làm việc hoặc mở bản nháp đang xử lý để chạy tối ưu, đối chiếu thay đổi và công bố.
-          </p>
         </div>
         <div className="page-actions">
           <WeekNavigator weekStart={weekStart} onChange={setWeekStart} />

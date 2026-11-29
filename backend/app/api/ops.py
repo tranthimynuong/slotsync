@@ -1,91 +1,190 @@
-from fastapi import APIRouter, Depends
-from sqlalchemy import select
-from sqlalchemy.orm import joinedload
+from typing import Annotated
+from uuid import UUID
 
-from app.core.database import DbSessionDep
-from app.core.time import now_vn
-from app.deps.auth import CurrentUserDep, require_manager
-from app.models import AuditLog, Notification, ScheduleDraft, SolverRun
-from app.schemas.common import OkResponse
+from fastapi import APIRouter, Depends, Query, status
+from pydantic import BaseModel
 
-router = APIRouter(tags=["operations"])
+from app.core.deps import ROLE_PERMISSIONS, CurrentUserDep, DbDep, RequestMetaDep, require_roles
+from app.models.enums import IncidentStatus, UserRole
+from app.models.identity import User
+from app.models.shifts import ShiftInstance
+from app.schemas.operations import (
+    AuditLogOut,
+    DashboardOut,
+    IncidentCreate,
+    IncidentOut,
+    IncidentResolveRequest,
+    NotificationOut,
+    OvertimeRequestOut,
+    OvertimeRespondRequest,
+    TransferProposalCreate,
+    TransferProposalOut,
+    TransferProposalReview,
+)
+from app.schemas.scheduling import RuleVersionCreate, RuleVersionOut
+from app.viewmodels.ops_vm import OperationsViewModel
+
+router = APIRouter(tags=["OT, Incidents, Rules & System"])
+
+ManagerDep = Annotated[User, Depends(require_roles(UserRole.MANAGER))]
+EmployeeDep = Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))]
+TeamLeadDep = Annotated[User, Depends(require_roles(UserRole.TEAM_LEAD))]
+OTReadDep = Annotated[User, Depends(require_roles(UserRole.EMPLOYEE, UserRole.MANAGER, UserRole.HR))]
+ProposalReadDep = Annotated[User, Depends(require_roles(UserRole.TEAM_LEAD, UserRole.MANAGER))]
+RuleReadDep = Annotated[User, Depends(require_roles(UserRole.MANAGER, UserRole.HR))]
+AuditReadDep = Annotated[User, Depends(require_roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.HR))]
+AdminDep = Annotated[User, Depends(require_roles(UserRole.ADMIN))]
+
+
+class RbacOverrideItem(BaseModel):
+    role: UserRole
+    permission_key: str
+    granted: bool
+
+
+@router.get("/overtime-requests")
+def list_overtime_requests(
+    actor: OTReadDep,
+    db: DbDep,
+    version_id: Annotated[UUID | None, Query()] = None,
+) -> list[OvertimeRequestOut]:
+    rows = OperationsViewModel(db).list_overtime_requests(actor, version_id=version_id)
+    return [OvertimeRequestOut.model_validate(r) for r in rows]
+
+
+@router.post("/overtime-requests/{ot_id}/respond")
+def respond_overtime_request(
+    ot_id: UUID,
+    payload: OvertimeRespondRequest,
+    employee: EmployeeDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+) -> OvertimeRequestOut:
+    req = OperationsViewModel(db).respond_overtime(employee, ot_id, payload, meta)
+    return OvertimeRequestOut.model_validate(req)
+
+
+@router.get("/incidents")
+def list_incidents(
+    _manager: ManagerDep,
+    db: DbDep,
+    status_filter: Annotated[IncidentStatus | None, Query(alias="status")] = None,
+) -> list[IncidentOut]:
+    rows = OperationsViewModel(db).list_incidents(status=status_filter)
+    return [IncidentOut.model_validate(i) for i in rows]
+
+
+@router.post("/incidents", status_code=status.HTTP_201_CREATED)
+def create_incident(
+    payload: IncidentCreate,
+    manager: ManagerDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+) -> IncidentOut:
+    inc = OperationsViewModel(db).create_incident(manager, payload, meta)
+    return IncidentOut.model_validate(inc)
+
+
+@router.patch("/incidents/{incident_id}/resolve")
+def resolve_incident(
+    incident_id: UUID,
+    payload: IncidentResolveRequest,
+    manager: ManagerDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+) -> IncidentOut:
+    inc = OperationsViewModel(db).resolve_incident(manager, incident_id, payload, meta)
+    return IncidentOut.model_validate(inc)
+
+
+@router.get("/transfer-proposals")
+def list_transfer_proposals(actor: ProposalReadDep, db: DbDep) -> list[TransferProposalOut]:
+    rows = OperationsViewModel(db).list_transfer_proposals(actor)
+    result = []
+    for proposal in rows:
+        item = TransferProposalOut.model_validate(proposal)
+        shift = db.get(ShiftInstance, proposal.target_shift_id)
+        item.target_start_at = shift.start_at if shift else None
+        result.append(item)
+    return result
+
+
+@router.post("/transfer-proposals", status_code=status.HTTP_201_CREATED)
+def create_transfer_proposal(
+    payload: TransferProposalCreate,
+    lead: TeamLeadDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+) -> TransferProposalOut:
+    prop = OperationsViewModel(db).create_transfer_proposal(lead, payload, meta)
+    return TransferProposalOut.model_validate(prop)
+
+
+@router.patch("/transfer-proposals/{proposal_id}")
+def review_transfer_proposal(
+    proposal_id: UUID,
+    payload: TransferProposalReview,
+    manager: ManagerDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+) -> TransferProposalOut:
+    prop = OperationsViewModel(db).review_transfer_proposal(manager, proposal_id, payload, meta)
+    return TransferProposalOut.model_validate(prop)
+
+
+@router.get("/rule-versions")
+def list_rule_versions(_actor: RuleReadDep, db: DbDep) -> list[RuleVersionOut]:
+    rows = OperationsViewModel(db).list_rule_versions()
+    return [RuleVersionOut.model_validate(r) for r in rows]
+
+
+@router.post("/rule-versions", status_code=status.HTTP_201_CREATED)
+def create_rule_version(
+    payload: RuleVersionCreate,
+    manager: ManagerDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+) -> RuleVersionOut:
+    rv = OperationsViewModel(db).create_rule_version(manager, payload, meta)
+    return RuleVersionOut.model_validate(rv)
 
 
 @router.get("/notifications")
-def list_notifications(db: DbSessionDep, actor: CurrentUserDep) -> dict:
-    rows = db.execute(
-        select(Notification)
-        .where(Notification.user_id == actor.id)
-        .order_by(Notification.created_at.desc())
-        .limit(50)
-    ).scalars().all()
-    return {
-        "items": [
-            {
-                "id": str(n.id),
-                "title": n.title,
-                "body": n.body,
-                "created_at": n.created_at.isoformat(),
-                "read": n.read_at is not None,
-                "link": None,
-            }
-            for n in rows
-        ]
-    }
+def list_notifications(current_user: CurrentUserDep, db: DbDep) -> list[NotificationOut]:
+    rows = OperationsViewModel(db).list_notifications(current_user)
+    return [NotificationOut.model_validate(n) for n in rows]
 
 
-@router.post("/notifications/read-all")
-def mark_all_read(db: DbSessionDep, actor: CurrentUserDep) -> OkResponse:
-    rows = db.execute(
-        select(Notification).where(Notification.user_id == actor.id, Notification.read_at.is_(None))
-    ).scalars().all()
-    now = now_vn()
-    for n in rows:
-        n.read_at = now
-    db.commit()
-    return OkResponse(ok=True)
+@router.patch("/notifications/{notif_id}/read")
+def read_notification(
+    notif_id: UUID,
+    current_user: CurrentUserDep,
+    db: DbDep,
+) -> NotificationOut:
+    notif = OperationsViewModel(db).mark_notification_read(current_user, notif_id)
+    return NotificationOut.model_validate(notif)
 
 
-@router.get("/solver-runs", dependencies=[Depends(require_manager)])
-def list_solver_runs(db: DbSessionDep) -> dict:
-    runs = db.execute(
-        select(SolverRun)
-        .options(joinedload(SolverRun.draft).joinedload(ScheduleDraft.week_scope))
-        .order_by(SolverRun.started_at.desc())
-        .limit(50)
-    ).unique().scalars().all()
-    return {
-        "items": [
-            {
-                "id": str(r.id),
-                "draft_id": str(r.draft_id),
-                "week_start": r.draft.week_scope.week_start.isoformat()
-                if r.draft and r.draft.week_scope
-                else None,
-                "input_revision": r.draft.revision if r.draft else 1,
-                "solver_status": r.solver_status.value,
-                "elapsed_ms": r.elapsed_ms,
-                "ran_at": (r.finished_at or r.started_at).isoformat(),
-                "objective_metrics": r.metrics_json or None,
-            }
-            for r in runs
-        ]
-    }
+@router.get("/dashboard")
+def get_dashboard(current_user: CurrentUserDep, db: DbDep) -> DashboardOut:
+    return OperationsViewModel(db).get_dashboard(current_user)
 
 
-@router.get("/audit-logs", dependencies=[Depends(require_manager)])
-def list_audit_logs(db: DbSessionDep) -> dict:
-    logs = db.execute(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(100)).scalars().all()
-    return {
-        "items": [
-            {
-                "id": str(a.id),
-                "actor": str(a.actor_user_id) if a.actor_user_id else "system",
-                "action": a.action,
-                "target": f"{a.entity_type}:{a.entity_id}" if a.entity_id else a.entity_type,
-                "created_at": a.created_at.isoformat(),
-                "detail": str(a.after_json or ""),
-            }
-            for a in logs
-        ]
-    }
+@router.get("/audit-logs")
+def list_audit_logs(
+    actor: AuditReadDep,
+    db: DbDep,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> list[AuditLogOut]:
+    rows = OperationsViewModel(db).list_audit_logs(actor, limit=limit)
+    return [AuditLogOut.model_validate(log) for log in rows]
+
+
+@router.get("/rbac/permissions")
+def get_rbac_permissions(_admin: AdminDep) -> list[RbacOverrideItem]:
+    keys = sorted({p for permissions in ROLE_PERMISSIONS.values() for p in permissions})
+    return [
+        RbacOverrideItem(role=role, permission_key=key, granted=key in permissions)
+        for role, permissions in ROLE_PERMISSIONS.items()
+        for key in keys
+    ]

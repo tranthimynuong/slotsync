@@ -10,7 +10,7 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./supabase/migrations/20261126000100_slotsync.sql:/docker-entrypoint-initdb.d/01_slotsync.sql:ro
+      - ./supabase/migrations/20261128000100_slotsync_v5.sql:/docker-entrypoint-initdb.d/01_slotsync.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d slotsync"]
       interval: 5s
@@ -26,6 +26,18 @@ services:
       DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/slotsync
     ports:
       - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env.example
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/slotsync
+    command: ["uv", "run", "python", "-m", "app.worker"]
     depends_on:
       db:
         condition: service_healthy

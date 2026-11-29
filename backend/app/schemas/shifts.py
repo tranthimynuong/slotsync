@@ -1,59 +1,49 @@
-import uuid
-from datetime import date, datetime
-from typing import Literal
+from datetime import date, datetime, time
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-
-class ShiftTemplateCreate(BaseModel):
-    code: str | None = None
-    name: str = Field(min_length=1, max_length=200)
-    shift_type: Literal["day", "night"]
-    start_time: str = Field(pattern=r"^\d{2}:\d{2}$")
-    end_time: str = Field(pattern=r"^\d{2}:\d{2}$")
+from app.models.enums import ShiftType
+from app.schemas.common import ORMModel
 
 
-class ShiftTemplateUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=200)
-    shift_type: Literal["day", "night"] | None = None
-    start_time: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
-    end_time: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
-
-
-class ShiftTemplateOut(BaseModel):
-    id: uuid.UUID
+class ShiftTemplateOut(ORMModel):
+    id: UUID
     code: str
     name: str
-    shift_type: Literal["day", "night"]
-    start_time: str
-    end_time: str
+    shift_type: ShiftType
+    start_time: time
+    duration_minutes: int
+    split_minutes: int
+    is_active: bool
 
 
-class ShiftCreate(BaseModel):
-    shift_type: Literal["day", "night"]
-    starts_at: datetime
-    ends_at: datetime
-    shift_label: str | None = None
-    template_id: uuid.UUID | None = None
-
-
-class ShiftOut(BaseModel):
-    id: uuid.UUID
-    code: str
-    shift_type: Literal["day", "night"]
-    starts_at: datetime
-    ends_at: datetime
+class GenerateWeekShiftsRequest(BaseModel):
     week_start: date
-    template_id: uuid.UUID | None = None
+    default_operator_count: int = Field(default=4, ge=0)
+    default_maintenance_count: int = Field(default=1, ge=0)
 
 
-class ShiftGenerateRequest(BaseModel):
+class DemandOut(ORMModel):
+    id: UUID
+    shift_id: UUID
+    position_id: UUID
+    required_count: int
+    revision: int
+
+
+class DemandUpdate(BaseModel):
+    required_count: int = Field(ge=0)
+    revision: int = Field(ge=1)
+
+
+class ShiftOut(ORMModel):
+    id: UUID
+    template_id: UUID
+    module_id: UUID | None = None
+    monthly_plan_id: UUID | None = None
     week_start: date
-    template_ids: list[uuid.UUID] = Field(min_length=1)
-
-
-class ShiftGenerateResponse(BaseModel):
-    week_start: date
-    created: list[uuid.UUID]
-    reused: list[uuid.UUID]
-    items: list[ShiftOut]
+    start_at: datetime
+    end_at: datetime
+    revision: int
+    demands: list[DemandOut] = []

@@ -15,6 +15,7 @@ export interface LoginResponse {
   user_id: string;
   employee_id: string | null;
   name: string;
+  permissions?: string[];
 }
 
 export interface Me {
@@ -23,6 +24,7 @@ export interface Me {
   employee_id: string | null;
   email: string;
   name: string;
+  permissions?: string[];
 }
 
 export interface Team {
@@ -78,6 +80,7 @@ export interface ShiftTemplate {
 
 export interface Shift {
   id: string;
+  module_id?: string | null;
   code: string;
   shift_type: ShiftType;
   starts_at: string;
@@ -97,6 +100,8 @@ export interface Assignment {
   id: string;
   requirement_id: string;
   employee_id: string;
+  home_team_id?: string;
+  assigned_team_id?: string | null;
   starts_at: string;
   ends_at: string;
   overtime_minutes: number;
@@ -342,28 +347,6 @@ export interface ApiErrorBody {
   error: { code: string; message: string; details?: Record<string, unknown> };
 }
 
-export interface TimesheetRow {
-  id: string;
-  employee_id: string;
-  assignment_id: string;
-  planned_start: string;
-  planned_end: string;
-  actual_in: string | null;
-  actual_out: string | null;
-  overtime_planned_minutes: number;
-  overtime_approved_minutes: number;
-  status: "ok" | "missing_punch" | "deviation" | "approved";
-}
-
-export interface PayrollRow {
-  employee_id: string;
-  regular_minutes: number;
-  overtime_minutes: number;
-  allowance: number;
-  base_rate: number;
-  total: number;
-}
-
 export interface AdminUser {
   id: string;
   email: string;
@@ -384,4 +367,26 @@ export interface AdminSummary {
   team_leads: number;
   hrs: number;
   employees: number;
+}
+
+export interface RoleDefinition {
+  key: Role;
+  label: string;
+  description: string;
+  default_route: string;
+}
+
+export interface PermissionDefinition {
+  key: string;
+  module: string;
+  module_label: string;
+  label: string;
+  description: string;
+  endpoints: string[];
+}
+
+export interface PermissionMatrix {
+  roles: RoleDefinition[];
+  permissions: PermissionDefinition[];
+  matrix: Record<Role, string[]>;
 }

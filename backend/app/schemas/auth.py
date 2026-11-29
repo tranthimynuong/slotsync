@@ -1,29 +1,64 @@
-import uuid
-from typing import Literal
+from datetime import datetime
+from uuid import UUID
 
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 
-RoleLiteral = Literal["admin", "manager", "team_lead", "hr", "employee"]
+from app.models.enums import UserRole
+from app.schemas.common import ORMModel
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(min_length=1)
 
 
-class LoginResponse(BaseModel):
-    access_token: str
-    token_type: Literal["bearer"] = "bearer"
-    expires_in: int
-    role: RoleLiteral
-    user_id: uuid.UUID
-    employee_id: uuid.UUID | None = None
-    name: str
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=10)
 
 
-class MeResponse(BaseModel):
-    user_id: uuid.UUID
-    role: RoleLiteral
-    employee_id: uuid.UUID | None = None
+class UserOut(ORMModel):
+    id: UUID
     email: str
-    name: str
+    username: str | None = None
+    role: UserRole
+    is_active: bool
+    locked_at: datetime | None = None
+    lock_reason: str | None = None
+    last_login_at: datetime | None = None
+    created_at: datetime
+
+
+class MeOut(UserOut):
+    permissions: list[str] = Field(default_factory=list)
+    employee_id: UUID | None = None
+    emp_code: str | None = None
+    full_name: str | None = None
+    team_id: UUID | None = None
+    managed_team_ids: list[UUID] = []
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    user: MeOut
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class AdminUserCreate(BaseModel):
+    email: EmailStr
+    username: str | None = None
+    password: str = Field(min_length=8, max_length=128)
+    role: UserRole
+
+
+class AdminUserUpdate(BaseModel):
+    role: UserRole | None = None
+    is_active: bool | None = None
+    lock: bool | None = None
+    lock_reason: str | None = None
+    reset_password: str | None = Field(default=None, min_length=8, max_length=128)

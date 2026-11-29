@@ -6,48 +6,90 @@ from fastapi.responses import JSONResponse
 
 
 class AppError(Exception):
+    """Base structured domain/API error rendered in SlotSync standard envelope."""
+
     def __init__(
         self,
-        status_code: int,
         code: str,
         message: str,
-        details: dict[str, Any] | None = None,
+        status_code: int = status.HTTP_400_BAD_REQUEST,
+        details: list[dict[str, Any]] | dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
-        self.status_code = status_code
         self.code = code
         self.message = message
-        self.details = details or {}
+        self.status_code = status_code
+        self.details = details if details is not None else []
 
 
-def error_response(
-    status_code: int,
-    code: str,
-    message: str,
-    details: dict[str, Any] | None = None,
-) -> JSONResponse:
-    return JSONResponse(
-        status_code=status_code,
-        content={
-            "error": {
-                "code": code,
-                "message": message,
-                "details": details or {},
-            }
-        },
-    )
+class UnauthorizedError(AppError):
+    def __init__(self, message: str = "Phiên đăng nhập không hợp lệ hoặc đã hết hạn.") -> None:
+        super().__init__("ERR_UNAUTHORIZED", message, status.HTTP_401_UNAUTHORIZED)
 
 
-def register_exception_handlers(app: FastAPI) -> None:
+class ForbiddenError(AppError):
+    def __init__(self, message: str = "Bạn không có quyền thực hiện thao tác này.") -> None:
+        super().__init__("ERR_FORBIDDEN", message, status.HTTP_403_FORBIDDEN)
+
+
+class NotFoundError(AppError):
+    def __init__(self, message: str = "Không tìm thấy tài nguyên yêu cầu.") -> None:
+        super().__init__("ERR_NOT_FOUND", message, status.HTTP_404_NOT_FOUND)
+
+
+class ConflictError(AppError):
+    def __init__(
+        self,
+        message: str = "Dữ liệu đã bị thay đổi bởi thao tác khác. Vui lòng tải lại.",
+        code: str = "ERR_CONFLICT",
+        details: list[dict[str, Any]] | dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code, message, status.HTTP_409_CONFLICT, details)
+
+
+class BusinessRuleError(AppError):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        details: list[dict[str, Any]] | dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code, message, status.HTTP_422_UNPROCESSABLE_ENTITY, details)
+
+
+def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def handle_app_error(_request: Request, exc: AppError) -> JSONResponse:
-        return error_response(exc.status_code, exc.code, exc.message, exc.details)
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error": {
+                    "code": exc.code,
+                    "message": exc.message,
+                    "details": exc.details,
+                }
+            },
+        )
 
     @app.exception_handler(RequestValidationError)
-    async def handle_validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
-        return error_response(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "INVALID_INPUT",
-            "Dữ liệu đầu vào không hợp lệ.",
-            {"errors": exc.errors()},
+    async def handle_validation_error(
+        _request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={
+                "error": {
+                    "code": "ERR_VALIDATION",
+                    "message": "Dữ liệu đầu vào không hợp lệ.",
+                    "details": [
+                        {
+                            "loc": list(err.get("loc", [])),
+                            "msg": err.get("msg", ""),
+                            "type": err.get("type", ""),
+                        }
+                        for err in exc.errors()
+                    ],
+                }
+            },
         )

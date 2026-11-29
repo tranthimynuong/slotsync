@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="470" viewBox="0 0 740 470" fill="none">
+  <defs>
+    <linearGradient id="base" x1="70" y1="90" x2="650" y2="420" gradientUnits="userSpaceOnUse"><stop stop-color="#F7FAFF"/><stop offset="1" stop-color="#BED4F5"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-30%" width="140%" height="170%"><feDropShadow dx="0" dy="18" stdDeviation="15" flood-color="#113C86" flood-opacity=".20"/></filter>
+    <g id="machine">
+      <path d="M0 0 46 -23 84 -4 39 19Z" fill="#E9F3FF" stroke="#89ACD8"/>
+      <path d="M0 0 39 19 39 55 0 36Z" fill="#96B9DF" stroke="#89ACD8"/>
+      <path d="M39 19 84 -4 84 32 39 55Z" fill="#5785C3" stroke="#6C95C9"/>
+      <path d="M10 4 30 14 30 32 10 22Z" fill="#0759E8"/>
+      <path d="M47 22 72 9 72 28 47 41Z" fill="#D7E9FF"/>
+      <path d="M7 0 46 -19 76 -4 38 15Z" fill="#C5DDFB"/>
+      <circle cx="8" cy="27" r="3" fill="#12BA8A"/>
+    </g>
+    <g id="tree"><ellipse cx="0" cy="19" rx="17" ry="6" fill="#A6BCD8"/><path d="M0 17V-5" stroke="#5B809D" stroke-width="5"/><ellipse cy="-10" rx="17" ry="22" fill="#42A69D"/><ellipse cx="-5" cy="-16" rx="11" ry="14" fill="#7BC9BC"/></g>
+  </defs>
+  <g filter="url(#shadow)">
+    <path d="M370 49 692 220 370 415 48 244Z" fill="#789FCF"/>
+    <path d="M48 226 370 404 692 202 692 220 370 415 48 244Z" fill="#83A6D2"/>
+    <path d="M370 31 692 202 370 404 48 226Z" fill="url(#base)" stroke="#B7CDE9" stroke-width="2"/>
+    <path d="M294 72 350 42 667 210 612 243Z" fill="#99B3D3"/>
+    <path d="M325 56 640 225" stroke="#fff" stroke-width="2.5" stroke-dasharray="12 10"/>
+    <path d="M130 191 348 76 489 152 270 277Z" fill="#D6E5FA" stroke="#AAC3E5"/>
+    <path d="M287 287 506 163 610 221 391 348Z" fill="#D6E5FA" stroke="#AAC3E5"/>
+    <path d="M130 191 348 76 489 152 270 277Z M287 287 506 163 610 221 391 348Z" stroke="#709CD9" stroke-width="2" stroke-dasharray="6 5"/>
+    <g transform="translate(162 169)"><use href="#machine"/></g><g transform="translate(238 128)"><use href="#machine"/></g><g transform="translate(314 86)"><use href="#machine"/></g>
+    <g transform="translate(231 208)"><use href="#machine"/></g><g transform="translate(306 166)"><use href="#machine"/></g><g transform="translate(381 125)"><use href="#machine"/></g>
+    <g transform="translate(318 267)"><use href="#machine"/></g><g transform="translate(391 226)"><use href="#machine"/></g><g transform="translate(464 183)"><use href="#machine"/></g>
+    <path d="M503 97 577 57 650 96 575 137Z" fill="#F3F8FF" stroke="#A4BDE0"/><path d="M503 97 575 137 575 195 503 155Z" fill="#A9C4E8"/><path d="M575 137 650 96 650 154 575 195Z" fill="#779FD7"/>
+    <path d="M587 145 636 118 636 141 587 169Z" fill="#3175D3"/><path d="M520 118 558 139 558 160 520 139Z" fill="#D5E7FF"/>
+    <path d="M75 227 130 256 130 277 75 248Z" fill="#9BB8DC"/><path d="M130 256 176 231 176 252 130 277Z" fill="#6F9AD4"/><path d="M75 227 121 202 176 231 130 256Z" fill="#F4F8FF"/>
+    <use href="#tree" x="97" y="196"/><use href="#tree" x="228" y="300"/><use href="#tree" x="301" y="343"/><use href="#tree" x="532" y="289"/>
+    <path d="M160 282 264 340 388 270" stroke="#0759E8" stroke-width="8" stroke-opacity=".2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M160 282 264 340 388 270" stroke="#0759E8" stroke-width="3" stroke-dasharray="8 8" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="160" cy="282" r="6" fill="#0759E8" stroke="white" stroke-width="3"/><circle cx="388" cy="270" r="6" fill="#0759E8" stroke="white" stroke-width="3"/>
+  </g>
+  <g transform="translate(211 82)">
+    <path d="M69 45V82" stroke="#0759E8" stroke-width="2"/><circle cx="69" cy="82" r="5" fill="#0759E8" stroke="#fff" stroke-width="2"/>
+    <rect width="138" height="45" rx="12" fill="white"/><rect width="138" height="45" rx="12" stroke="#C5D9F3"/>
+    <circle cx="19" cy="22" r="10" fill="#DCEAFF"/><path d="M15 22 18 25 24 19" stroke="#0759E8" stroke-width="2" stroke-linecap="round"/>
+    <text x="36" y="19" fill="#14254B" font-size="11" font-weight="600" font-family="Arial,sans-serif">Vận hành máy</text><text x="36" y="32" fill="#677A97" font-size="9" font-family="Arial,sans-serif">Production zone</text>
+  </g>
+  <g transform="translate(460 280)">
+    <path d="M0 20H-32L-62 -10" stroke="#0759E8" stroke-width="2"/><circle cx="-62" cy="-10" r="5" fill="#0759E8" stroke="#fff" stroke-width="2"/>
+    <rect width="138" height="45" rx="12" fill="white"/><rect width="138" height="45" rx="12" stroke="#C5D9F3"/>
+    <circle cx="19" cy="22" r="10" fill="#DCEAFF"/><path d="M15 22 18 25 24 19" stroke="#0759E8" stroke-width="2" stroke-linecap="round"/>
+    <text x="36" y="19" fill="#14254B" font-size="11" font-weight="600" font-family="Arial,sans-serif">Kỹ thuật bảo trì</text><text x="36" y="32" fill="#677A97" font-size="9" font-family="Arial,sans-serif">Maintenance zone</text>
+  </g>
+</svg>

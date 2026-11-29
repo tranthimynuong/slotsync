@@ -321,11 +321,9 @@ export default function DraftDetailPage() {
           <h1 className="page-title">
             {draft.leave_request_id ? "Tái lập lịch thay thế" : "Lập lịch tuần"} · {weekLabel(draft.week_start)}
           </h1>
-          <p className="page-sub">
-            {draft.leave_request_id
-              ? `Gắn đơn nghỉ ${draft.leave_request_id}. Chạy tối ưu, đối chiếu thay đổi, gửi xác nhận làm thêm và công bố.`
-              : "Chạy tối ưu CP-SAT, điều chỉnh phân công trong phần được phép sửa và kiểm tra trước công bố."}
-          </p>
+          {draft.leave_request_id && (
+            <p className="page-sub">Gắn đơn nghỉ {draft.leave_request_id}</p>
+          )}
         </div>
 
         <div className="page-actions">
@@ -653,8 +651,7 @@ export default function DraftDetailPage() {
             <section className="panel">
               <div className="panel-head">
                 <div>
-                  <h2 className="panel-title">Lý do các ứng viên khác bị loại bởi bộ giải</h2>
-                  <p className="panel-sub">Giải thích minh bạch ràng buộc từ backend khi chọn người thay thế.</p>
+                  <h2 className="panel-title">Ứng viên không phù hợp</h2>
                 </div>
               </div>
               {rejectedCandidates.map((rc) => {
@@ -684,7 +681,6 @@ export default function DraftDetailPage() {
           <div className="panel-head">
             <div>
               <h2 className="panel-title">Đối chiếu lịch đã công bố và bản nháp</h2>
-              <p className="panel-sub">Hiển thị chính xác ai bị bỏ, được thêm mới, thay đổi giờ hoặc điều chuyển tạm thời.</p>
             </div>
             <Badge tone="accent">
               <GitCompare size={12} /> {draft.changes.length} thay đổi
@@ -746,10 +742,7 @@ export default function DraftDetailPage() {
         <section className="panel">
           <div className="panel-head">
             <div>
-              <h2 className="panel-title">Kết quả kiểm tra từ backend</h2>
-              <p className="panel-sub">
-                Tách biệt độ phủ nhân sự ({validation.coverage.complete ? "Đủ người" : "Thiếu người"}) và điều kiện công bố ({validation.valid ? "Hợp lệ" : "Chưa đạt"}).
-              </p>
+              <h2 className="panel-title">Kết quả kiểm tra</h2>
             </div>
             <Badge tone={validation.valid ? "ok" : "danger"}>
               {validation.valid ? "Đủ điều kiện công bố" : `${validation.errors.length} lỗi chặn`}

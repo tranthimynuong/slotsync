@@ -1,286 +1,276 @@
-import uuid
 from datetime import date, datetime
-from decimal import Decimal
+from typing import Any
+from uuid import UUID
 
 from sqlalchemy import (
+    CHAR,
     Boolean,
     Date,
     DateTime,
+    Enum,
     ForeignKey,
-    ForeignKeyConstraint,
     Integer,
-    Numeric,
+    SmallInteger,
     Text,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import (
-    AssignmentType,
-    Base,
-    ChangeType,
-    DraftScopeMode,
-    DraftStatus,
-    SolverStatusEnum,
-    pg_enum,
+from app.models.base import SCHEMA_NAME, Base, CreatedAtMixin, TimestampMixin, UUIDMixin
+from app.models.enums import (
+    OptimizationMode,
+    OptimizationStatus,
+    ScheduleReadiness,
+    ScheduleStatus,
+    SolverAlgorithm,
+    SolverOutcome,
 )
 
 
-class ScheduleWeek(Base):
-    __tablename__ = "schedule_weeks"
+class RuleVersion(Base, UUIDMixin, CreatedAtMixin):
+    __tablename__ = "rule_versions"
 
-    week_start: Mapped[date] = mapped_column(Date, primary_key=True)
-
-
-class ScheduleDraft(Base):
-    __tablename__ = "schedule_drafts"
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    status: Mapped[DraftStatus] = mapped_column(
-        pg_enum(DraftStatus, "draft_status"), nullable=False, default=DraftStatus.OPEN
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
+    min_rest_hours: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=12)
+    max_shifts_week: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=4)
+    max_hours_week: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=48)
+    ot_daily_limit_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=360)
+    ot_monthly_limit_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=1440)
+    ot_yearly_limit_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=7200)
+    ot_response_ttl_hours: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=24)
+    ot_min_lead_hours: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=2)
+    extra_config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    effective_from: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
     )
-    scope_mode: Mapped[DraftScopeMode] = mapped_column(
-        pg_enum(DraftScopeMode, "draft_scope_mode"), nullable=False, default=DraftScopeMode.WEEKLY
-    )
-    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
-    leave_request_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("leave_requests.id", ondelete="SET NULL")
-    )
-    input_snapshot_hash: Mapped[str | None] = mapped_column(Text)
-    title: Mapped[str | None] = mapped_column(Text)
-    created_by: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
-    )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-    week_scope: Mapped["DraftWeekScope | None"] = relationship(
-        back_populates="draft", uselist=False, cascade="all, delete-orphan"
-    )
-    requirements: Mapped[list["DraftRequirement"]] = relationship(
-        back_populates="draft", cascade="all, delete-orphan"
-    )
-    assignments: Mapped[list["DraftAssignment"]] = relationship(
-        back_populates="draft", cascade="all, delete-orphan"
-    )
-    shortages: Mapped[list["DraftShortage"]] = relationship(
-        back_populates="draft", cascade="all, delete-orphan"
-    )
-    changes: Mapped[list["DraftChange"]] = relationship(
-        back_populates="draft", cascade="all, delete-orphan"
-    )
-    solver_runs: Mapped[list["SolverRun"]] = relationship(
-        back_populates="draft", cascade="all, delete-orphan"
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"),
+        nullable=True,
     )
 
 
-class DraftWeekScope(Base):
-    __tablename__ = "draft_week_scopes"
+class PublicationBatch(Base, UUIDMixin):
+    __tablename__ = "publication_batches"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    draft_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("schedule_drafts.id", ondelete="CASCADE"), nullable=False, unique=True
+    leave_request_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.leave_requests.id", ondelete="RESTRICT"),
+        nullable=True,
     )
-    week_start: Mapped[date] = mapped_column(
-        Date, ForeignKey("schedule_weeks.week_start", ondelete="RESTRICT"), nullable=False
+    published_by: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="RESTRICT"),
+        nullable=False,
     )
-    base_schedule_version_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    published_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    validation_summary: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
 
-    draft: Mapped[ScheduleDraft] = relationship(back_populates="week_scope")
 
+class ScheduleVersion(Base, UUIDMixin, TimestampMixin):
+    __tablename__ = "schedule_versions"
 
-class DraftRequirement(Base):
-    __tablename__ = "draft_requirements"
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["draft_id", "week_start"],
-            ["draft_week_scopes.draft_id", "draft_week_scopes.week_start"],
-            ondelete="CASCADE",
-        ),
+    monthly_plan_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.monthly_workforce_plans.id", ondelete="RESTRICT"), nullable=True,
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    draft_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("schedule_drafts.id", ondelete="CASCADE"), nullable=False
-    )
     week_start: Mapped[date] = mapped_column(Date, nullable=False)
-    source_requirement_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("staffing_requirements.id", ondelete="SET NULL")
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    parent_version_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.schedule_versions.id", ondelete="SET NULL"),
+        nullable=True,
     )
-    shift_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("shifts.id", ondelete="RESTRICT"), nullable=False
+    rule_version_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.rule_versions.id", ondelete="RESTRICT"),
+        nullable=False,
     )
-    position_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("positions.id", ondelete="RESTRICT"), nullable=False
+    publication_batch_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.publication_batches.id", ondelete="SET NULL"),
+        nullable=True,
     )
-    team_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("teams.id", ondelete="RESTRICT")
+    leave_request_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.leave_requests.id", ondelete="SET NULL"),
+        nullable=True,
     )
-    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    required_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[ScheduleStatus] = mapped_column(
+        Enum(ScheduleStatus, name="schedule_status", schema=SCHEMA_NAME, create_type=False),
+        nullable=False,
+        default=ScheduleStatus.DRAFT,
+    )
+    readiness: Mapped[ScheduleReadiness] = mapped_column(
+        Enum(ScheduleReadiness, name="schedule_readiness", schema=SCHEMA_NAME, create_type=False),
+        nullable=False,
+        default=ScheduleReadiness.INVALID,
+    )
+    data_fingerprint: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    published_by: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
-    draft: Mapped[ScheduleDraft] = relationship(back_populates="requirements")
-    slots: Mapped[list["DraftRequirementSlot"]] = relationship(
-        back_populates="requirement",
+    assignments = relationship("Assignment", back_populates="version", cascade="all, delete-orphan")
+    shortages = relationship(
+        "ScheduleShortage",
+        back_populates="version",
         cascade="all, delete-orphan",
-        primaryjoin="and_(DraftRequirement.id == DraftRequirementSlot.draft_requirement_id, DraftRequirement.draft_id == DraftRequirementSlot.draft_id)",
-        foreign_keys="[DraftRequirementSlot.draft_requirement_id, DraftRequirementSlot.draft_id]",
     )
 
+    @property
+    def assignment_count(self) -> int:
+        return len(self.assignments)
 
-class DraftRequirementSlot(Base):
-    __tablename__ = "draft_requirement_slots"
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["draft_requirement_id", "draft_id"],
-            ["draft_requirements.id", "draft_requirements.draft_id"],
-            ondelete="CASCADE",
-        ),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    draft_requirement_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    draft_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    slot_number: Mapped[int] = mapped_column(Integer, nullable=False)
-
-    requirement: Mapped[DraftRequirement] = relationship(
-        back_populates="slots",
-        primaryjoin="and_(DraftRequirement.id == DraftRequirementSlot.draft_requirement_id, DraftRequirement.draft_id == DraftRequirementSlot.draft_id)",
-        foreign_keys=[draft_requirement_id, draft_id],
-    )
+    @property
+    def shortage_count(self) -> int:
+        return len(self.shortages)
 
 
-class DraftAssignment(Base):
-    __tablename__ = "draft_assignments"
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["requirement_slot_id", "draft_id"],
-            ["draft_requirement_slots.id", "draft_requirement_slots.draft_id"],
-            ondelete="CASCADE",
-        ),
+class Assignment(Base, UUIDMixin, TimestampMixin):
+    __tablename__ = "assignments"
+
+    module_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.modules.id", ondelete="RESTRICT"), nullable=True,
     )
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    draft_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("schedule_drafts.id", ondelete="CASCADE"), nullable=False
+    version_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.schedule_versions.id", ondelete="CASCADE"),
+        nullable=False,
     )
-    requirement_slot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    employee_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False
+    employee_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.employees.id", ondelete="RESTRICT"),
+        nullable=False,
     )
-    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    assigned_team_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("teams.id", ondelete="RESTRICT")
+    shift_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.shift_instances.id", ondelete="RESTRICT"),
+        nullable=False,
     )
-    home_team_id_snapshot: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("teams.id", ondelete="RESTRICT")
+    position_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.positions.id", ondelete="RESTRICT"),
+        nullable=False,
     )
-    assignment_type: Mapped[AssignmentType] = mapped_column(
-        pg_enum(AssignmentType, "assignment_type"), nullable=False, default=AssignmentType.REGULAR
+    slot_no: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    segment_no: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    is_split: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    home_team_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.teams.id", ondelete="RESTRICT"),
+        nullable=False,
     )
-    is_locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    source_assignment_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    assigned_team_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.teams.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     overtime_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    is_locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
-    draft: Mapped[ScheduleDraft] = relationship(back_populates="assignments")
-    overtime_segments: Mapped[list["DraftAssignmentOvertimeSegment"]] = relationship(
-        back_populates="assignment", cascade="all, delete-orphan"
+    version = relationship("ScheduleVersion", back_populates="assignments")
+
+
+class ScheduleShortage(Base, UUIDMixin, CreatedAtMixin):
+    __tablename__ = "schedule_shortages"
+
+    version_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.schedule_versions.id", ondelete="CASCADE"),
+        nullable=False,
     )
-
-
-class DraftAssignmentOvertimeSegment(Base):
-    __tablename__ = "draft_assignment_overtime_segments"
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    draft_assignment_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("draft_assignments.id", ondelete="CASCADE"), nullable=False
+    shift_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.shift_instances.id", ondelete="RESTRICT"),
+        nullable=False,
     )
-    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    minutes: Mapped[int] = mapped_column(Integer, nullable=False)
-
-    assignment: Mapped[DraftAssignment] = relationship(back_populates="overtime_segments")
-
-
-class DraftShortage(Base):
-    __tablename__ = "draft_shortages"
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["requirement_slot_id", "draft_id"],
-            ["draft_requirement_slots.id", "draft_requirement_slots.draft_id"],
-            ondelete="CASCADE",
-        ),
+    position_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.positions.id", ondelete="RESTRICT"),
+        nullable=False,
     )
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    draft_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("schedule_drafts.id", ondelete="CASCADE"), nullable=False
-    )
-    requirement_slot_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    missing_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    segment_no: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    missing_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    missing_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     reason_code: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
-    draft: Mapped[ScheduleDraft] = relationship(back_populates="shortages")
+    version = relationship("ScheduleVersion", back_populates="shortages")
 
 
-class DraftChange(Base):
-    __tablename__ = "draft_changes"
+class OptimizationRun(Base, UUIDMixin, TimestampMixin):
+    __tablename__ = "optimization_runs"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    draft_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("schedule_drafts.id", ondelete="CASCADE"), nullable=False
+    monthly_plan_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.monthly_workforce_plans.id", ondelete="RESTRICT"), nullable=True,
     )
-    change_type: Mapped[ChangeType] = mapped_column(
-        pg_enum(ChangeType, "change_type"), nullable=False
+
+    week_start: Mapped[date] = mapped_column(Date, nullable=False)
+    target_version_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.schedule_versions.id", ondelete="SET NULL"),
+        nullable=True,
     )
-    before_assignment_json: Mapped[dict | None] = mapped_column(JSONB)
-    after_assignment_json: Mapped[dict | None] = mapped_column(JSONB)
-    source_assignment_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-    draft: Mapped[ScheduleDraft] = relationship(back_populates="changes")
-
-
-class SolverRun(Base):
-    __tablename__ = "solver_runs"
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    draft_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("schedule_drafts.id", ondelete="CASCADE"), nullable=False
+    base_version_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.schedule_versions.id", ondelete="SET NULL"),
+        nullable=True,
     )
-    algorithm: Mapped[str] = mapped_column(Text, nullable=False)
-    solver_status: Mapped[SolverStatusEnum] = mapped_column(
-        pg_enum(SolverStatusEnum, "solver_status"), nullable=False
+    rule_version_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.rule_versions.id", ondelete="RESTRICT"),
+        nullable=False,
     )
-    elapsed_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    objective_value: Mapped[Decimal | None] = mapped_column(Numeric)
-    metrics_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
-    input_snapshot_hash: Mapped[str | None] = mapped_column(Text)
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    error_message: Mapped[str | None] = mapped_column(Text)
-
-    draft: Mapped[ScheduleDraft] = relationship(back_populates="solver_runs")
-
-
-class SolverRunAssignment(Base):
-    __tablename__ = "solver_run_assignments"
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    solver_run_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("solver_runs.id", ondelete="CASCADE"), nullable=False
+    algorithm: Mapped[SolverAlgorithm] = mapped_column(
+        Enum(SolverAlgorithm, name="solver_algorithm", schema=SCHEMA_NAME, create_type=False),
+        nullable=False,
     )
-    employee_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False
+    mode: Mapped[OptimizationMode] = mapped_column(
+        Enum(OptimizationMode, name="optimization_mode", schema=SCHEMA_NAME, create_type=False),
+        nullable=False,
     )
-    requirement_snapshot: Mapped[dict] = mapped_column(JSONB, nullable=False)
-    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[OptimizationStatus] = mapped_column(
+        Enum(OptimizationStatus, name="optimization_status", schema=SCHEMA_NAME, create_type=False),
+        nullable=False,
+        default=OptimizationStatus.QUEUED,
+    )
+    solver_outcome: Mapped[SolverOutcome | None] = mapped_column(
+        Enum(SolverOutcome, name="solver_outcome", schema=SCHEMA_NAME, create_type=False),
+        nullable=True,
+    )
+    seed: Mapped[int] = mapped_column(Integer, nullable=False, default=42)
+    snapshot_hash: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    input_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    runtime_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    locked_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    requested_by: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"),
+        nullable=True,
+    )

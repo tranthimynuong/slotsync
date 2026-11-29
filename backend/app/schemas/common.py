@@ -1,13 +1,21 @@
-from typing import TypeVar
+from typing import Any
 
-from pydantic import BaseModel
-
-T = TypeVar("T")
+from pydantic import BaseModel, ConfigDict
 
 
-class ItemsResponse[T](BaseModel):
-    items: list[T]
+class ORMModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
 
 
-class OkResponse(BaseModel):
-    ok: bool = True
+class MessageResponse(BaseModel):
+    message: str
+
+
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+    details: list[dict[str, Any]] | dict[str, Any] = []
+
+
+class ErrorEnvelope(BaseModel):
+    error: ErrorDetail

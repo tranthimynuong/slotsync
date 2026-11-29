@@ -1,576 +1,94 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Calendar, FileText, Layers, Moon, Plus, Sun } from "lucide-react";
+import { Activity, ArrowRight, Calendar, ClipboardList, Moon, PanelRightOpen, Pause, Play, RefreshCw, Sun, Users, Wrench, X } from "lucide-react";
 import { api, type DashboardData } from "@/lib/api";
-import type { ScheduleWeek } from "@/lib/types";
-import { addDays, dowShort, fmtDateTime, fmtDay, fmtHourRange, fmtRange, vnParts, weekDays, weekStartOf, ymdOf } from "@/lib/time";
-import { Badge, ErrorPanel, LoadingPanel, RadialGauge, WeekNavigator, WeeklyBarChart } from "@/components/ui";
+import type { Employee, Position, ScheduleWeek, Shift, Team } from "@/lib/types";
+import { fmtDateTime, fmtHourRange, weekStartOf } from "@/lib/time";
+import { Badge, ErrorPanel, LoadingPanel, WeekNavigator } from "@/components/ui";
+import styles from "./overview.module.css";
+import { FactoryMap, type Zone } from "./FactoryMap";
+
 
 export default function ManagerOverviewPage() {
-  // Mặc định mở tuần tình huống (tuần tới) để thấy ngay luồng ca bảo trì đêm thứ Tư
-  const [weekStart, setWeekStart] = useState(() => addDays(weekStartOf(new Date()), 7));
+  const [weekStart, setWeekStart] = useState(() => weekStartOf(new Date()));
   const [data, setData] = useState<DashboardData | null>(null);
-  const [weekData, setWeekData] = useState<ScheduleWeek | null>(null);
+  const [week, setWeek] = useState<ScheduleWeek | null>(null);
+  const [positions, setPositions] = useState<Position[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [teamFilter, setTeamFilter] = useState("");
+  const [motion, setMotion] = useState(true);
+  const [shiftId, setShiftId] = useState("");
+  const [selected, setSelected] = useState("");
+  const [detailOpen, setDetailOpen] = useState(true);
+  const [segment, setSegment] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
   const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+    setLoading(true); setError(null);
     try {
-      const [dash, wk] = await Promise.all([api.dashboard(weekStart), api.scheduleWeek(weekStart)]);
-      setData(dash);
-      setWeekData(wk);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
+      const [dash, w, p, e, t] = await Promise.all([api.dashboard(weekStart), api.scheduleWeek(weekStart), api.positions(), api.employees(), api.teams()]);
+      setData(dash); setWeek(w); setPositions(p.items); setEmployees(e.items); setTeams([...t.items].sort((a, b) => a.code.localeCompare(b.code)));
+      setTeamFilter(old => t.items.some(team => team.id === old) ? old : "");
+      setSelected(old => p.items.some(v => v.id === old) ? old : p.items[0]?.id ?? "");
+      setShiftId(w.shifts.find(s => Date.parse(s.starts_at) <= Date.now() && Date.parse(s.ends_at) > Date.now())?.id ?? w.shifts[0]?.id ?? "");
+    } catch (e) { setError((e as Error).message); } finally { setLoading(false); }
   }, [weekStart]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const metrics = useMemo(() => {
-    const days = weekDays(weekStart);
-    const shifts = weekData?.shifts ?? [];
-    const reqs = weekData?.current_version?.requirements ?? [];
-    const assigns = weekData?.current_version?.assignments ?? [];
-
-    const totalShifts = shifts.length;
-    const totalReqSlots = reqs.reduce((sum, r) => sum + r.required_count, 0);
-    const totalAssigned = assigns.length;
-
-    const shortageCount = data?.shortage_count ?? 0;
-    const effectiveTotal = Math.max(totalReqSlots, totalAssigned + shortageCount, 1);
-    const coveredSlots = Math.max(0, effectiveTotal - shortageCount);
-    const coveragePct = totalShifts === 0 ? 0 : Math.min(100, Math.round((coveredSlots / effectiveTotal) * 100));
-
-    // Per-day breakdown for 7-day bar chart
-    const dailyChart = days.map((ymd) => {
-      const dayShifts = shifts.filter((s) => ymdOf(s.starts_at) === ymd);
-      const dayShiftIds = new Set(dayShifts.map((s) => s.id));
-      const dayReqs = reqs.filter((r) => dayShiftIds.has(r.shift_id));
-      const dayReqIds = new Set(dayReqs.map((r) => r.id));
-      const dayAssigns = assigns.filter((a) => dayReqIds.has(a.requirement_id));
-
-      const required = dayReqs.reduce((acc, r) => acc + r.required_count, 0) || dayShifts.length;
-      const assigned = dayAssigns.length;
-      const hasShortage =
-        (data?.tasks ?? []).some((t) => (t.kind === "shortage" || t.kind === "published_shortage") && t.starts_at && ymdOf(t.starts_at) === ymd) ||
-        (required > 0 && assigned < required);
-
-      const parts = vnParts(`${ymd}T12:00:00+07:00`);
-      return {
-        key: ymd,
-        label: dowShort(parts.dow),
-        subLabel: `${String(parts.d).padStart(2, "0")}/${String(parts.m).padStart(2, "0")}`,
-        assigned,
-        required,
-        hasShortage,
-      };
-    });
-
-    const fullShifts = Math.max(0, totalShifts - shortageCount);
-    const featuredShifts = shifts.slice(0, 5);
-    const shortageTasks = (data?.tasks ?? []).filter(
-      (t) => t.kind === "shortage" || t.kind === "published_shortage" || t.kind === "leave_conflict",
-    );
-
-    return {
-      totalShifts,
-      totalReqSlots,
-      totalAssigned,
-      coveredSlots,
-      coveragePct,
-      dailyChart,
-      fullShifts,
-      featuredShifts,
-      shortageTasks,
-    };
-  }, [weekStart, weekData, data]);
-
-  return (
-    <>
-      <div className="page-head">
-        <div>
-          <div className="page-eyebrow">Điều hành ca sản xuất 24/7</div>
-          <h1 className="page-title">Tổng quan tuần làm việc</h1>
-          <p className="page-sub">
-            Theo dõi độ phủ định biên, ca thiếu người, đơn nghỉ chờ duyệt và trạng thái bản nháp cho tuần đang xem.
-          </p>
+  useEffect(() => { void load(); }, [load]);
+  const shift = week?.shifts.find(s => s.id === shiftId);
+  const zones = useMemo<Zone[]>(() => positions.map(position => {
+    const req = week?.current_version?.requirements.find(r => r.shift_id === shiftId && r.position_id === position.id);
+    const start = shift ? Date.parse(shift.starts_at) : 0;
+    const end = shift ? Date.parse(shift.ends_at) : 0;
+    const at = start + (end - start) * (segment === 0 ? .25 : .75);
+    const assignments = week?.current_version?.assignments.filter(a => a.requirement_id === req?.id && Date.parse(a.starts_at) <= at && Date.parse(a.ends_at) > at) ?? [];
+    const ids = new Set(assignments.map(a => a.employee_id));
+    const teamByEmployee = new Map<string, string>();
+    for (const a of assignments) {
+      const home = a.home_team_id ?? employees.find(e => e.id === a.employee_id)?.team_id;
+      if (home) teamByEmployee.set(a.employee_id, home);
+    }
+    const teamCounts = new Map<string, number>();
+    for (const home of teamByEmployee.values()) teamCounts.set(home, (teamCounts.get(home) ?? 0) + 1);
+    const required = req?.required_count ?? 0;
+    return { position, required, assigned: ids.size, people: employees.filter(e => ids.has(e.id)), teamByEmployee, teamCounts, status: required ? (ids.size >= required ? "ok" : "danger") : "neutral" };
+  }), [positions, week, shiftId, shift, segment, employees]);
+  const zone = zones.find(z => z.position.id === selected);
+  const visiblePeople = zone?.people.filter(e => !teamFilter || zone.teamByEmployee.get(e.id) === teamFilter) ?? [];
+  const teamName = (id: string) => teams.find(t => t.id === id)?.name ?? "Chưa rõ tổ";
+  const required = zones.reduce((sum, z) => sum + z.required, 0);
+  const assigned = zones.reduce((sum, z) => sum + z.assigned, 0);
+  const shortage = zones.reduce((sum, z) => sum + Math.max(0, z.required - z.assigned), 0);
+  const coverage = required ? Math.round(100 * (required - shortage) / required) : null;
+  return <>
+    <div className="page-head" style={{ alignItems: "center" }}><h1 className="page-title" style={{ margin: 0 }}>Trung tâm vận hành</h1><div className="page-actions"><WeekNavigator weekStart={weekStart} onChange={setWeekStart} /><button className="btn btn--secondary" onClick={load} aria-label="Làm mới dữ liệu"><RefreshCw size={15} /></button></div></div>
+    {error && <ErrorPanel message={error} onRetry={load} />}
+    {loading ? <LoadingPanel rows={6} /> : data && week && !error && <>
+      <section className={styles.control}>
+        <div className={`${styles.scene} ${detailOpen ? styles.sceneWithDetail : ""}`}>
+          <div className={`${styles.metrics} ${detailOpen ? styles.metricsWithDetail : ""}`}>
+            {[{ label: "Nhân sự phân công", value: required ? assigned : "—", sub: "Đoạn ca đang chọn", icon: Users }, { label: "Độ phủ định biên", value: coverage === null ? "—" : coverage + "%", sub: required ? `${required} suất yêu cầu` : "Chưa có lịch công bố", icon: Activity }, { label: "Thiếu nhân sự", value: required ? shortage : "—", sub: "Theo vị trí công việc", icon: Wrench }, { label: "Đơn nghỉ chờ duyệt", value: data.pending_leaves, sub: `${data.pending_consents} OT chờ phản hồi`, icon: ClipboardList }].map(({ label, value, sub, icon: Icon }) => <div className={styles.metric} key={label}><div className={styles.metricIcon}><Icon size={20} /></div><div><div className={styles.metricLabel}>{label}</div><strong>{value}</strong><small>{sub}</small></div></div>)}
+          </div>
+          <FactoryMap zones={zones} teams={teams} selected={detailOpen ? selected : ""} onSelect={id => { setSelected(id); setDetailOpen(true); }} motion={motion} />
+          <div className={styles.legend}><span><i className={styles.green} />Đủ định biên</span><span><i className={styles.red} />Thiếu nhân sự</span><span><i className={styles.grey} />Chưa có lịch</span><button type="button" className={styles.motionToggle} aria-pressed={motion} onClick={() => setMotion(v => !v)} aria-label={motion ? "Tạm dừng chuyển động" : "Bật chuyển động"}>{motion ? <Pause size={13} /> : <Play size={13} />}<span>{motion ? "Tạm dừng" : "Chuyển động"}</span></button><Badge tone={week.current_version ? "ok" : "neutral"}>{week.current_version ? `Lịch v${week.current_version.number}` : "Chưa công bố"}</Badge></div>
         </div>
-        <div className="page-actions">
-          <WeekNavigator weekStart={weekStart} onChange={setWeekStart} />
-          <Link href={`/manager/schedule?week=${weekStart}`} className="btn btn--primary">
-            <Calendar size={15} /> Mở lịch tuần
-          </Link>
-        </div>
-      </div>
-
-      {error && <ErrorPanel message={error} onRetry={load} />}
-
-      {loading || !data ? (
-        <LoadingPanel rows={6} />
-      ) : (
-        <>
-          {/* 1. Floating Bento KPI Row (LeaseFlow style — 3 crisp white + 1 Lime highlight) */}
-          <section className="kpi-grid" aria-label="Chỉ số tuần đang xem">
-            <div className="kpi-card">
-              <div className="kpi-label">
-                <span>Lịch công bố</span>
-                <Badge tone={data.published ? "ok" : "neutral"}>
-                  {data.published ? "Đang áp dụng" : "Chưa công bố"}
-                </Badge>
-              </div>
-              <div className="kpi-bottom">
-                <span className="kpi-value">{data.published ? `v${data.published.number}` : "—"}</span>
-                <span className="kpi-meta">
-                  {data.published ? fmtDateTime(data.published.published_at) : data.has_shifts ? "Đã có ca" : "Chưa sinh ca"}
-                </span>
-              </div>
-            </div>
-
-            <div className="kpi-card">
-              <div className="kpi-label">
-                <span>Ca thiếu người</span>
-                {data.shortage_count > 0 && <Badge tone="danger">Cần bù</Badge>}
-              </div>
-              <div className="kpi-bottom">
-                <span className="kpi-value" style={{ color: data.shortage_count > 0 ? "var(--danger)" : "var(--text)" }}>
-                  {data.shortage_count}
-                </span>
-                <span className="kpi-meta">{data.shortage_count > 0 ? "Đoạn cần xử lý" : "Đủ định biên"}</span>
-              </div>
-            </div>
-
-            <div className="kpi-card">
-              <div className="kpi-label">
-                <span>Đơn nghỉ chờ duyệt</span>
-                <Link href="/manager/leave" style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
-                  Xem đơn →
-                </Link>
-              </div>
-              <div className="kpi-bottom">
-                <span className="kpi-value">{data.pending_leaves}</span>
-                <span className="kpi-meta">{data.pending_consents} OT chờ phản hồi</span>
-              </div>
-            </div>
-
-            <div className="kpi-card kpi-card--highlight">
-              <div className="kpi-label">
-                <span>Độ phủ định biên</span>
-                <span className="mono" style={{ fontSize: 11.5, fontWeight: 600 }}>
-                  {metrics.totalShifts} ca
-                </span>
-              </div>
-              <div className="kpi-bottom">
-                <span className="kpi-value">{metrics.coveragePct}%</span>
-                <span className="kpi-meta">
-                  {data.drafts.length > 0 ? `${data.drafts.length} bản nháp mở` : "Lịch ổn định"}
-                </span>
-              </div>
-            </div>
-          </section>
-
-          {/* 2. Shift Coordination Pipeline (LeaseFlow Diagonal Hatch Bars) */}
-          <section className="panel">
-            <div className="panel-head">
-              <div>
-                <h2 className="panel-title">Tiến độ điều phối ca tuần</h2>
-                <p className="panel-sub">Tổng hợp nhanh từ sinh ca, phân công đến công bố và xử lý ngoại lệ.</p>
-              </div>
-              <Link href={`/manager/drafts?week=${weekStart}`} className="btn btn--secondary btn--sm">
-                Quản lý bản nháp <ArrowRight size={14} />
-              </Link>
-            </div>
-            <div className="panel-body">
-              <div className="pipeline-grid">
-                {[
-                  {
-                    label: "Tổng ca tuần",
-                    badge: "100%",
-                    value: metrics.totalShifts,
-                    unit: "ca",
-                    ratio: 1,
-                    tone: "default",
-                  },
-                  {
-                    label: "Đủ định biên",
-                    badge: `${metrics.coveragePct}%`,
-                    value: metrics.fullShifts,
-                    unit: "ca ổn định",
-                    ratio: metrics.totalShifts ? metrics.fullShifts / metrics.totalShifts : 0.15,
-                    tone: "ok",
-                  },
-                  {
-                    label: "Đơn nghỉ chờ",
-                    badge: data.pending_leaves > 0 ? "Cần duyệt" : "Xong",
-                    value: data.pending_leaves,
-                    unit: "đơn",
-                    ratio: Math.min(1, Math.max(0.18, data.pending_leaves / 5)),
-                    tone: "default",
-                  },
-                  {
-                    label: "Chờ đồng ý OT",
-                    badge: data.pending_consents > 0 ? "Đang chờ" : "0 chờ",
-                    value: data.pending_consents,
-                    unit: "nhân sự",
-                    ratio: Math.min(1, Math.max(0.18, data.pending_consents / 5)),
-                    tone: data.pending_consents > 0 ? "lime" : "default",
-                  },
-                  {
-                    label: "Thiếu người",
-                    badge: data.shortage_count > 0 ? "Ưu tiên" : "An toàn",
-                    value: data.shortage_count,
-                    unit: "đoạn thiếu",
-                    ratio: data.shortage_count > 0 ? Math.min(1, Math.max(0.28, data.shortage_count / 4)) : 0.14,
-                    tone: data.shortage_count > 0 ? "danger" : "default",
-                  },
-                ].map((stage) => (
-                  <div key={stage.label} className="pipeline-stage">
-                    <div className="pipeline-stage__head">
-                      <span>{stage.label}</span>
-                      <span className="tabular" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-                        {stage.badge}
-                      </span>
-                    </div>
-                    <div className="pipeline-stage__bar-wrap">
-                      <div
-                        className={`pipeline-stage__bar hatch-bg ${
-                          stage.tone === "lime"
-                            ? "pipeline-stage__bar--lime"
-                            : stage.tone === "ok"
-                              ? "pipeline-stage__bar--ok"
-                              : stage.tone === "danger"
-                                ? "pipeline-stage__bar--danger"
-                                : ""
-                        }`}
-                        style={{ height: `${Math.max(20, Math.round(stage.ratio * 100))}%` }}
-                      />
-                    </div>
-                    <div className="pipeline-stage__num">
-                      <span className="pipeline-stage__val">{stage.value}</span>
-                      <span className="pipeline-stage__unit">{stage.unit}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </section>
-
-          {/* 3. Visual Analytics Bento: 7-Day Pill Bar Chart + Segmented Radial Gauge */}
-          <section className="grid-bento-main">
-            <div className="panel">
-              <div className="panel-head">
-                <div>
-                  <h2 className="panel-title">Phân bổ nhân sự 7 ngày</h2>
-                  <p className="panel-sub">So sánh số vị trí đã phân công với định biên từng ngày trong tuần.</p>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 12, color: "var(--text-2)" }}>
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                    <span className="status-dot" style={{ background: "var(--ink)" }} /> Đủ người
-                  </span>
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                    <span className="status-dot" style={{ background: "var(--lime)", border: "1px solid rgba(0,0,0,0.2)" }} /> Cần bổ sung
-                  </span>
-                </div>
-              </div>
-              <div className="panel-body">
-                <WeeklyBarChart items={metrics.dailyChart} />
-              </div>
-            </div>
-
-            <div className="panel" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
-              <div className="panel-head">
-                <div>
-                  <h2 className="panel-title">Tỷ lệ phủ ca</h2>
-                  <p className="panel-sub">Tổng quan mức độ hoàn thiện định biên.</p>
-                </div>
-              </div>
-              <div className="panel-body" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 14 }}>
-                <RadialGauge
-                  percent={metrics.coveragePct}
-                  valueLabel={`${metrics.coveragePct}%`}
-                  subLabel={`${metrics.coveredSlots} vị trí đã phủ`}
-                  dangerRatio={data.shortage_count > 0 ? Math.min(0.35, data.shortage_count / Math.max(1, metrics.totalShifts)) : 0}
-                />
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8, width: "100%" }}>
-                  <Badge tone="ok">Đủ người · {metrics.fullShifts}</Badge>
-                  <Badge tone="accent">Chờ OT · {data.pending_consents}</Badge>
-                  <Badge tone="danger">Thiếu · {data.shortage_count}</Badge>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* 4. Bottom 3-Column Operational Bento (LeaseFlow Style) */}
-          <section className="grid-bento-bottom">
-            {/* Col 1: Upcoming / Featured Shifts + Open Shortage Slots */}
-            <div className="panel" style={{ display: "flex", flexDirection: "column" }}>
-              <div className="panel-head">
-                <div>
-                  <h2 className="panel-title">Lịch ca trong tuần</h2>
-                  <p className="panel-sub">Các ca tiêu biểu và khoảng trống cần bù.</p>
-                </div>
-                <Link href={`/manager/schedule?week=${weekStart}`} style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-2)" }}>
-                  Tất cả →
-                </Link>
-              </div>
-              {metrics.featuredShifts.length === 0 ? (
-                <div className="panel-body" style={{ color: "var(--text-2)", fontSize: 13.5 }}>
-                  Chưa có ca nào được sinh cho tuần này.
-                </div>
-              ) : (
-                <div>
-                  {metrics.featuredShifts.map((sh) => {
-                    const isNight = sh.shift_type === "night";
-                    return (
-                      <Link
-                        key={sh.id}
-                        href={`/manager/schedule?week=${weekStart}&shift=${sh.id}`}
-                        className="panel-row panel-row--interactive"
-                      >
-                        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                          <span
-                            className="mono"
-                            style={{
-                              fontSize: 12,
-                              fontWeight: 600,
-                              color: "var(--text)",
-                              width: 44,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {isNight ? "19:00" : "07:00"}
-                          </span>
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: 13.5, fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
-                              {isNight ? <Moon size={13} /> : <Sun size={13} />}
-                              <span>{isNight ? "Ca đêm" : "Ca ngày"} · {dowShort(vnParts(sh.starts_at).dow)}</span>
-                            </div>
-                            <div className="tabular" style={{ fontSize: 12, color: "var(--text-3)" }}>
-                              {fmtDay(sh.starts_at)} · {fmtHourRange(sh.starts_at, sh.ends_at)}
-                            </div>
-                          </div>
-                        </div>
-                        <Badge tone={isNight ? "neutral" : "ok"}>{isNight ? "Đêm" : "Ngày"}</Badge>
-                      </Link>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* LeaseFlow-style dashed open/shortage slots footer */}
-              <div
-                style={{
-                  marginTop: "auto",
-                  padding: "14px 18px",
-                  borderTop: "1px solid var(--hairline)",
-                  background: "var(--surface-muted)",
-                }}
-              >
-                <div style={{ fontSize: 12, fontWeight: 500, color: "var(--text-2)", marginBottom: 8 }}>
-                  {metrics.shortageTasks.length > 0 ? "Khoảng ca cần xử lý ngay" : "Trạng thái khung giờ"}
-                </div>
-                {metrics.shortageTasks.length > 0 ? (
-                  <div className="slot-pill-list">
-                    {metrics.shortageTasks.slice(0, 3).map((t, idx) => (
-                      <Link key={idx} href={t.link} className="slot-pill slot-pill--danger">
-                        <Plus size={12} />
-                        <span className="tabular">
-                          {t.starts_at && t.ends_at ? fmtHourRange(t.starts_at, t.ends_at) : t.title}
-                        </span>
-                      </Link>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="slot-pill-list">
-                    <span className="slot-pill">07:00 – 19:00 · Đủ</span>
-                    <span className="slot-pill">19:00 – 07:00 · Đủ</span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Col 2: Actionable Task Queue (LeaseFlow middle column style) */}
-            <div className="panel">
-              <div className="panel-head">
-                <div>
-                  <h2 className="panel-title">Việc cần xử lý</h2>
-                  <p className="panel-sub">Ưu tiên các ca thiếu người, đơn nghỉ và xác nhận OT.</p>
-                </div>
-                <Badge tone={data.tasks.length > 0 ? "accent" : "ok"}>
-                  {data.tasks.length} chờ xử lý
-                </Badge>
-              </div>
-
-              {data.tasks.length === 0 ? (
-                <div className="panel-body" style={{ padding: "36px 20px", textAlign: "center", color: "var(--text-2)" }}>
-                  Không có việc tồn đọng trong tuần này. Lịch đã ổn định.
-                </div>
-              ) : (
-                <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10 }}>
-                  {data.tasks.map((task, idx) => (
-                    <div
-                      key={`${task.kind}-${idx}`}
-                      style={{
-                        background: "var(--surface-muted)",
-                        border: "1px solid var(--hairline)",
-                        borderRadius: 16,
-                        padding: "12px 14px",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 8,
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10 }}>
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--text)" }}>{task.title}</div>
-                          <p style={{ fontSize: 12.5, color: "var(--text-2)", marginTop: 2 }}>{task.reason}</p>
-                        </div>
-                        <Link href={task.link} className="btn btn--secondary btn--sm" style={{ flexShrink: 0 }}>
-                          {task.action_label}
-                        </Link>
-                      </div>
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                        <Badge
-                          tone={
-                            task.severity === "high"
-                              ? "danger"
-                              : task.severity === "medium"
-                                ? "accent"
-                                : "neutral"
-                          }
-                        >
-                          {task.kind === "leave_conflict"
-                            ? "Xung đột đơn nghỉ"
-                            : task.kind === "draft_stale"
-                              ? "Bản nháp cũ"
-                              : task.kind === "shortage" || task.kind === "published_shortage"
-                                ? "Thiếu người"
-                                : task.kind === "consent"
-                                  ? "Chờ xác nhận OT"
-                                  : "Đơn nghỉ"}
-                        </Badge>
-                        {task.starts_at && task.ends_at && (
-                          <span className="tabular" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-                            {fmtRange(task.starts_at, task.ends_at)}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Col 3: Open Drafts & Quick Actions Stack */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <div className="panel">
-                <div className="panel-head">
-                  <div>
-                    <h2 className="panel-title">Bản nháp đang mở</h2>
-                    <p className="panel-sub">Tiếp tục kiểm tra hoặc công bố.</p>
-                  </div>
-                  <Link href={`/manager/drafts?week=${weekStart}`} style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-2)" }}>
-                    Tất cả →
-                  </Link>
-                </div>
-                {data.drafts.length === 0 ? (
-                  <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                    <span style={{ color: "var(--text-2)", fontSize: 13 }}>
-                      Tuần này chưa có bản nháp nào đang mở.
-                    </span>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                      <Link href={`/manager/schedule?week=${weekStart}`} className="btn btn--secondary btn--sm">
-                        <Layers size={14} /> Tạo từ lịch tuần
-                      </Link>
-                      <Link href="/manager/leave" className="btn btn--primary btn--sm">
-                        <FileText size={14} /> Xử lý đơn nghỉ
-                      </Link>
-                    </div>
-                  </div>
-                ) : (
-                  <div>
-                    {data.drafts.map((d) => (
-                      <Link key={d.id} href={`/manager/drafts/${d.id}`} className="panel-row panel-row--interactive">
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                            <span className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>
-                              {d.id}
-                            </span>
-                            <Badge tone="neutral">Rev {d.revision}</Badge>
-                            {d.stale && <Badge tone="danger">Cũ</Badge>}
-                            {!d.stale && d.shortage_count > 0 && <Badge tone="danger">Thiếu {d.shortage_count}</Badge>}
-                            {!d.stale && d.shortage_count === 0 && d.pending_consents > 0 && (
-                              <Badge tone="accent">{d.pending_consents} chờ OT</Badge>
-                            )}
-                            {!d.stale && d.shortage_count === 0 && d.pending_consents === 0 && d.solver_status && (
-                              <Badge tone="ok">Sẵn sàng</Badge>
-                            )}
-                          </div>
-                          <div style={{ fontSize: 12, color: "var(--text-3)", marginTop: 3 }}>
-                            {fmtDateTime(d.updated_at)}
-                          </div>
-                        </div>
-                        <ArrowRight size={15} style={{ color: "var(--text-3)", flexShrink: 0 }} />
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="panel">
-                <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <span style={{ fontSize: 13.5, fontWeight: 600 }}>Quy tắc xếp lịch (CP-SAT)</span>
-                    <Badge tone="ok">{data.active_rules?.rule_mode ?? "default"}</Badge>
-                  </div>
-                  <div style={{ fontSize: 12.5, color: "var(--text-2)", lineHeight: 1.5 }}>
-                    {data.active_rules?.mode_label ?? "Ca 12h tiêu chuẩn (tối đa 4 ca/tuần, nghỉ ≥12h)"}
-                  </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    <Badge tone="neutral">Nghỉ ≥ {data.active_rules?.min_rest_hours ?? 12}h</Badge>
-                    <Badge tone="neutral">Tối đa {data.active_rules?.max_shifts_per_week ?? 4} ca/tuần</Badge>
-                    {data.active_rules?.max_consecutive_work_days && (
-                      <Badge tone="accent">≤ {data.active_rules.max_consecutive_work_days} ngày liên tiếp</Badge>
-                    )}
-                    {data.active_rules?.sunday_off && <Badge tone="accent">Nghỉ CN</Badge>}
-                    {data.active_rules?.alternating_saturday_off && <Badge tone="accent">T7 cách tuần</Badge>}
-                    <Badge tone="neutral">
-                      OT ≤ {data.active_rules?.ot_daily_limit_hours ?? 4}h/ngày · {data.active_rules?.ot_monthly_limit_hours ?? 40}h/tháng
-                    </Badge>
-                  </div>
-                </div>
-              </div>
-
-              <div className="panel">
-                <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  <div style={{ fontSize: 13.5, fontWeight: 600 }}>Thao tác nhanh</div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    <Link href={`/manager/setup?week=${weekStart}`} className="btn btn--secondary btn--sm" style={{ justifyContent: "space-between" }}>
-                      <span>Sinh ca & chỉnh định biên</span>
-                      <ArrowRight size={14} />
-                    </Link>
-                    <Link href="/manager/people" className="btn btn--secondary btn--sm" style={{ justifyContent: "space-between" }}>
-                      <span>Nhân sự, tổ & chứng chỉ</span>
-                      <ArrowRight size={14} />
-                    </Link>
-                    <Link href="/manager/versions" className="btn btn--secondary btn--sm" style={{ justifyContent: "space-between" }}>
-                      <span>Lịch sử phiên bản đã công bố</span>
-                      <ArrowRight size={14} />
-                    </Link>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-        </>
-      )}
-    </>
-  );
+        {detailOpen ? <aside className={styles.detail} aria-label="Chi tiết khu vực"><div className={styles.detailHead}><div className={styles.sceneTag}>CHI TIẾT KHU VỰC</div><button type="button" className={styles.closeDetail} aria-label="Đóng chi tiết khu vực" title="Thu gọn bảng chi tiết" onClick={() => setDetailOpen(false)}><X size={16} /></button></div>
+          {zones.length > 1 && <div className={styles.zoneTabs} role="tablist" aria-label="Chọn khu vực">{zones.map(z => <button key={z.position.id} type="button" role="tab" aria-selected={z.position.id === selected} className={z.position.id === selected ? styles.zoneTabActive : styles.zoneTab} onClick={() => setSelected(z.position.id)}>{z.position.name}</button>)}</div>}
+          <h2>{zone?.position.name ?? "Chọn vị trí"}</h2><p className={styles.subtitle}>{shift ? fmtDateTime(shift.starts_at) : "Chưa sinh ca"}</p>
+          <div className={styles.segment}>{[0, 1].map(i => <button key={i} className={segment === i ? styles.active : ""} onClick={() => setSegment(i)}>Đoạn {i + 1} · 6h</button>)}</div>
+          <div className={styles.coverage}><span>Định biên</span><strong>{zone?.required ? `${zone.assigned} / ${zone.required}` : "—"}</strong><div><i style={{ width: zone?.required ? `${Math.min(100, zone.assigned / zone.required * 100)}%` : "0%" }} /></div></div>
+          {zone && <Badge tone={zone.status === "ok" ? "ok" : zone.status === "danger" ? "danger" : "neutral"}>{zone.required ? (zone.status === "ok" ? "Đủ định biên" : `Thiếu ${zone.required - zone.assigned} người`) : "Chưa có lịch"}</Badge>}
+          {teams.length > 0 && <div className={styles.detailTeams} aria-label="Lọc theo tổ sản xuất">{teams.map(team => <button key={team.id} type="button" aria-pressed={teamFilter === team.id} onClick={() => setTeamFilter(old => old === team.id ? "" : team.id)}>{team.code.replace(/^TEAM_/, "")}{week.current_version && <strong>{zone?.teamCounts.get(team.id) ?? 0}</strong>}</button>)}</div>}
+          <h3>Nhân viên được phân công{teamFilter ? ` · ${teamName(teamFilter)}` : ""}</h3>
+          <div className={styles.people}>{visiblePeople.length ? visiblePeople.map(e => <div key={e.id} className={styles.person}><span>{e.name.slice(0, 1)}</span><div><b>{e.name}</b><small>{e.code} · {teamName(zone?.teamByEmployee.get(e.id) ?? e.team_id)}</small></div></div>) : <p className={styles.subtitle}>Chưa có phân công {teamFilter ? `của ${teamName(teamFilter)} ` : ""}trong đoạn ca này.</p>}</div>
+          <Link className="btn btn--primary" href={`/manager/schedule?week=${weekStart}`}>Mở lịch phân công <ArrowRight size={16} /></Link>
+          <Link className="btn btn--secondary" href="/manager/drafts">Quản lý bản nháp</Link>
+        </aside> : <button type="button" className={styles.reopenDetail} onClick={() => setDetailOpen(true)} aria-label="Mở bảng chi tiết khu vực"><PanelRightOpen size={15} /><span>Chi tiết khu vực</span>{zone && <em className={styles.reopenZone}>{zone.position.name}</em>}</button>}
+      </section>
+      <section className="panel"><div className="panel-head"><div><h2 className="panel-title">Các tổ sản xuất</h2><p className={styles.subtitle}>Tổ gốc của nhân viên · luân phiên giữa các ca và vị trí. Chọn tổ để lọc danh sách trên sơ đồ.</p></div>{teamFilter && <button type="button" className="btn btn--secondary btn--sm" onClick={() => setTeamFilter("")}>Tất cả tổ</button>}</div><div className={styles.teamGrid}>{teams.map(team => { const total = employees.filter(e => e.active && e.team_id === team.id).length; const scheduled = zones.reduce((n, z) => n + (z.teamCounts.get(team.id) ?? 0), 0); return <button key={team.id} type="button" aria-pressed={teamFilter === team.id} className={`${styles.teamCard} ${teamFilter === team.id ? styles.teamSelected : ""}`} onClick={() => { setTeamFilter(old => old === team.id ? "" : team.id); setDetailOpen(true); }}><span className={styles.teamIcon}><Users size={18} /></span><span><b>{team.name}</b><small>{total} thành viên</small></span><strong>{week.current_version ? scheduled : "–"}<small>phân công</small></strong></button>; })}</div></section>
+      <section className="panel"><div className="panel-head"><div><h2 className="panel-title">Lịch vận hành theo ca</h2><p className={styles.subtitle}>Chọn ca để xem sơ đồ bố trí nhân sự.</p></div><Calendar size={20} /></div><div className={styles.timeline}>{week.shifts.length ? week.shifts.map((s: Shift) => <button key={s.id} className={s.id === shiftId ? styles.shiftActive : styles.shift} onClick={() => setShiftId(s.id)}>{s.shift_type === "day" ? <Sun size={18} /> : <Moon size={18} />}<b>{s.shift_type === "day" ? "Ca ngày" : "Ca đêm"}</b><small>{new Date(s.starts_at).toLocaleDateString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", day: "2-digit", month: "2-digit" })}</small><span>{fmtHourRange(s.starts_at, s.ends_at)}</span></button>) : <p className={styles.subtitle}>Chưa có ca cho tuần này. Hãy khởi tạo ca trong mục thiết lập.</p>}</div></section>
+    </>}
+  </>;
 }

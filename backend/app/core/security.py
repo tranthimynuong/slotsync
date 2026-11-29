@@ -1,53 +1,67 @@
 import hashlib
-import json
-import uuid
+import secrets
 from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
 
 import jwt
-from pwdlib import PasswordHash
-from pwdlib.exceptions import UnknownHashError
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
 
-from app.core.config import settings
+from app.core.config import get_settings
+from app.core.errors import UnauthorizedError
 
-password_hasher = PasswordHash.recommended()
+_hasher = PasswordHasher(time_cost=2, memory_cost=65536, parallelism=2)
 
 
 def hash_password(plain_password: str) -> str:
-    return password_hasher.hash(plain_password)
+    return _hasher.hash(plain_password)
 
 
-def verify_password(plain_password: str, password_hash: str) -> bool:
-    try:
-        return password_hasher.verify(plain_password, password_hash)
-    except (UnknownHashError, ValueError):
+def verify_password(plain_password: str, password_hash: str | None) -> bool:
+    if not password_hash:
         return False
+    try:
+        return _hasher.verify(password_hash, plain_password)
+    except VerifyMismatchError:
+        return False
+
+
+def sha256_hex(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def generate_refresh_token() -> str:
+    return secrets.token_urlsafe(48)
 
 
 def create_access_token(
     *,
-    user_id: uuid.UUID,
+    user_id: UUID,
     role: str,
-    employee_id: uuid.UUID | None = None,
+    token_version: int,
     expires_minutes: int | None = None,
-) -> tuple[str, int]:
-    ttl_minutes = expires_minutes or settings.jwt_expire_minutes
+) -> str:
+    settings = get_settings()
+    ttl = expires_minutes if expires_minutes is not None else settings.access_token_expire_minutes
     now = datetime.now(UTC)
-    exp = now + timedelta(minutes=ttl_minutes)
-    payload = {
+    payload: dict[str, Any] = {
         "sub": str(user_id),
         "role": role,
-        "employee_id": str(employee_id) if employee_id else None,
+        "tv": token_version,
         "iat": int(now.timestamp()),
-        "exp": int(exp.timestamp()),
+        "exp": int((now + timedelta(minutes=ttl)).timestamp()),
     }
-    token = jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
-    return token, ttl_minutes * 60
+    return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 
-def decode_access_token(token: str) -> dict:
-    return jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
-
-
-def stable_sha256(payload: object) -> str:
-    encoded = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+def decode_access_token(token: str) -> dict[str, Any]:
+    settings = get_settings()
+    try:
+        return jwt.decode(
+            token,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+        )
+    except jwt.PyJWTError as exc:
+        raise UnauthorizedError("Token xác thực không hợp lệ hoặc đã hết hạn.") from exc

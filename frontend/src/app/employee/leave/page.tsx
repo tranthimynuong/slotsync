@@ -13,6 +13,7 @@ export default function EmployeeLeavePage() {
   const nextWed = addDays(addDays(weekStartOf(new Date()), 7), 2);
   const [startsAt, setStartsAt] = useState(() => toLocalInput(vnIso(nextWed, "19:00")));
   const [endsAt, setEndsAt] = useState(() => toLocalInput(vnIso(addDays(nextWed, 1), "07:00")));
+  const [leaveType, setLeaveType] = useState<"PLANNED" | "EMERGENCY">("PLANNED");
   const [reason, setReason] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -47,9 +48,15 @@ export default function EmployeeLeavePage() {
         starts_at: fromLocalInput(startsAt),
         ends_at: fromLocalInput(endsAt),
         reason,
+        leave_type: leaveType,
       });
       setReason("");
-      toast("Đã gửi yêu cầu nghỉ. Quản lý sẽ xem xét và phản hồi.", "success");
+      toast(
+        leaveType === "EMERGENCY"
+          ? "Đã ghi nhận nghỉ khẩn cấp (BR10). Ca đang chạy sẽ chuyển sang Sự cố và Quản lý được cảnh báo ngay."
+          : "Đã gửi yêu cầu nghỉ theo kế hoạch. Quản lý sẽ xem xét và phản hồi.",
+        leaveType === "EMERGENCY" ? "warning" : "success",
+      );
       await load();
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : (err as Error).message);
@@ -64,9 +71,6 @@ export default function EmployeeLeavePage() {
         <div>
           <div className="page-eyebrow">Nghỉ phép & Nghỉ đột xuất</div>
           <h1 className="page-title">Yêu cầu nghỉ của tôi</h1>
-          <p className="page-sub">
-            Gửi khoảng ngày giờ nghỉ. Nếu đơn trùng ca đã công bố, quản lý sẽ lập phương án thay thế rồi duyệt cùng lúc công bố lịch mới.
-          </p>
         </div>
       </div>
 
@@ -108,11 +112,34 @@ export default function EmployeeLeavePage() {
           <div className="panel-head">
             <div>
               <h2 className="panel-title">Gửi đơn nghỉ mới</h2>
-              <p className="panel-sub">Giờ kết thúc phải sau giờ bắt đầu.</p>
             </div>
           </div>
           <form onSubmit={handleSubmit} className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             {formError && <div className="banner banner--danger" role="alert">{formError}</div>}
+            <div className="field">
+              <span className="field__label">Loại nghỉ phép (BR10)</span>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <button
+                  type="button"
+                  className={`btn btn--sm ${leaveType === "PLANNED" ? "btn--dark" : "btn--secondary"}`}
+                  onClick={() => setLeaveType("PLANNED")}
+                >
+                  Nghỉ theo kế hoạch
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn--sm ${leaveType === "EMERGENCY" ? "btn--danger" : "btn--secondary"}`}
+                  onClick={() => setLeaveType("EMERGENCY")}
+                >
+                  Nghỉ khẩn cấp
+                </button>
+              </div>
+              {leaveType === "EMERGENCY" && (
+                <div className="banner banner--warn" style={{ marginTop: 8, fontSize: 12 }}>
+                  Nghỉ khẩn cấp ghi nhận mất khả dụng ngay lập tức. Nếu ca đã bắt đầu, hệ thống tự tạo bản ghi Sự cố (BR09).
+                </div>
+              )}
+            </div>
             <label className="field">
               <span className="field__label">Ngày giờ bắt đầu</span>
               <input

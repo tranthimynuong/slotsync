@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth";
+import { defaultRouteForUser } from "@/lib/rbac";
 
 export default function HomePage() {
   const { user, loading } = useAuth();
@@ -10,9 +11,7 @@ export default function HomePage() {
 
   useEffect(() => {
     if (loading) return;
-    if (!user) router.replace("/login");
-    else if (user.role === "admin") router.replace("/admin");
-    else router.replace(user.role === "manager" ? "/manager" : "/employee");
+    router.replace(defaultRouteForUser(user));
   }, [user, loading, router]);
 
   return (

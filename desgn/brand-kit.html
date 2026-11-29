@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SlotSync — Brand & Logo Kit</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f3f2ee;
+      --surface: #ffffff;
+      --ink: #141413;
+      --lime: #ebf655;
+      --emerald: #16a34a;
+      --muted: #6b6b66;
+      --hairline: rgba(20, 20, 18, 0.08);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Plus Jakarta Sans', -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      padding: 36px 24px 64px;
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 32px; }
+    header {
+      background: var(--ink);
+      color: #fff;
+      border-radius: 24px;
+      padding: 28px 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 20px;
+    }
+    header .left { display: flex; align-items: center; gap: 16px; }
+    header img { width: 52px; height: 52px; border-radius: 14px; }
+    header h1 { font-size: 24px; letter-spacing: -0.025em; }
+    header p { font-size: 13.5px; color: rgba(255,255,255,0.68); margin-top: 2px; }
+    .swatches { display: flex; gap: 10px; flex-wrap: wrap; }
+    .swatch {
+      display: flex; align-items: center; gap: 8px;
+      padding: 6px 12px; border-radius: 999px;
+      background: rgba(255,255,255,0.08); font-size: 12px;
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .dot { width: 12px; height: 12px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.25); }
+    section h2 { font-size: 17px; letter-spacing: -0.02em; margin-bottom: 12px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 18px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .stage {
+      height: 172px;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+    .stage--white { background: #ffffff; }
+    .stage--stone { background: #f3f2ee; }
+    .stage--dark { background: #141413; }
+    .stage--lime { background: #ebf655; }
+    .stage img { max-width: 100%; max-height: 112px; object-fit: contain; }
+    .stage--lockup { height: 150px; }
+    .stage--lockup img { max-height: 92px; }
+    .meta {
+      padding: 12px 16px;
+      border-top: 1px solid var(--hairline);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+    }
+    .meta code { font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: var(--muted); }
+    .og-card img { width: 100%; display: block; border-radius: 18px; border: 1px solid var(--hairline); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="left">
+        <img src="./badges/logo-badge-lime-ink.png" alt="SlotSync" />
+        <div>
+          <h1>SlotSync Brand &amp; Logo Kit</h1>
+          <p>Toàn bộ biến thể logo tự động tương thích nền sáng, nền tối, in ấn, favicon, PWA và mạng xã hội.</p>
+        </div>
+      </div>
+      <div class="swatches">
+        <span class="swatch"><span class="dot" style="background:#141413"></span>#141413 Ink</span>
+        <span class="swatch"><span class="dot" style="background:#EBF655"></span>#EBF655 Lime</span>
+        <span class="swatch"><span class="dot" style="background:#F3F2EE"></span>#F3F2EE Stone</span>
+        <span class="swatch"><span class="dot" style="background:#16A34A"></span>#16A34A Emerald</span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. App Badges (Biểu tượng khối bo góc — dùng cho UI, Sidebar, App Icon)</h2>
+      <div class="grid">
+        <div class="card">
+          <div class="stage stage--white"><img src="./badges/logo-badge-ink-lime.png" alt="Ink Lime" /></div>
+          <div class="meta"><strong>Primary (Light Surface)</strong><code>badges/logo-badge-ink-lime.png</code></div>
+        </div>
+        <div class="card">
+          <div class="stage stage--dark"><img src="./badges/logo-badge-lime-ink.png" alt="Lime Ink" /></div>
+          <div class="meta"><strong>Primary (Dark Surface)</strong><code>badges/logo-badge-lime-ink.png</code></div>
+        </div>
+        <div class="card">
+          <div class="stage stage--stone"><img src="./badges/logo-badge-ink-white.png" alt="Ink White" /></div>
+          <div class="meta"><strong>Monochrome Dark</strong><code>badges/logo-badge-ink-white.png</code></div>
+        </div>
+        <div class="card">
+          <div class="stage stage--stone"><img src="./badges/logo-badge-white-ink.png" alt="White Ink" /></div>
+          <div class="meta"><strong>Light Tile</strong><code>badges/logo-badge-white-ink.png</code></div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>2. Standalone Marks (Biểu tượng nền trong suốt — dùng cho watermark, in ấn, custom UI)</h2>
+      <div class="grid">
+        <div class="card">
+          <div class="stage stage--white"><img src="./marks/logo-mark-ink.png" alt="Mark Ink" /></div>
+          <div class="meta"><strong>Ink Mark</strong><code>marks/logo-mark-ink.png</code></div>
+        </div>
+        <div class="card">
+          <div class="stage stage--dark"><img src="./marks/logo-mark-white.png" alt="Mark White" /></div>
+          <div class="meta"><strong>White Mark</strong><code>marks/logo-mark-white.png</code></div>
+        </div>
+        <div class="card">
+          <div class="stage stage--dark"><img src="./marks/logo-mark-lime.png" alt="Mark Lime" /></div>
+          <div class="meta"><strong>Lime Mark</strong><code>marks/logo-mark-lime.png</code></div>
+        </div>
+        <div class="card">
+          <div class="stage stage--lime"><img src="./marks/logo-mark-ink.png" alt="Mark on Lime" /></div>
+          <div class="meta"><strong>Ink on Lime</strong><code>marks/logo-mark-ink.png</code></div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>3. Horizontal Lockups (Logo ngang kèm tên thương hiệu — dùng cho tài liệu, slide, báo cáo)</h2>
+      <div class="grid-2">
+        <div class="card">
+          <div class="stage stage--white stage--lockup"><img src="./lockups/logo-lockup-light.png" alt="Lockup Light" /></div>
+          <div class="meta"><strong>Light Header / Docs</strong><code>lockups/logo-lockup-light.png</code></div>
+        </div>
+        <div class="card">
+          <div class="stage stage--dark stage--lockup"><img src="./lockups/logo-lockup-dark.png" alt="Lockup Dark" /></div>
+          <div class="meta"><strong>Dark Slides / Hero</strong><code>lockups/logo-lockup-dark.png</code></div>
+        </div>
+        <div class="card">
+          <div class="stage stage--stone stage--lockup"><img src="./lockups/logo-lockup-mono-dark.png" alt="Mono Dark" /></div>
+          <div class="meta"><strong>Print / Formal</strong><code>lockups/logo-lockup-mono-dark.png</code></div>
+        </div>
+        <div class="card">
+          <div class="stage stage--dark stage--lockup"><img src="./lockups/logo-lockup-mono-light.png" alt="Mono Light" /></div>
+          <div class="meta"><strong>Dark Overlay Mono</strong><code>lockups/logo-lockup-mono-light.png</code></div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>4. Social &amp; OpenGraph Cover (1200×630)</h2>
+      <div class="og-card">
+        <img src="./social/og-image.png" alt="SlotSync OpenGraph Card" />
+      </div>
+    </section>
+  </div>
+</body>
+</html>

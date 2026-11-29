@@ -5,8 +5,16 @@ import { Moon, Sun } from "lucide-react";
 import { api } from "@/lib/api";
 import type { Team } from "@/lib/types";
 import { addDays, dowShort, weekLabel, weekStartOf } from "@/lib/time";
-import { teamPhase } from "@/lib/mock/seed";
 import { Badge, ErrorPanel, LoadingPanel } from "@/components/ui";
+
+function teamPhase(team: Team, weekStart: string): "day" | "night" {
+  const anchor = new Date(`${team.cycle_start}T00:00:00Z`).getTime();
+  const target = new Date(`${weekStart}T00:00:00Z`).getTime();
+  const diffWeeks = Math.floor((target - anchor) / (7 * 86_400_000));
+  const blockIdx = Math.floor((((diffWeeks % 6) + 6) % 6) / 3);
+  if (blockIdx === 0) return team.first_phase;
+  return team.first_phase === "day" ? "night" : "day";
+}
 
 export default function RotationPreviewPage() {
   const [teams, setTeams] = useState<Team[]>([]);
@@ -28,11 +36,8 @@ export default function RotationPreviewPage() {
     <>
       <div className="page-head">
         <div>
-          <div className="page-eyebrow">Bổ sung sau luồng chính</div>
+          <div className="page-eyebrow">Chu kỳ xoay ca</div>
           <h1 className="page-title">Xem trước chu kỳ 6 tuần</h1>
-          <p className="page-sub">
-            Luân phiên 3 tuần ca ngày và 3 tuần ca đêm cho các tổ sản xuất để phủ kín 7 ngày/tuần.
-          </p>
         </div>
       </div>
 

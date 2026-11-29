@@ -57,9 +57,6 @@ function EmployeeScheduleContent() {
         <div>
           <div className="page-eyebrow">Lịch cá nhân đã công bố</div>
           <h1 className="page-title">Lịch của tôi</h1>
-          <p className="page-sub">
-            Hiển thị các ca thuộc phiên bản đã công bố. Các đoạn qua nửa đêm ghi đầy đủ ngày bắt đầu và ngày kết thúc.
-          </p>
         </div>
         <div className="page-actions">
           <WeekNavigator weekStart={weekStart} onChange={setWeekStart} />
@@ -187,7 +184,6 @@ function EmployeeScheduleContent() {
               <div className="panel-head">
                 <div>
                   <h2 className="panel-title">Ca sắp tới</h2>
-                  <p className="panel-sub">Tối đa 5 phân công gần nhất đã công bố.</p>
                 </div>
               </div>
               {upcoming.length === 0 ? (

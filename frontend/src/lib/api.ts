@@ -18,29 +18,25 @@ import type {
   MyShift,
   OptimizeResult,
   OvertimeConsent,
-  PayrollRow,
+  PermissionMatrix,
   Position,
   PublishResult,
   Qualification,
   Requirement,
+  Role,
   ScheduleVersion,
   ScheduleWeek,
   Shift,
   ShiftTemplate,
+  ShiftType,
   SolverRun,
   Team,
-  TimesheetRow,
   ValidateResult,
   WorkPlanInterval,
 } from "./types";
-import { expireSessions, mockBranch, mockFetch, resetMock } from "./mock/server";
-import type { Branch } from "./mock/seed";
 
-export const API_MODE = (process.env.NEXT_PUBLIC_API_MODE ?? "mock") as "mock" | "live";
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8000";
-
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "http://127.0.0.1:8000";
 const TOKEN_KEY = "slotsync-token";
-const FAIL_NEXT_KEY = "slotsync-demo-fail-next";
 
 export class ApiError extends Error {
   constructor(
@@ -74,51 +70,27 @@ export function onUnauthenticated(fn: UnauthListener) {
   };
 }
 
-export function setSimulateNextError(enabled: boolean) {
-  if (typeof window === "undefined") return;
-  if (enabled) sessionStorage.setItem(FAIL_NEXT_KEY, "1");
-  else sessionStorage.removeItem(FAIL_NEXT_KEY);
-}
-export function isSimulateNextError(): boolean {
-  if (typeof window === "undefined") return false;
-  return sessionStorage.getItem(FAIL_NEXT_KEY) === "1";
-}
-
 export function makeIdempotencyKey(prefix = "idem"): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-async function request<T>(
+async function rawRequest<T>(
   method: string,
   path: string,
   opts: { body?: unknown; idempotencyKey?: string; skipAuthEvent?: boolean } = {},
 ): Promise<T> {
-  if (typeof window !== "undefined" && sessionStorage.getItem(FAIL_NEXT_KEY) === "1") {
-    sessionStorage.removeItem(FAIL_NEXT_KEY);
-    await new Promise((r) => setTimeout(r, 350));
-    throw new ApiError(503, "SIMULATED_ERROR", "Không thể kết nối máy chủ (lỗi mô phỏng để kiểm thử trạng thái lỗi). Thử lại thao tác.");
-  }
-
   const token = getToken();
-  let status: number;
-  let data: unknown;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
 
-  if (API_MODE === "live") {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
-    const res = await fetch(`${API_BASE}/api/v1${path}`, {
-      method,
-      headers,
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    });
-    status = res.status;
-    data = status === 204 ? null : await res.json().catch(() => null);
-  } else {
-    const res = await mockFetch(method, path, opts.body, token, opts.idempotencyKey ?? null);
-    status = res.status;
-    data = res.body;
-  }
+  const res = await fetch(`${API_BASE}/api/v1${path}`, {
+    method,
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  });
+  const status = res.status;
+  const data: unknown = status === 204 ? null : await res.json().catch(() => null);
 
   if (status >= 400) {
     const errBody = data as ApiErrorBody | null;
@@ -132,6 +104,340 @@ async function request<T>(
     throw new ApiError(status, code, message, details);
   }
   return data as T;
+}
+
+// ============================================================================
+// FastAPI v5.1 DTO Mappers
+// ============================================================================
+
+function toFrontendRole(role: string): Role {
+  return role.toLowerCase() as Role;
+}
+
+function toBackendRole(role: Role): string {
+  return role.toUpperCase();
+}
+
+interface V5Me {
+  id: string;
+  email: string;
+  username: string | null;
+  role: string;
+  is_active: boolean;
+  employee_id: string | null;
+  emp_code: string | null;
+  full_name: string | null;
+  team_id: string | null;
+  managed_team_ids: string[];
+  permissions: string[];
+}
+
+interface V5TokenResponse {
+  access_token: string;
+  refresh_token: string;
+  token_type: "bearer";
+  user: V5Me;
+}
+
+interface V5Team {
+  id: string;
+  code: string;
+  name: string;
+  lead_user_id: string | null;
+  is_active: boolean;
+}
+
+interface V5Capability {
+  id: string;
+  code: string;
+  name: string;
+  type: "SKILL" | "CERT";
+}
+
+interface V5Position {
+  id: string;
+  code: string;
+  name: string;
+  is_active: boolean;
+  required_capability_ids: string[];
+}
+
+interface V5EmployeeCap {
+  id: string;
+  employee_id: string;
+  capability_id: string;
+  valid_from: string;
+  valid_to: string | null;
+}
+
+interface V5Employee {
+  id: string;
+  user_id: string | null;
+  emp_code: string;
+  full_name: string;
+  team_id: string;
+  status: "ACTIVE" | "INACTIVE";
+  capabilities: V5EmployeeCap[];
+}
+
+interface V5ShiftTemplate {
+  id: string;
+  code: string;
+  name: string;
+  shift_type: "DAY" | "NIGHT";
+  start_time: string;
+  duration_minutes: number;
+  split_minutes: number;
+}
+
+interface V5Demand {
+  id: string;
+  shift_id: string;
+  position_id: string;
+  required_count: number;
+  revision: number;
+}
+
+interface V5Shift {
+  id: string;
+  template_id: string;
+  module_id: string | null;
+  monthly_plan_id: string | null;
+  week_start: string;
+  start_at: string;
+  end_at: string;
+  revision: number;
+  demands: V5Demand[];
+}
+
+interface V5Assignment {
+  id: string;
+  version_id: string;
+  employee_id: string;
+  shift_id: string;
+  position_id: string;
+  slot_no: number;
+  segment_no: number;
+  is_split: boolean;
+  home_team_id: string;
+  assigned_team_id: string | null;
+  start_at: string;
+  end_at: string;
+  overtime_minutes: number;
+  is_locked: boolean;
+}
+
+interface V5Shortage {
+  id: string;
+  shift_id: string;
+  position_id: string;
+  segment_no: number;
+  missing_count: number;
+  missing_minutes: number;
+  reason_code: string;
+}
+
+interface V5ScheduleSummary {
+  id: string;
+  week_start: string;
+  version_no: number;
+  parent_version_id: string | null;
+  leave_request_id?: string | null;
+  rule_version_id: string;
+  status: "DRAFT" | "OPTIMIZING" | "REVIEW" | "PUBLISHED" | "SUPERSEDED" | "ARCHIVED";
+  readiness: "INVALID" | "STALE" | "WAITING_OT" | "READY";
+  data_fingerprint: string;
+  revision: number;
+  assignment_count: number;
+  shortage_count: number;
+  published_at: string | null;
+  created_at: string;
+}
+
+interface V5ScheduleDetail extends V5ScheduleSummary {
+  assignments: V5Assignment[];
+  shortages: V5Shortage[];
+}
+
+interface V5Leave {
+  id: string;
+  employee_id: string;
+  leave_type: "PLANNED" | "EMERGENCY";
+  start_at: string;
+  end_at: string;
+  reason: string | null;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
+  reviewed_at: string | null;
+  created_at: string;
+  affected?: LeaveRequest["affected"];
+  affected_weeks?: LeaveRequest["affected_weeks"];
+}
+
+interface V5OTRequest {
+  id: string;
+  version_id: string;
+  assignment_id: string;
+  employee_id: string;
+  ot_minutes: number;
+  status: "PENDING" | "ACCEPTED" | "REJECTED" | "EXPIRED" | "CANCELLED";
+  expires_at: string;
+  responded_at: string | null;
+  created_at: string;
+}
+
+interface V5RuleVersion {
+  id: string;
+  version_no: number;
+  min_rest_hours: number;
+  max_shifts_week: number;
+  max_hours_week: number;
+  ot_daily_limit_minutes: number;
+  ot_monthly_limit_minutes: number;
+  ot_yearly_limit_minutes: number;
+  is_active: boolean;
+}
+
+interface V5User {
+  id: string;
+  email: string;
+  username: string | null;
+  role: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+interface V5Notification {
+  id: string;
+  type: string;
+  title: string;
+  body: string;
+  read_at: string | null;
+  created_at: string;
+}
+
+interface V5AuditLog {
+  id: string;
+  actor_user_id: string | null;
+  audit_scope: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  description: string | null;
+  created_at: string;
+}
+
+function mapMe(u: V5Me): Me {
+  const role = toFrontendRole(u.role);
+  return {
+    user_id: u.id,
+    role,
+    employee_id: u.employee_id,
+    email: u.email,
+    name: u.full_name || u.username || u.email,
+    permissions: u.permissions ?? [],
+  };
+}
+
+function addMinutesToTime(hhmmss: string, mins: number): string {
+  const [h, m] = hhmmss.split(":").map(Number);
+  const total = ((h || 0) * 60 + (m || 0) + mins) % (24 * 60);
+  const nh = Math.floor(total / 60);
+  const nm = total % 60;
+  return `${String(nh).padStart(2, "0")}:${String(nm).padStart(2, "0")}`;
+}
+
+function inferShiftType(startIso: string, templateMap?: Map<string, V5ShiftTemplate>, tplId?: string): ShiftType {
+  if (templateMap && tplId) {
+    const tpl = templateMap.get(tplId);
+    if (tpl) return tpl.shift_type.toLowerCase() as ShiftType;
+  }
+  const hour = new Date(startIso).getHours();
+  return hour >= 6 && hour < 18 ? "day" : "night";
+}
+
+function mapShift(s: V5Shift, tplMap?: Map<string, V5ShiftTemplate>): Shift {
+  const st = inferShiftType(s.start_at, tplMap, s.template_id);
+  const d = s.start_at.slice(0, 10);
+  return {
+    id: s.id,
+    module_id: s.module_id,
+    code: `${st === "day" ? "DAY" : "NIGHT"}-${d}`,
+    shift_type: st,
+    starts_at: s.start_at,
+    ends_at: s.end_at,
+    template_id: s.template_id,
+  };
+}
+
+function mapAssignment(a: V5Assignment, otStatusByAssign?: Map<string, V5OTRequest>): Assignment {
+  const ot = otStatusByAssign?.get(a.id);
+  const consent_status =
+    a.overtime_minutes <= 0
+      ? "not_required"
+      : !ot
+        ? "not_requested"
+        : ot.status === "ACCEPTED"
+          ? "approved"
+          : ot.status === "PENDING"
+            ? "pending"
+            : "rejected";
+  return {
+    id: a.id,
+    requirement_id: `${a.shift_id}:${a.position_id}`,
+    employee_id: a.employee_id,
+    home_team_id: a.home_team_id,
+    assigned_team_id: a.assigned_team_id,
+    starts_at: a.start_at,
+    ends_at: a.end_at,
+    overtime_minutes: a.overtime_minutes,
+    consent_status,
+    locked: a.is_locked,
+    kind:
+      a.overtime_minutes > 0
+        ? "overtime"
+        : a.assigned_team_id && a.assigned_team_id !== a.home_team_id
+          ? "transfer"
+          : "regular",
+  };
+}
+
+function mapScheduleToDraft(ver: V5ScheduleDetail, demands: V5Demand[], otReqs: V5OTRequest[]): Draft {
+  const otMap = new Map(otReqs.map((r) => [r.assignment_id, r]));
+  const requirements: Requirement[] = demands.map((d) => ({
+    id: `${d.shift_id}:${d.position_id}`,
+    shift_id: d.shift_id,
+    position_id: d.position_id,
+    team_id: "",
+    required_count: d.required_count,
+  }));
+  return {
+    id: ver.id,
+    week_start: ver.week_start,
+    revision: ver.revision,
+    base_version_id: ver.parent_version_id,
+    leave_request_id: ver.leave_request_id ?? null,
+    requirements,
+    assignments: ver.assignments.map((a) => mapAssignment(a, otMap)),
+    shortages: ver.shortages.map((sh) => ({
+      requirement_id: `${sh.shift_id}:${sh.position_id}`,
+      shift_id: sh.shift_id,
+      position_id: sh.position_id,
+      starts_at: ver.week_start,
+      ends_at: ver.week_start,
+      missing_count: sh.missing_count,
+    })),
+    changes: [],
+    solver: {
+      solver_status: ver.readiness === "READY" ? "OPTIMAL" : "FEASIBLE",
+      elapsed_ms: 0,
+      ran_at: ver.created_at,
+      objective_metrics: null,
+    },
+    stale: ver.readiness === "STALE",
+    stale_reason: ver.readiness === "STALE" ? "Dữ liệu nguồn đã thay đổi sau khi tạo bản nháp." : null,
+    created_at: ver.created_at,
+    updated_at: ver.created_at,
+  };
 }
 
 export interface ActiveRules {
@@ -171,173 +477,1301 @@ export interface DashboardData {
   }[];
 }
 
+export interface AnnualPlan {
+  id: string;
+  plan_year: number;
+  module_id: string | null;
+  team_id: string | null;
+  working_weekdays: number[];
+  status: string;
+  revision: number;
+}
+
+export interface OperatingDay {
+  work_date: string;
+  is_working: boolean;
+  source_rule_id: string | null;
+}
+
+export interface MonthlyPlan {
+  id: string;
+  annual_plan_id: string;
+  month_start: string;
+  source_annual_revision: number;
+  status: string;
+  revision: number;
+}
+
+export interface MonthlyDay extends OperatingDay {
+  id: string;
+  plan_id: string;
+  note: string | null;
+}
+
+export interface MonthlyRequirement {
+  id: string;
+  plan_id: string;
+  work_date: string;
+  shift_template_id: string;
+  position_id: string;
+  required_count: number;
+}
+
+export interface OvertimeRegistration {
+  id: string;
+  employee_id: string;
+  shift_id: string;
+  position_id: string;
+  segment_no: number;
+  week_start: string;
+  start_at: string;
+  end_at: string;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED" | "EXCEPTION";
+  review_note: string | null;
+}
+
+export interface TransferProposal {
+  id: string;
+  employee_id: string;
+  team_id: string;
+  target_shift_id: string;
+  target_start_at: string | null;
+  source_shift_id: string | null;
+  position_id: string;
+  reason: string | null;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
+  created_at: string;
+}
+
 export const api = {
-  // Auth
-  login: (email: string, password: string) =>
-    request<LoginResponse>("POST", "/auth/login", { body: { email, password }, skipAuthEvent: true }),
-  me: () => request<Me>("GET", "/auth/me"),
-  logout: () => request<{ ok: boolean }>("POST", "/auth/logout", { skipAuthEvent: true }),
-
-  // Dashboard
-  dashboard: (weekStart: string) => request<DashboardData>("GET", `/dashboard?week_start=${encodeURIComponent(weekStart)}`),
-
-  // Teams / Positions / Employees
-  teams: () => request<{ items: Team[] }>("GET", "/teams"),
-  createTeam: (body: Partial<Team>) => request<Team>("POST", "/teams", { body }),
-  updateTeam: (id: string, body: Partial<Team>) => request<Team>("PATCH", `/teams/${id}`, { body }),
-
-  positions: () => request<{ items: Position[] }>("GET", "/positions"),
-  createPosition: (body: Partial<Position>) => request<Position>("POST", "/positions", { body }),
-  updatePosition: (id: string, body: Partial<Position>) => request<Position>("PATCH", `/positions/${id}`, { body }),
-
-  employees: (params: { q?: string; team_id?: string; position_id?: string; active?: string } = {}) => {
-    const qs = new URLSearchParams();
-    if (params.q) qs.set("q", params.q);
-    if (params.team_id) qs.set("team_id", params.team_id);
-    if (params.position_id) qs.set("position_id", params.position_id);
-    if (params.active !== undefined && params.active !== "") qs.set("active", params.active);
-    const s = qs.toString();
-    return request<{ items: Employee[] }>("GET", `/employees${s ? `?${s}` : ""}`);
+  annualPlans: () => rawRequest<AnnualPlan[]>("GET", "/planning/annual"),
+  createAnnualPlan: (body: { plan_year: number; module_id?: string | null; team_id?: string | null; working_weekdays: number[] }) =>
+    rawRequest<AnnualPlan>("POST", "/planning/annual", { body }),
+  annualDays: (id: string, start: string, end: string) =>
+    rawRequest<OperatingDay[]>("GET", `/planning/annual/${id}/days?start=${start}&end=${end}`),
+  addAnnualRule: (id: string, body: { start_date: string; end_date: string; kind: string; is_working?: boolean; rotation_config_id?: string; shift_template_id?: string | null; note?: string }) =>
+    rawRequest<unknown>("POST", `/planning/annual/${id}/rules`, { body }),
+  rotations: () => rawRequest<{ id: string; code: string; name: string; cycle_days: number; anchor_date: string }[]>("GET", "/planning/rotations"),
+  addAnnualStaffingRule: (id: string, body: { start_date: string; end_date: string; shift_template_id: string; position_id: string; required_count: number }) =>
+    rawRequest<unknown>("POST", `/planning/annual/${id}/staffing-rules`, { body }),
+  monthlyPlans: (monthStart?: string) =>
+    rawRequest<MonthlyPlan[]>("GET", `/planning/monthly${monthStart ? `?month_start=${monthStart}` : ""}`),
+  createMonthlyPlan: (annual_plan_id: string, month_start: string) =>
+    rawRequest<MonthlyPlan>("POST", "/planning/monthly", { body: { annual_plan_id, month_start } }),
+  rebaseMonthlyPlan: (id: string, revision: number) =>
+    rawRequest<MonthlyPlan>("POST", `/planning/monthly/${id}/rebase`, { body: { revision } }),
+  monthlyDays: (id: string) => rawRequest<MonthlyDay[]>("GET", `/planning/monthly/${id}/days`),
+  patchMonthlyDay: (id: string, dayId: string, revision: number, is_working: boolean, note?: string) =>
+    rawRequest<MonthlyDay>("PATCH", `/planning/monthly/${id}/days/${dayId}`, { body: { revision, is_working, note } }),
+  monthlyRequirements: (id: string) => rawRequest<MonthlyRequirement[]>("GET", `/planning/monthly/${id}/requirements`),
+  addMonthlyRequirement: (id: string, body: { revision: number; work_date: string; shift_template_id: string; position_id: string; required_count: number }) =>
+    rawRequest<MonthlyRequirement>("POST", `/planning/monthly/${id}/requirements`, { body }),
+  patchMonthlyRequirement: (id: string, itemId: string, revision: number, required_count: number) =>
+    rawRequest<MonthlyRequirement>("PATCH", `/planning/monthly/${id}/requirements/${itemId}`, { body: { revision, required_count } }),
+  generateWeekFromMonthly: (annual_plan_id: string, week_start: string) =>
+    rawRequest<{ week_start: string; shift_count: number; requirement_count: number }>("POST", "/planning/weekly/generate", { body: { annual_plan_id, week_start } }),
+  modules: () => rawRequest<{ id: string; code: string; name: string }[]>("GET", "/planning/modules"),
+  createModule: (code: string, name: string) => rawRequest<{ id: string; code: string; name: string }>("POST", "/planning/modules", { body: { code, name } }),
+  overtimeRegistrationOptions: (weekStart: string) => rawRequest<V5Shift[]>("GET", `/shifts?week_start=${weekStart}`),
+  overtimeRegistrations: (weekStart?: string) => rawRequest<OvertimeRegistration[]>("GET", `/planning/overtime-registrations${weekStart ? `?week_start=${weekStart}` : ""}`),
+  createOvertimeRegistration: (shiftId: string, positionId: string, segmentNo: number) =>
+    rawRequest<OvertimeRegistration>("POST", "/planning/overtime-registrations", { body: { shift_id: shiftId, position_id: positionId, segment_no: segmentNo } }),
+  decideOvertimeRegistration: (id: string, approved: boolean, note?: string) =>
+    rawRequest<OvertimeRegistration>("POST", `/planning/overtime-registrations/${id}/decision`, { body: { approved, note } }),
+  transferProposals: () => rawRequest<TransferProposal[]>("GET", "/transfer-proposals"),
+  decideTransferProposal: (id: string, approved: boolean, note?: string) =>
+    rawRequest<TransferProposal>("PATCH", `/transfer-proposals/${id}`, { body: { decision: approved ? "APPROVED" : "REJECTED", review_note: note } }),
+  // ---- Auth ----
+  login: async (email: string, password: string): Promise<LoginResponse> => {
+    const res = await rawRequest<V5TokenResponse>("POST", "/auth/login", {
+      body: { email, password },
+      skipAuthEvent: true,
+    });
+    const me = mapMe(res.user);
+    return {
+      access_token: res.access_token,
+      token_type: "bearer",
+      expires_in: 3600,
+      role: me.role,
+      user_id: me.user_id,
+      employee_id: me.employee_id,
+      name: me.name,
+      permissions: me.permissions,
+    };
   },
-  employee: (id: string) => request<Employee>("GET", `/employees/${id}`),
-  createEmployee: (body: Partial<Employee>) => request<Employee>("POST", "/employees", { body }),
-  updateEmployee: (id: string, body: Partial<Employee>) => request<Employee>("PATCH", `/employees/${id}`, { body }),
-  putQualifications: (id: string, items: Qualification[]) =>
-    request<{ items: Qualification[] }>("PUT", `/employees/${id}/qualifications`, { body: { items } }),
-  workPlan: (id: string, weekStart: string) =>
-    request<{ week_start: string; items: WorkPlanInterval[] }>("GET", `/employees/${id}/work-plan?week_start=${encodeURIComponent(weekStart)}`),
-  putWorkPlan: (id: string, weekStart: string, items: WorkPlanInterval[]) =>
-    request<{ week_start: string; items: WorkPlanInterval[] }>("PUT", `/employees/${id}/work-plan`, {
-      body: { week_start: weekStart, items },
+
+  me: async (): Promise<Me> => {
+    const u = await rawRequest<V5Me>("GET", "/me");
+    return mapMe(u);
+  },
+
+  logout: async (): Promise<{ ok: boolean }> => {
+    await rawRequest("POST", "/auth/logout", { skipAuthEvent: true });
+    return { ok: true };
+  },
+
+  changePassword: (current_password: string, new_password: string) =>
+    rawRequest<{ message: string }>("POST", "/me/password", {
+      body: { current_password, new_password },
     }),
 
-  // Shift templates & Shifts
-  shiftTemplates: () => request<{ items: ShiftTemplate[] }>("GET", "/shift-templates"),
-  createShiftTemplate: (body: Omit<ShiftTemplate, "id">) => request<ShiftTemplate>("POST", "/shift-templates", { body }),
-  updateShiftTemplate: (id: string, body: Partial<ShiftTemplate>) => request<ShiftTemplate>("PATCH", `/shift-templates/${id}`, { body }),
-  deleteShiftTemplate: (id: string) => request<void>("DELETE", `/shift-templates/${id}`),
+  // ---- Dashboard ----
+  dashboard: async (weekStart: string): Promise<DashboardData> => {
+    const [dash, schedules, shifts, rulesList] = await Promise.all([
+      rawRequest<{ role: string; metrics: Record<string, number> }>("GET", "/dashboard"),
+      rawRequest<V5ScheduleSummary[]>("GET", `/schedules?week_start=${encodeURIComponent(weekStart)}`).catch(() => []),
+      rawRequest<V5Shift[]>("GET", `/shifts?week_start=${encodeURIComponent(weekStart)}`).catch(() => []),
+      rawRequest<V5RuleVersion[]>("GET", "/rule-versions").catch(() => []),
+    ]);
+    const pub = schedules.find((s) => s.status === "PUBLISHED") ?? null;
+    const drafts: DraftSummary[] = schedules
+      .filter((s) => s.status === "DRAFT" || s.status === "REVIEW")
+      .map((d) => ({
+        id: d.id,
+        week_start: d.week_start,
+        revision: d.revision,
+        base_version_id: d.parent_version_id,
+        leave_request_id: null,
+        shortage_count: d.shortage_count,
+        pending_consents: d.readiness === "WAITING_OT" ? 1 : 0,
+        stale: d.readiness === "STALE",
+        solver_status: d.readiness === "READY" ? "OPTIMAL" : "FEASIBLE",
+        updated_at: d.created_at,
+      }));
+    const activeRv = rulesList.find((r) => r.is_active) ?? rulesList[0];
+    return {
+      week_start: weekStart,
+      published: pub
+        ? { version_id: pub.id, number: pub.version_no, published_at: pub.published_at || pub.created_at }
+        : null,
+      has_shifts: shifts.length > 0,
+      drafts,
+      shortage_count: drafts.reduce((acc, d) => acc + d.shortage_count, 0),
+      pending_leaves: dash.metrics.pending_leaves ?? 0,
+      pending_consents: dash.metrics.pending_ot_requests ?? 0,
+      active_rules: activeRv
+        ? {
+            rule_mode: "SHIFT_12H_42D",
+            mode_label: `Chu kỳ 42 ngày · v${activeRv.version_no}`,
+            min_rest_hours: activeRv.min_rest_hours,
+            max_shifts_per_week: activeRv.max_shifts_week,
+            max_consecutive_work_days: null,
+            sunday_off: false,
+            alternating_saturday_off: false,
+            split_shift_enabled: true,
+            ot_daily_limit_hours: activeRv.ot_daily_limit_minutes / 60,
+            ot_monthly_limit_hours: activeRv.ot_monthly_limit_minutes / 60,
+            ot_yearly_limit_hours: activeRv.ot_yearly_limit_minutes / 60,
+          }
+        : undefined,
+      tasks: [],
+    };
+  },
 
-  shifts: (weekStart: string) => request<{ items: Shift[] }>("GET", `/shifts?week_start=${encodeURIComponent(weekStart)}`),
-  generateShifts: (weekStart: string, templateIds: string[], idempotencyKey = makeIdempotencyKey("gen")) =>
-    request<{ week_start: string; created: string[]; reused: string[]; items: Shift[] }>("POST", "/shifts/generate", {
-      body: { week_start: weekStart, template_ids: templateIds },
-      idempotencyKey,
-    }),
+  // ---- Teams / Positions / Employees ----
+  teams: async (): Promise<{ items: Team[] }> => {
+    const rows = await rawRequest<V5Team[]>("GET", "/teams");
+    return {
+      items: rows.map((t) => ({
+        id: t.id,
+        code: t.code,
+        name: t.name,
+        cycle_start: "2027-01-04",
+        first_phase: t.code === "TEAM_A" || t.code === "TEAM_B" ? "day" : "night",
+        work_days: t.code === "TEAM_A" || t.code === "TEAM_C" ? [1, 3, 5, 7] : [2, 4, 6],
+      })),
+    };
+  },
+  createTeam: (body: Partial<Team>) => rawRequest<Team>("POST", "/teams", { body }),
+  updateTeam: (id: string, body: Partial<Team>) => rawRequest<Team>("PATCH", `/teams/${id}`, { body }),
 
-  // Schedule weeks & Drafts
-  scheduleWeek: (weekStart: string) => request<ScheduleWeek>("GET", `/schedule-weeks/${encodeURIComponent(weekStart)}`),
-  scheduleVersions: (weekStart?: string) =>
-    request<{ items: (ScheduleVersion & { assignment_count: number })[] }>(
+  positions: async (): Promise<{ items: Position[] }> => {
+    const [rows, caps] = await Promise.all([
+      rawRequest<V5Position[]>("GET", "/positions"),
+      rawRequest<V5Capability[]>("GET", "/capabilities").catch(() => []),
+    ]);
+    const capName = new Map(caps.map((c) => [c.id, c.name]));
+    return {
+      items: rows.map((p) => ({
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        required_certs: p.required_capability_ids.map((cid) => capName.get(cid) || cid),
+      })),
+    };
+  },
+  createPosition: (body: Partial<Position>) => rawRequest<Position>("POST", "/positions", { body }),
+  updatePosition: (id: string, body: Partial<Position>) => rawRequest<Position>("PATCH", `/positions/${id}`, { body }),
+
+  employees: async (
+    params: { q?: string; team_id?: string; position_id?: string; active?: string } = {},
+  ): Promise<{ items: Employee[] }> => {
+    const [rows, caps, positions] = await Promise.all([
+      rawRequest<V5Employee[]>("GET", "/employees"),
+      rawRequest<V5Capability[]>("GET", "/capabilities").catch(() => []),
+      rawRequest<V5Position[]>("GET", "/positions").catch(() => []),
+    ]);
+    const capMap = new Map(caps.map((c) => [c.id, c]));
+    const opPos = positions.find((p) => p.code === "OPERATOR")?.id ?? "";
+    const maintPos = positions.find((p) => p.code === "MAINTENANCE")?.id ?? "";
+
+    let items: Employee[] = rows.map((e) => ({
+      id: e.id,
+      code: e.emp_code,
+      name: e.full_name,
+      email: `${e.emp_code.toLowerCase()}@slotsync.vn`,
+      team_id: e.team_id,
+      active: e.status === "ACTIVE",
+      qualifications: e.capabilities.map((c) => {
+        const cap = capMap.get(c.capability_id);
+        return {
+          position_id: cap?.code === "MAINT_TECH" ? maintPos : opPos,
+          cert_name: cap?.name ?? c.capability_id,
+          valid_from: c.valid_from,
+          valid_to: c.valid_to,
+        };
+      }),
+      overtime_month_minutes: 0,
+      overtime_year_minutes: 0,
+    }));
+
+    if (params.q) {
+      const q = params.q.toLowerCase();
+      items = items.filter((e) => e.name.toLowerCase().includes(q) || e.code.toLowerCase().includes(q));
+    }
+    if (params.team_id) items = items.filter((e) => e.team_id === params.team_id);
+    if (params.active === "true") items = items.filter((e) => e.active);
+    if (params.active === "false") items = items.filter((e) => !e.active);
+    return { items };
+  },
+
+  employee: async (id: string): Promise<Employee> => {
+    const { items } = await api.employees();
+    const found = items.find((e) => e.id === id);
+    if (!found) throw new ApiError(404, "ERR_NOT_FOUND", "Không tìm thấy nhân viên.");
+    return found;
+  },
+
+  createEmployee: async (body: Partial<Employee>): Promise<Employee> => {
+    const created = await rawRequest<V5Employee>("POST", "/employees", {
+      body: {
+        emp_code: body.code,
+        full_name: body.name,
+        team_id: body.team_id,
+        status: body.active === false ? "INACTIVE" : "ACTIVE",
+      },
+    });
+    return {
+      id: created.id,
+      code: created.emp_code,
+      name: created.full_name,
+      email: `${created.emp_code.toLowerCase()}@slotsync.vn`,
+      team_id: created.team_id,
+      active: created.status === "ACTIVE",
+      qualifications: [],
+      overtime_month_minutes: 0,
+      overtime_year_minutes: 0,
+    };
+  },
+
+  updateEmployee: async (id: string, body: Partial<Employee>): Promise<Employee> => {
+    const updated = await rawRequest<V5Employee>("PATCH", `/employees/${id}`, {
+      body: {
+        full_name: body.name,
+        team_id: body.team_id,
+        status: body.active === undefined ? undefined : body.active ? "ACTIVE" : "INACTIVE",
+      },
+    });
+    return {
+      id: updated.id,
+      code: updated.emp_code,
+      name: updated.full_name,
+      email: `${updated.emp_code.toLowerCase()}@slotsync.vn`,
+      team_id: updated.team_id,
+      active: updated.status === "ACTIVE",
+      qualifications: [],
+      overtime_month_minutes: 0,
+      overtime_year_minutes: 0,
+    };
+  },
+
+  putQualifications: async (id: string, items: Qualification[]): Promise<{ items: Qualification[] }> => {
+    const positions = await rawRequest<V5Position[]>("GET", "/positions");
+    const posMap = new Map(positions.map((p) => [p.id, p]));
+    const capPayload: { capability_id: string; valid_from: string; valid_to: string | null; note: string }[] = [];
+    const seen = new Set<string>();
+    for (const q of items) {
+      const pos = posMap.get(q.position_id);
+      const capIds = pos?.required_capability_ids ?? [];
+      for (const cid of capIds) {
+        if (seen.has(cid)) continue;
+        seen.add(cid);
+        capPayload.push({
+          capability_id: cid,
+          valid_from: q.valid_from.includes("T") ? q.valid_from : `${q.valid_from}T00:00:00+07:00`,
+          valid_to: q.valid_to ? (q.valid_to.includes("T") ? q.valid_to : `${q.valid_to}T23:59:59+07:00`) : null,
+          note: q.cert_name,
+        });
+      }
+    }
+    await rawRequest("PUT", `/employees/${id}/capabilities`, { body: capPayload });
+    return { items };
+  },
+
+  workPlan: async (id: string, weekStart: string): Promise<{ week_start: string; items: WorkPlanInterval[] }> => {
+    const rows = await rawRequest<{ employee_id: string; start_at: string; end_at: string }[]>(
       "GET",
-      `/schedule-versions${weekStart ? `?week_start=${encodeURIComponent(weekStart)}` : ""}`,
-    ),
-  createDraft: (weekStart: string, leaveRequestId?: string | null) =>
-    request<Draft>("POST", `/schedule-weeks/${encodeURIComponent(weekStart)}/drafts`, {
-      body: leaveRequestId ? { leave_request_id: leaveRequestId } : {},
-    }),
-  drafts: (weekStart?: string) =>
-    request<{ items: DraftSummary[] }>("GET", `/schedule-drafts${weekStart ? `?week_start=${encodeURIComponent(weekStart)}` : ""}`),
-  draft: (id: string) => request<Draft>("GET", `/schedule-drafts/${id}`),
-  deleteDraft: (id: string) => request<void>("DELETE", `/schedule-drafts/${id}`),
-  putRequirements: (id: string, expectedRevision: number, items: Requirement[]) =>
-    request<Draft>("PUT", `/schedule-drafts/${id}/requirements`, { body: { expected_revision: expectedRevision, items } }),
-  candidates: (id: string, reqId: string, startsAt: string, endsAt: string, exclude: string[] = []) => {
-    const qs = new URLSearchParams({ requirement_id: reqId, starts_at: startsAt, ends_at: endsAt });
-    if (exclude.length) qs.set("exclude", exclude.join(","));
-    return request<{ items: Candidate[] }>("GET", `/schedule-drafts/${id}/candidates?${qs.toString()}`);
+      `/work-plans?week_start=${encodeURIComponent(weekStart)}`,
+    );
+    return {
+      week_start: weekStart,
+      items: rows
+        .filter((r) => r.employee_id === id)
+        .map((r) => ({ starts_at: r.start_at, ends_at: r.end_at })),
+    };
   },
-  putAssignments: (id: string, expectedRevision: number, items: Assignment[]) =>
-    request<Draft>("PUT", `/schedule-drafts/${id}/assignments`, { body: { expected_revision: expectedRevision, items } }),
-  optimizeDraft: (id: string, expectedRevision: number) =>
-    request<OptimizeResult>("POST", `/schedule-drafts/${id}/optimize`, { body: { expected_revision: expectedRevision } }),
-  optimizeMultiDrafts: (leaveRequestId: string | null, drafts: { id: string; expected_revision: number }[]) =>
-    request<OptimizeResult>("POST", "/schedule-drafts/optimize", { body: { leave_request_id: leaveRequestId, drafts } }),
-  validateDraft: (id: string, expectedRevision: number) =>
-    request<ValidateResult & { related?: { draft_id: string; week_start: string; valid: boolean }[] }>(
-      "POST",
-      `/schedule-drafts/${id}/validate`,
-      { body: { expected_revision: expectedRevision } },
-    ),
-  requestOvertimeConsents: (id: string, assignmentIds: string[]) =>
-    request<{ items: OvertimeConsent[]; draft: Draft }>("POST", `/schedule-drafts/${id}/overtime-consents`, {
-      body: { assignment_ids: assignmentIds },
-    }),
 
-  // Leave requests (Manager)
-  leaveRequests: (status?: string) =>
-    request<{ items: LeaveRequest[] }>("GET", `/leave-requests${status ? `?status=${encodeURIComponent(status)}` : ""}`),
-  leaveRequest: (id: string) => request<LeaveRequest>("GET", `/leave-requests/${id}`),
-  decideLeave: (id: string, decision: "approve" | "reject") =>
-    request<LeaveRequest>("POST", `/leave-requests/${id}/decision`, { body: { decision } }),
+  putWorkPlan: async (_id: string, weekStart: string, items: WorkPlanInterval[]) => {
+    await rawRequest("POST", "/work-plans/generate", {
+      body: { week_start: weekStart, overwrite: true },
+    });
+    return { week_start: weekStart, items };
+  },
 
-  // Publish
-  publish: (
+  // ---- Shift Templates & Shifts ----
+  shiftTemplates: async (): Promise<{ items: ShiftTemplate[] }> => {
+    const rows = await rawRequest<V5ShiftTemplate[]>("GET", "/shift-templates");
+    return {
+      items: rows.map((t) => ({
+        id: t.id,
+        name: t.name,
+        shift_type: t.shift_type.toLowerCase() as ShiftType,
+        start_time: t.start_time.slice(0, 5),
+        end_time: addMinutesToTime(t.start_time, t.duration_minutes),
+      })),
+    };
+  },
+  createShiftTemplate: (body: Omit<ShiftTemplate, "id">) => rawRequest<ShiftTemplate>("POST", "/shift-templates", { body }),
+  updateShiftTemplate: (id: string, body: Partial<ShiftTemplate>) =>
+    rawRequest<ShiftTemplate>("PATCH", `/shift-templates/${id}`, { body }),
+  deleteShiftTemplate: (id: string) => rawRequest<void>("DELETE", `/shift-templates/${id}`),
+
+  shifts: async (weekStart: string): Promise<{ items: Shift[] }> => {
+    const [rows, templates] = await Promise.all([
+      rawRequest<V5Shift[]>("GET", `/shifts?week_start=${encodeURIComponent(weekStart)}`),
+      rawRequest<V5ShiftTemplate[]>("GET", "/shift-templates").catch(() => []),
+    ]);
+    const tplMap = new Map(templates.map((t) => [t.id, t]));
+    return { items: rows.map((s) => mapShift(s, tplMap)) };
+  },
+
+  generateShifts: async (weekStart: string, _templateIds: string[], idempotencyKey = makeIdempotencyKey("gen")) => {
+    const rows = await rawRequest<V5Shift[]>("POST", "/shifts/generate-week", {
+      body: { week_start: weekStart },
+      idempotencyKey,
+    });
+    const items = rows.map((s) => mapShift(s));
+    return { week_start: weekStart, created: items.map((s) => s.id), reused: [], items };
+  },
+
+  // ---- Schedule Weeks & Drafts ----
+  scheduleWeek: async (weekStart: string): Promise<ScheduleWeek> => {
+    const [schedules, shiftsRes, demands] = await Promise.all([
+      rawRequest<V5ScheduleSummary[]>("GET", `/schedules?week_start=${encodeURIComponent(weekStart)}`),
+      api.shifts(weekStart),
+      rawRequest<V5Demand[]>("GET", `/demands?week_start=${encodeURIComponent(weekStart)}`).catch(() => []),
+    ]);
+    const pubSummary = schedules.find((s) => s.status === "PUBLISHED") ?? null;
+    let current_version: ScheduleVersion | null = null;
+    if (pubSummary) {
+      const detail = await rawRequest<V5ScheduleDetail>("GET", `/schedules/${pubSummary.id}`);
+      current_version = {
+        id: detail.id,
+        week_start: detail.week_start,
+        number: detail.version_no,
+        status: "current",
+        published_at: detail.published_at || detail.created_at,
+        published_by: "Quản lý ca",
+        leave_request_id: null,
+        requirements: demands.map((d) => ({
+          id: `${d.shift_id}:${d.position_id}`,
+          shift_id: d.shift_id,
+          position_id: d.position_id,
+          team_id: "",
+          required_count: d.required_count,
+        })),
+        assignments: detail.assignments.map((a) => mapAssignment(a)),
+        shortages: [],
+      };
+    }
+    const drafts: DraftSummary[] = schedules
+      .filter((s) => s.status === "DRAFT" || s.status === "REVIEW")
+      .map((d) => ({
+        id: d.id,
+        week_start: d.week_start,
+        revision: d.revision,
+        base_version_id: d.parent_version_id,
+        leave_request_id: null,
+        shortage_count: d.shortage_count,
+        pending_consents: d.readiness === "WAITING_OT" ? 1 : 0,
+        stale: d.readiness === "STALE",
+        solver_status: d.readiness === "READY" ? "OPTIMAL" : "FEASIBLE",
+        updated_at: d.created_at,
+      }));
+    return {
+      week_start: weekStart,
+      input_revision: 1,
+      current_version,
+      drafts,
+      shifts: shiftsRes.items,
+    };
+  },
+
+  scheduleVersions: async (
+    weekStart?: string,
+  ): Promise<{ items: (ScheduleVersion & { assignment_count: number })[] }> => {
+    const rows = await rawRequest<V5ScheduleSummary[]>(
+      "GET",
+      `/schedules${weekStart ? `?week_start=${encodeURIComponent(weekStart)}` : ""}`,
+    );
+    const published = rows.filter((r) => r.status === "PUBLISHED" || r.status === "SUPERSEDED");
+    return {
+      items: published.map((v) => ({
+        id: v.id,
+        week_start: v.week_start,
+        number: v.version_no,
+        status: (v.status === "PUBLISHED" ? "current" : "superseded") as "current" | "superseded",
+        published_at: v.published_at || v.created_at,
+        published_by: "Quản lý ca",
+        leave_request_id: null,
+        requirements: [],
+        assignments: [],
+        shortages: [],
+        assignment_count: v.assignment_count,
+      })),
+    };
+  },
+
+  createDraft: async (weekStart: string, leaveRequestId?: string | null): Promise<Draft> => {
+    const versions = await rawRequest<V5ScheduleSummary[]>("GET", `/schedules?week_start=${encodeURIComponent(weekStart)}`);
+    const published = versions.find(v=>v.status==="PUBLISHED");
+    const run = await rawRequest<{ target_version_id: string | null; error_message?: string; status: string }>("POST", "/optimization-runs", {
+      body: {
+        week_start: weekStart,
+        algorithm: "CP_SAT",
+        mode: published ? "REPLAN" : "INITIAL",
+        base_version_id: published?.id ?? null,
+        leave_request_id: leaveRequestId ?? null,
+        execute_sync: true,
+      },
+    });
+    if (!run.target_version_id || run.status !== "SUCCEEDED") throw new ApiError(422, "ERR_OPTIMIZATION", run.error_message || "Không thể tạo bản nháp tối ưu.");
+    return api.draft(run.target_version_id);
+  },
+
+  drafts: async (weekStart?: string): Promise<{ items: DraftSummary[] }> => {
+    const rows = await rawRequest<V5ScheduleSummary[]>(
+      "GET",
+      `/schedules${weekStart ? `?week_start=${encodeURIComponent(weekStart)}` : ""}`,
+    );
+    return {
+      items: rows
+        .filter((r) => r.status === "DRAFT" || r.status === "REVIEW")
+        .map((d) => ({
+          id: d.id,
+          week_start: d.week_start,
+          revision: d.revision,
+          base_version_id: d.parent_version_id,
+          leave_request_id: d.leave_request_id ?? null,
+          shortage_count: d.shortage_count,
+          pending_consents: d.readiness === "WAITING_OT" ? 1 : 0,
+          stale: d.readiness === "STALE",
+          solver_status: d.readiness === "READY" ? "OPTIMAL" : "FEASIBLE",
+          updated_at: d.created_at,
+        })),
+    };
+  },
+
+  draft: async (id: string): Promise<Draft> => {
+    const detail = await rawRequest<V5ScheduleDetail>("GET", `/schedules/${id}`);
+    const [demands, otReqs] = await Promise.all([
+      rawRequest<V5Demand[]>("GET", `/demands?week_start=${encodeURIComponent(detail.week_start)}`).catch(() => []),
+      rawRequest<V5OTRequest[]>("GET", `/overtime-requests?version_id=${encodeURIComponent(id)}`).catch(() => []),
+    ]);
+    return mapScheduleToDraft(detail, demands, otReqs);
+  },
+
+  deleteDraft: (id: string) => rawRequest<void>("DELETE", `/schedules/${id}`),
+
+  putRequirements: async (id: string, _expectedRevision: number, items: Requirement[]): Promise<Draft> => {
+    const detail = await rawRequest<V5ScheduleDetail>("GET", `/schedules/${id}`);
+    const demands = await rawRequest<V5Demand[]>(
+      "GET",
+      `/demands?week_start=${encodeURIComponent(detail.week_start)}`,
+    );
+    const byKey = new Map(demands.map((d) => [`${d.shift_id}:${d.position_id}`, d]));
+    for (const req of items) {
+      const match = byKey.get(`${req.shift_id}:${req.position_id}`);
+      if (match && match.required_count !== req.required_count) {
+        await rawRequest("PATCH", `/demands/${match.id}`, {
+          body: { required_count: req.required_count, revision: match.revision },
+        });
+      }
+    }
+    return api.draft(id);
+  },
+
+  candidates: async (
+    id: string,
+    reqId: string,
+    startsAt: string,
+    endsAt: string,
+    exclude: string[] = [],
+  ): Promise<{ items: Candidate[] }> => {
+    const [shiftId, positionId] = reqId.split(":");
+    const qs = new URLSearchParams({
+      shift_id: shiftId,
+      position_id: positionId,
+      start_at: startsAt,
+      end_at: endsAt,
+    });
+    if (exclude.length) qs.set("exclude", exclude.join(","));
+    const rows = await rawRequest<Candidate[]>("GET", `/schedules/${id}/candidates?${qs.toString()}`);
+    return { items: rows };
+  },
+
+  putAssignments: async (id: string, expectedRevision: number, items: Assignment[]): Promise<Draft> => {
+    const current = await rawRequest<V5ScheduleDetail>("GET", `/schedules/${id}`);
+    const shifts = await rawRequest<V5Shift[]>(
+      "GET",
+      `/shifts?week_start=${encodeURIComponent(current.week_start)}`,
+    );
+    const shiftMap = new Map(shifts.map((s) => [s.id, s]));
+
+    const curById = new Map(current.assignments.map((a) => [a.id, a]));
+    const nextIds = new Set(items.map((i) => i.id));
+    const deleteIds: string[] = [];
+    const upserts: {
+      employee_id: string;
+      shift_id: string;
+      position_id: string;
+      slot_no: number;
+      segment_no: number;
+      is_split: boolean;
+    }[] = [];
+
+    for (const oldA of current.assignments) {
+      if (!nextIds.has(oldA.id)) {
+        deleteIds.push(oldA.id);
+      } else {
+        const nextItem = items.find((i) => i.id === oldA.id)!;
+        if (nextItem.employee_id !== oldA.employee_id) {
+          deleteIds.push(oldA.id);
+          upserts.push({
+            employee_id: nextItem.employee_id,
+            shift_id: oldA.shift_id,
+            position_id: oldA.position_id,
+            slot_no: oldA.slot_no,
+            segment_no: oldA.segment_no,
+            is_split: oldA.is_split,
+          });
+        }
+      }
+    }
+
+    for (const item of items) {
+      if (!curById.has(item.id)) {
+        const [shiftId, positionId] = item.requirement_id.split(":");
+        const shift = shiftMap.get(shiftId);
+        const fullShift = !!shift && Date.parse(item.starts_at) === Date.parse(shift.start_at) && Date.parse(item.ends_at) === Date.parse(shift.end_at);
+        const segmentNumbers = fullShift ? [1, 2] : [shift && Date.parse(item.starts_at) > Date.parse(shift.start_at) ? 2 : 1];
+        const usedSlots = [
+          ...current.assignments.filter(a=>!deleteIds.includes(a.id)),
+          ...upserts,
+        ].filter(a=>a.shift_id===shiftId&&a.position_id===positionId&&segmentNumbers.includes(a.segment_no)).map(a=>a.slot_no);
+        let slotNo = 1;
+        while (usedSlots.includes(slotNo)) slotNo++;
+        for (const segNo of segmentNumbers) upserts.push({
+          employee_id: item.employee_id,
+          shift_id: shiftId,
+          position_id: positionId,
+          slot_no: slotNo,
+          segment_no: segNo,
+          is_split: !fullShift,
+        });
+      }
+    }
+
+    await rawRequest("PATCH", `/schedules/${id}/assignments`, {
+      body: {
+        revision: expectedRevision,
+        delete_assignment_ids: deleteIds,
+        upserts,
+      },
+    });
+    return api.draft(id);
+  },
+
+  optimizeDraft: async (id: string, _expectedRevision: number): Promise<OptimizeResult> => {
+    const existing = await rawRequest<V5ScheduleDetail>("GET", `/schedules/${id}`);
+    const run = await rawRequest<{
+      target_version_id: string | null;
+      status: string;
+      error_message?: string;
+      solver_outcome: string | null;
+      runtime_ms: number | null;
+      metrics: Record<string, number>;
+    }>("POST", "/optimization-runs", {
+      body: {
+        week_start: existing.week_start,
+        algorithm: "CP_SAT",
+        mode: existing.parent_version_id ? "REPLAN" : "INITIAL",
+        base_version_id: existing.parent_version_id,
+        leave_request_id: existing.leave_request_id ?? null,
+        execute_sync: true,
+      },
+    });
+    if (!run.target_version_id || run.status !== "SUCCEEDED") throw new ApiError(422, "ERR_OPTIMIZATION", run.error_message || "Không thể tối ưu bản nháp.");
+    const draft = await api.draft(run.target_version_id);
+    return {
+      solver_status: (run.solver_outcome as OptimizeResult["solver_status"]) || "OPTIMAL",
+      elapsed_ms: run.runtime_ms ?? 0,
+      draft_updated: true,
+      draft,
+      objective_metrics: {
+        shortage_person_minutes: run.metrics?.total_missing_minutes ?? 0,
+        preferences_satisfied: 0,
+        off_team_or_rotation_assignments: 0,
+        changed_assignments: 0,
+      },
+    };
+  },
+
+  validateDraft: async (id: string, expectedRevision: number) => {
+    const res = await rawRequest<{
+      version_id: string;
+      readiness: string;
+      is_valid: boolean;
+      stale: boolean;
+      pending_ot_count: number;
+      rejected_or_expired_ot_count: number;
+      total_missing_minutes: number;
+      violations: { code: string; message: string; details: Record<string, unknown> }[];
+      shortages: V5Shortage[];
+    }>("POST", `/schedules/${id}/validate`);
+    return {
+      valid: res.readiness === "READY",
+      revision: expectedRevision,
+      coverage: {
+        complete: res.total_missing_minutes === 0,
+        shortages: res.shortages.map((sh) => ({
+          requirement_id: `${sh.shift_id}:${sh.position_id}`,
+          shift_id: sh.shift_id,
+          position_id: sh.position_id,
+          starts_at: "",
+          ends_at: "",
+          missing_count: sh.missing_count,
+        })),
+      },
+      consent: {
+        complete: res.pending_ot_count === 0 && res.rejected_or_expired_ot_count === 0,
+        not_requested: [],
+        pending: Array(res.pending_ot_count).fill("pending"),
+        rejected: Array(res.rejected_or_expired_ot_count).fill("rejected"),
+      },
+      errors: res.violations.map((v) => ({
+        code: v.code,
+        message: v.message,
+        action: "fix_assignment" as const,
+        details: v.details,
+      })),
+      warnings: [],
+      checked_at: new Date().toISOString(),
+    } as ValidateResult & { related?: { draft_id: string; week_start: string; valid: boolean }[] };
+  },
+
+  requestOvertimeConsents: async (
+    id: string,
+    _assignmentIds: string[],
+  ): Promise<{ items: OvertimeConsent[]; draft: Draft }> => {
+    const rows = await rawRequest<V5OTRequest[]>("POST", `/schedules/${id}/overtime-requests`);
+    const draft = await api.draft(id);
+    return {
+      items: rows.map((r) => ({
+        id: r.id,
+        assignment_id: r.assignment_id,
+        employee_id: r.employee_id,
+        draft_id: r.version_id,
+        shift_id: "",
+        position_id: "",
+        starts_at: r.created_at,
+        ends_at: r.expires_at,
+        overtime_minutes: r.ot_minutes,
+        status:
+          r.status === "ACCEPTED"
+            ? "approved"
+            : r.status === "PENDING"
+              ? "pending"
+              : r.status === "REJECTED"
+                ? "rejected"
+                : "superseded",
+        requested_at: r.created_at,
+        responded_at: r.responded_at,
+        replaced_by: null,
+        published: false,
+      })),
+      draft,
+    };
+  },
+
+  // ---- Leave Requests ----
+  leaveRequests: async (status?: string): Promise<{ items: LeaveRequest[] }> => {
+    const st = status ? status.toUpperCase() : "";
+    const rows = await rawRequest<V5Leave[]>("GET", `/leave-requests${st ? `?status=${encodeURIComponent(st)}` : ""}`);
+    return {
+      items: rows.map((lv) => ({
+        id: lv.id,
+        employee_id: lv.employee_id,
+        starts_at: lv.start_at,
+        ends_at: lv.end_at,
+        reason: lv.reason || "",
+        status: lv.status.toLowerCase() as LeaveRequest["status"],
+        created_at: lv.created_at,
+        decided_at: lv.reviewed_at,
+        affected: lv.affected ?? [],
+        affected_weeks: lv.affected_weeks ?? [],
+      })),
+    };
+  },
+
+  leaveRequest: async (id: string): Promise<LeaveRequest> => {
+    const { items } = await api.leaveRequests();
+    const found = items.find((lv) => lv.id === id);
+    if (!found) throw new ApiError(404, "ERR_NOT_FOUND", "Không tìm thấy đơn nghỉ.");
+    return found;
+  },
+
+  decideLeave: async (id: string, decision: "approve" | "reject"): Promise<LeaveRequest> => {
+    const lv = await rawRequest<V5Leave>("POST", `/leave-requests/${id}/decision`, {
+      body: { decision: decision === "approve" ? "APPROVED" : "REJECTED" },
+    });
+    return {
+      id: lv.id,
+      employee_id: lv.employee_id,
+      starts_at: lv.start_at,
+      ends_at: lv.end_at,
+      reason: lv.reason || "",
+      status: lv.status.toLowerCase() as LeaveRequest["status"],
+      created_at: lv.created_at,
+      decided_at: lv.reviewed_at,
+      affected: [],
+      affected_weeks: [],
+    };
+  },
+
+  // ---- Publish (Atomic single or multi-week + leave approval) ----
+  publish: async (
     drafts: { id: string; expected_revision: number }[],
     leaveRequestId?: string | null,
     idempotencyKey = makeIdempotencyKey("pub"),
-  ) =>
-    request<PublishResult>("POST", "/schedule-publications", {
-      body: { drafts, ...(leaveRequestId ? { leave_request_id: leaveRequestId } : {}) },
+  ): Promise<PublishResult> => {
+    const reviewed = await Promise.all(drafts.map(async (draft) => {
+      const current = await rawRequest<V5ScheduleSummary>("GET", `/schedules/${draft.id}`);
+      if (current.revision !== draft.expected_revision) {
+        throw new ApiError(409, "ERR_CONFLICT", "Bản nháp đã thay đổi. Hãy tải lại lịch.");
+      }
+      return current.status === "REVIEW"
+        ? current
+        : rawRequest<V5ScheduleSummary>("POST", `/schedules/${draft.id}/review`, {
+          body: { revision: draft.expected_revision },
+        });
+    }));
+    const published = await rawRequest<V5ScheduleSummary[]>("POST", "/schedules/publish-batch", {
+      body: {
+        versions: reviewed.map((d) => ({ version_id: d.id, revision: d.revision })),
+        leave_request_id: leaveRequestId ?? null,
+      },
       idempotencyKey,
-    }),
-
-  // Employee self-service
-  mySchedule: (weekStart: string) =>
-    request<MySchedule & { version_number?: number; published_at?: string }>(
-      "GET",
-      `/me/schedule?week_start=${encodeURIComponent(weekStart)}`,
-    ),
-  myUpcoming: () => request<{ items: MySchedule["assignments"] }>("GET", "/me/upcoming"),
-  myShifts: (weekStart: string) =>
-    request<{ week_start: string; items: (MyShift & { open: boolean })[] }>(
-      "GET",
-      `/me/shifts?week_start=${encodeURIComponent(weekStart)}`,
-    ),
-  addPreference: (shiftId: string) => request<{ shift_id: string; preferred: boolean }>("PUT", `/me/shift-preferences/${shiftId}`),
-  removePreference: (shiftId: string) => request<void>("DELETE", `/me/shift-preferences/${shiftId}`),
-  myLeaves: () => request<{ items: LeaveRequest[] }>("GET", "/me/leave-requests"),
-  createMyLeave: (body: { starts_at: string; ends_at: string; reason: string }) =>
-    request<LeaveRequest>("POST", "/me/leave-requests", { body }),
-  myOvertimeConsents: (status?: string) =>
-    request<{ items: OvertimeConsent[] }>(
-      "GET",
-      `/me/overtime-consents${status ? `?status=${encodeURIComponent(status)}` : ""}`,
-    ),
-  respondOvertimeConsent: (id: string, decision: "approve" | "reject") =>
-    request<OvertimeConsent>("PUT", `/me/overtime-consents/${id}`, { body: { decision } }),
-
-  // Notifications & History
-  notifications: () => request<{ items: AppNotification[] }>("GET", "/notifications"),
-  markAllNotificationsRead: () => request<{ ok: boolean }>("POST", "/notifications/read-all"),
-  solverRuns: () => request<{ items: SolverRun[] }>("GET", "/solver-runs"),
-  auditLogs: () => request<{ items: AuditLog[] }>("GET", "/audit-logs"),
-
-  // Admin User Management
-  adminSummary: () => request<AdminSummary>("GET", "/admin/summary"),
-  adminUsers: (params: { q?: string; role?: string; active?: string } = {}) => {
-    const qs = new URLSearchParams();
-    if (params.q) qs.set("q", params.q);
-    if (params.role) qs.set("role", params.role);
-    if (params.active !== undefined && params.active !== "") qs.set("active", params.active);
-    const s = qs.toString();
-    return request<{ items: AdminUser[] }>("GET", `/admin/users${s ? `?${s}` : ""}`);
+    });
+    return {
+      published_versions: published.map((res) => ({
+        week_start: res.week_start,
+        version_id: res.id,
+        number: res.version_no,
+      })),
+      leave_status: leaveRequestId ? "approved" : null,
+    };
   },
-  createAdminUser: (body: { email: string; password: string; role: "admin" | "manager" | "team_lead" | "hr" | "employee"; is_active?: boolean }) =>
-    request<AdminUser>("POST", "/admin/users", { body }),
-  updateAdminUser: (id: string, body: { role?: "admin" | "manager" | "team_lead" | "hr" | "employee"; is_active?: boolean; password?: string }) =>
-    request<AdminUser>("PATCH", `/admin/users/${id}`, { body }),
 
-  // Post-MVP
-  timesheets: (weekStart: string) =>
-    request<{ items: TimesheetRow[] }>("GET", `/timesheets?week_start=${encodeURIComponent(weekStart)}`),
-  payroll: (period: string) =>
-    request<{ period: string; items: PayrollRow[] }>("GET", `/payroll?period=${encodeURIComponent(period)}`),
-};
+  // ---- Employee Self-Service ----
+  mySchedule: async (weekStart: string): Promise<MySchedule & { version_number?: number; published_at?: string }> => {
+    const [asgns, shiftsRes, posRes] = await Promise.all([
+      rawRequest<V5Assignment[]>("GET", `/me/schedule?week_start=${encodeURIComponent(weekStart)}`),
+      api.shifts(weekStart).catch(() => ({ items: [] as Shift[] })),
+      api.positions().catch(() => ({ items: [] as Position[] })),
+    ]);
+    const shiftMap = new Map(shiftsRes.items.map((s) => [s.id, s]));
+    const posMap = new Map(posRes.items.map((p) => [p.id, p]));
+    return {
+      week_start: weekStart,
+      version_id: asgns[0]?.version_id ?? null,
+      assignments: asgns.map((a) => ({
+        assignment: mapAssignment(a),
+        shift: shiftMap.get(a.shift_id) ?? {
+          id: a.shift_id,
+          code: "SHIFT",
+          shift_type: inferShiftType(a.start_at),
+          starts_at: a.start_at,
+          ends_at: a.end_at,
+        },
+        position: posMap.get(a.position_id) ?? {
+          id: a.position_id,
+          code: "POSITION",
+          name: "Vị trí",
+          required_certs: [],
+        },
+      })),
+    };
+  },
 
-export const demo = {
-  getBranch: (): Branch => mockBranch(),
-  switchBranch: (branch: Branch) => resetMock(branch),
-  expireSessions,
-  setSimulateNextError,
-  isSimulateNextError,
+  myUpcoming: async () => {
+    const res = await api.mySchedule("2027-01-04");
+    return { items: res.assignments };
+  },
+
+  myShifts: async (weekStart: string): Promise<{ week_start: string; items: (MyShift & { open: boolean })[] }> => {
+    const [shiftsRes, prefs] = await Promise.all([
+      api.shifts(weekStart),
+      rawRequest<{ shift_id: string; preference_type: string }[]>(
+        "GET",
+        `/preferences?week_start=${encodeURIComponent(weekStart)}`,
+      ).catch(() => []),
+    ]);
+    const prefSet = new Set(prefs.filter((p) => p.preference_type === "PREFER").map((p) => p.shift_id));
+    return {
+      week_start: weekStart,
+      items: shiftsRes.items.map((shift) => ({
+        shift,
+        preferred: prefSet.has(shift.id),
+        open: true,
+      })),
+    };
+  },
+
+  addPreference: async (shiftId: string) => {
+    await rawRequest("PUT", "/preferences", {
+      body: { items: [{ shift_id: shiftId, preference_type: "PREFER" }] },
+    });
+    return { shift_id: shiftId, preferred: true };
+  },
+
+  removePreference: async (shiftId: string) => {
+    await rawRequest("PUT", "/preferences", {
+      body: { items: [{ shift_id: shiftId, preference_type: "AVOID" }] },
+    });
+  },
+
+  myLeaves: async () => api.leaveRequests(),
+
+  createMyLeave: async (body: {
+    starts_at: string;
+    ends_at: string;
+    reason: string;
+    leave_type?: "PLANNED" | "EMERGENCY";
+  }): Promise<LeaveRequest> => {
+    const lv = await rawRequest<V5Leave>("POST", "/leave-requests", {
+      body: {
+        leave_type: body.leave_type ?? "PLANNED",
+        start_at: body.starts_at,
+        end_at: body.ends_at,
+        reason: body.reason,
+      },
+    });
+    return {
+      id: lv.id,
+      employee_id: lv.employee_id,
+      starts_at: lv.start_at,
+      ends_at: lv.end_at,
+      reason: lv.reason || "",
+      status: lv.status.toLowerCase() as LeaveRequest["status"],
+      created_at: lv.created_at,
+      decided_at: lv.reviewed_at,
+      affected: [],
+      affected_weeks: [],
+    };
+  },
+
+  myOvertimeConsents: async (_status?: string): Promise<{ items: OvertimeConsent[] }> => {
+    const rows = await rawRequest<V5OTRequest[]>("GET", "/overtime-requests");
+    return {
+      items: rows.map((r) => ({
+        id: r.id,
+        assignment_id: r.assignment_id,
+        employee_id: r.employee_id,
+        draft_id: r.version_id,
+        shift_id: "",
+        position_id: "",
+        starts_at: r.created_at,
+        ends_at: r.expires_at,
+        overtime_minutes: r.ot_minutes,
+        status:
+          r.status === "ACCEPTED"
+            ? "approved"
+            : r.status === "PENDING"
+              ? "pending"
+              : r.status === "REJECTED"
+                ? "rejected"
+                : "superseded",
+        requested_at: r.created_at,
+        responded_at: r.responded_at,
+        replaced_by: null,
+        published: false,
+      })),
+    };
+  },
+
+  respondOvertimeConsent: async (id: string, decision: "approve" | "reject"): Promise<OvertimeConsent> => {
+    const r = await rawRequest<V5OTRequest>("POST", `/overtime-requests/${id}/respond`, {
+      body: { decision: decision === "approve" ? "ACCEPTED" : "REJECTED" },
+    });
+    return {
+      id: r.id,
+      assignment_id: r.assignment_id,
+      employee_id: r.employee_id,
+      draft_id: r.version_id,
+      shift_id: "",
+      position_id: "",
+      starts_at: r.created_at,
+      ends_at: r.expires_at,
+      overtime_minutes: r.ot_minutes,
+      status: r.status === "ACCEPTED" ? "approved" : "rejected",
+      requested_at: r.created_at,
+      responded_at: r.responded_at,
+      replaced_by: null,
+      published: false,
+    };
+  },
+
+  // ---- Notifications & Audit Logs ----
+  notifications: async (): Promise<{ items: AppNotification[] }> => {
+    const rows = await rawRequest<V5Notification[]>("GET", "/notifications");
+    return {
+      items: rows.map((n) => ({
+        id: n.id,
+        title: n.title,
+        body: n.body,
+        created_at: n.created_at,
+        read: n.read_at !== null,
+        link: null,
+      })),
+    };
+  },
+
+  markAllNotificationsRead: async () => {
+    const rows = await rawRequest<V5Notification[]>("GET", "/notifications");
+    await Promise.all(
+      rows.filter((n) => n.read_at === null).map((n) => rawRequest("PATCH", `/notifications/${n.id}/read`)),
+    );
+    return { ok: true };
+  },
+
+  solverRuns: async (): Promise<{ items: SolverRun[] }> => {
+    const rows = await rawRequest<
+      {
+        id: string;
+        week_start: string;
+        target_version_id: string | null;
+        algorithm: string;
+        status: string;
+        solver_outcome: string | null;
+        runtime_ms: number | null;
+        metrics: Record<string, number>;
+        created_at: string;
+      }[]
+    >("GET", "/optimization-runs");
+    return {
+      items: rows.map((r) => ({
+        id: r.id,
+        draft_id: r.target_version_id || r.id,
+        week_start: r.week_start,
+        input_revision: 1,
+        solver_status: (r.solver_outcome || (r.status === "RUNNING" ? "RUNNING" : "UNKNOWN")) as SolverRun["solver_status"],
+        elapsed_ms: r.runtime_ms ?? 0,
+        ran_at: r.created_at,
+        objective_metrics: {
+          shortage_person_minutes: r.metrics?.total_missing_minutes ?? 0,
+          preferences_satisfied: r.metrics?.preferences_satisfied ?? 0,
+          off_team_or_rotation_assignments: r.metrics?.off_team_assignments ?? 0,
+          changed_assignments: r.metrics?.changed_assignments ?? 0,
+        },
+      })),
+    };
+  },
+
+  // ---- Incidents (BR09) ----
+  incidents: async (status?: "OPEN" | "RESOLVED") =>
+    rawRequest<
+      {
+        id: string;
+        shift_id: string;
+        employee_id: string;
+        leave_request_id: string | null;
+        reported_by: string;
+        unavailable_from: string;
+        status: "OPEN" | "RESOLVED";
+        resolution_note: string | null;
+        resolved_at: string | null;
+        created_at: string;
+      }[]
+    >("GET", `/incidents${status ? `?status=${status}` : ""}`),
+
+  createIncident: (body: {
+    shift_id: string;
+    employee_id: string;
+    unavailable_from: string;
+    resolution_note?: string;
+  }) => rawRequest("POST", "/incidents", { body }),
+
+  resolveIncident: (id: string, resolution_note: string) =>
+    rawRequest("PATCH", `/incidents/${id}/resolve`, { body: { resolution_note } }),
+
+  auditLogs: async (): Promise<{ items: AuditLog[] }> => {
+    const rows = await rawRequest<V5AuditLog[]>("GET", "/audit-logs");
+    return {
+      items: rows.map((a) => ({
+        id: a.id,
+        actor: a.actor_user_id || "system",
+        action: a.action,
+        target: `${a.entity_type}${a.entity_id ? `:${a.entity_id.slice(0, 8)}` : ""}`,
+        created_at: a.created_at,
+        detail: a.description || a.audit_scope,
+      })),
+    };
+  },
+
+  // ---- Admin User Management ----
+  adminSummary: async (): Promise<AdminSummary> => {
+    const users = await rawRequest<V5User[]>("GET", "/users");
+    return {
+      total_users: users.length,
+      active_users: users.filter((u) => u.is_active).length,
+      inactive_users: users.filter((u) => !u.is_active).length,
+      admins: users.filter((u) => u.role === "ADMIN").length,
+      managers: users.filter((u) => u.role === "MANAGER").length,
+      team_leads: users.filter((u) => u.role === "TEAM_LEAD").length,
+      hrs: users.filter((u) => u.role === "HR").length,
+      employees: users.filter((u) => u.role === "EMPLOYEE").length,
+    };
+  },
+
+  adminUsers: async (params: { q?: string; role?: string; active?: string } = {}): Promise<{ items: AdminUser[] }> => {
+    const qs = new URLSearchParams();
+    if (params.role) qs.set("role", params.role.toUpperCase());
+    if (params.active === "true" || params.active === "false") qs.set("is_active", params.active);
+    const s = qs.toString();
+    const rows = await rawRequest<V5User[]>("GET", `/users${s ? `?${s}` : ""}`);
+    let items: AdminUser[] = rows.map((u) => ({
+      id: u.id,
+      email: u.email,
+      role: toFrontendRole(u.role),
+      is_active: u.is_active,
+      employee_id: null,
+      employee_code: u.username,
+      employee_name: u.username || u.email,
+      created_at: u.created_at,
+    }));
+    if (params.q) {
+      const q = params.q.toLowerCase();
+      items = items.filter((u) => u.email.toLowerCase().includes(q));
+    }
+    return { items };
+  },
+
+  createAdminUser: async (body: {
+    email: string;
+    password: string;
+    role: Role;
+    is_active?: boolean;
+  }): Promise<AdminUser> => {
+    const u = await rawRequest<V5User>("POST", "/users", {
+      body: { email: body.email, password: body.password, role: toBackendRole(body.role) },
+    });
+    return {
+      id: u.id,
+      email: u.email,
+      role: toFrontendRole(u.role),
+      is_active: u.is_active,
+      employee_id: null,
+      employee_code: u.username,
+      employee_name: u.username || u.email,
+      created_at: u.created_at,
+    };
+  },
+
+  updateAdminUser: async (
+    id: string,
+    body: { role?: Role; is_active?: boolean; password?: string },
+  ): Promise<AdminUser> => {
+    const payload: Record<string, unknown> = {};
+    if (body.role) payload.role = toBackendRole(body.role);
+    if (body.is_active !== undefined) {
+      payload.lock = !body.is_active;
+      payload.is_active = body.is_active;
+    }
+    if (body.password) payload.reset_password = body.password;
+    const u = await rawRequest<V5User>("PATCH", `/users/${id}`, { body: payload });
+    return {
+      id: u.id,
+      email: u.email,
+      role: toFrontendRole(u.role),
+      is_active: u.is_active,
+      employee_id: null,
+      employee_code: u.username,
+      employee_name: u.username || u.email,
+      created_at: u.created_at,
+    };
+  },
+
+  adminPermissions: async (): Promise<PermissionMatrix> => {
+    const overrides = await rawRequest<{ role: string; permission_key: string; granted: boolean }[]>(
+      "GET",
+      "/rbac/permissions",
+    );
+    const merged: Record<Role, Set<string>> = {
+      admin: new Set(),
+      manager: new Set(),
+      team_lead: new Set(),
+      hr: new Set(),
+      employee: new Set(),
+    };
+    for (const ov of overrides) {
+      const r = toFrontendRole(ov.role);
+      if (!merged[r]) continue;
+      if (ov.granted) merged[r].add(ov.permission_key);
+      else merged[r].delete(ov.permission_key);
+    }
+    return {
+      roles: [
+        { key: "admin", label: "Quản trị viên", description: "Quản lý tài khoản, khóa/mở khóa, đặt lại mật khẩu và xem audit kỹ thuật", default_route: "/admin" },
+        { key: "manager", label: "Quản lý ca", description: "Cấu hình định biên, chạy tối ưu, duyệt nghỉ, gửi OT và công bố lịch", default_route: "/manager" },
+        { key: "team_lead", label: "Tổ trưởng", description: "Theo dõi quân số & lịch tổ được giao, gửi đề xuất điều chuyển hỗ trợ", default_route: "/manager" },
+        { key: "hr", label: "Nhân sự (HR)", description: "Quản lý hồ sơ nhân sự, kỹ năng, chứng nhận, work plan và quỹ OT đầu kỳ", default_route: "/manager/people" },
+        { key: "employee", label: "Nhân viên", description: "Tra cứu lịch công bố cá nhân, gửi nguyện vọng, đơn nghỉ và phản hồi OT", default_route: "/employee" },
+      ],
+      permissions: [
+        {
+          key: "admin.users",
+          module: "admin",
+          module_label: "Quản trị & Bảo mật",
+          label: "Quản lý tài khoản & gán vai trò",
+          description: "Tạo tài khoản, đổi vai trò, khóa/mở khóa và đặt lại mật khẩu (bảo vệ Admin cuối cùng).",
+          endpoints: ["GET/POST /api/v1/users", "PATCH /api/v1/users/{id}"],
+        },
+        {
+          key: "admin.rbac",
+          module: "admin",
+          module_label: "Quản trị & Bảo mật",
+          label: "Quản lý ma trận phân quyền RBAC",
+          description: "Xem và cập nhật cấu hình phân quyền 5 vai trò và quy tắc an toàn lõi của hệ thống.",
+          endpoints: ["GET /api/v1/rbac/permissions"],
+        },
+        {
+          key: "audit.read",
+          module: "admin",
+          module_label: "Quản trị & Bảo mật",
+          label: "Xem nhật ký kiểm toán (Audit Log)",
+          description: "Truy vấn lịch sử bất biến (Append-only) phân tách phạm vi theo từng vai trò.",
+          endpoints: ["GET /api/v1/audit-logs"],
+        },
+        {
+          key: "hr.read",
+          module: "hr",
+          module_label: "Nhân sự & Năng lực",
+          label: "Xem hồ sơ nhân sự, tổ & chứng nhận",
+          description: "Tra cứu danh sách nhân viên, tổ gốc, kỹ năng và thời hạn chứng nhận còn hiệu lực.",
+          endpoints: ["GET /api/v1/employees", "GET /api/v1/teams"],
+        },
+        {
+          key: "hr.manage",
+          module: "hr",
+          module_label: "Nhân sự & Năng lực",
+          label: "Cập nhật nhân sự, chứng nhận & Work Plan",
+          description: "Thêm/sửa hồ sơ nhân viên, cấp chứng nhận, sinh Work Plan 42 ngày và nạp quỹ OT đầu kỳ.",
+          endpoints: ["POST/PATCH /api/v1/employees", "PUT /api/v1/employees/{id}/capabilities"],
+        },
+        {
+          key: "shifts.read",
+          module: "shifts",
+          module_label: "Ca làm việc & Định biên",
+          label: "Xem mẫu ca, lịch ca tuần & định biên",
+          description: "Tra cứu danh sách ca ngày/đêm 12h và số lượng định biên yêu cầu theo vị trí.",
+          endpoints: ["GET /api/v1/shifts", "GET /api/v1/demands"],
+        },
+        {
+          key: "shifts.manage",
+          module: "shifts",
+          module_label: "Ca làm việc & Định biên",
+          label: "Khởi tạo ca tuần & điều chỉnh định biên",
+          description: "Sinh ca theo múi giờ Asia/Ho_Chi_Minh và cập nhật định biên (tự đánh dấu nháp STALE).",
+          endpoints: ["POST /api/v1/shifts/generate-week", "PATCH /api/v1/demands/{id}"],
+        },
+        {
+          key: "schedule.read",
+          module: "scheduling",
+          module_label: "Lập lịch & Công bố",
+          label: "Xem phiên bản lịch & so sánh chênh lệch",
+          description: "Xem lịch công bố, bản nháp và bảng Diff giữa các phiên bản lịch.",
+          endpoints: ["GET /api/v1/schedules", "GET /api/v1/schedules/{id}/diff"],
+        },
+        {
+          key: "schedule.draft",
+          module: "scheduling",
+          module_label: "Lập lịch & Công bố",
+          label: "Chạy tối ưu CP-SAT/Greedy & chỉnh sửa nháp",
+          description: "Tạo job tối ưu lập/tái lập lịch, chia ca 6h+6h, chỉnh tay có Optimistic Locking.",
+          endpoints: ["POST /api/v1/optimization-runs", "PATCH /api/v1/schedules/{id}/assignments"],
+        },
+        {
+          key: "schedule.publish",
+          module: "scheduling",
+          module_label: "Lập lịch & Công bố",
+          label: "Kiểm tra độc lập & Công bố lịch chính thức",
+          description: "Chạy RuleValidator độc lập, xác nhận 100% OT ACCEPTED và công bố giao dịch nguyên tử.",
+          endpoints: ["POST /api/v1/schedules/{id}/validate", "POST /api/v1/schedules/publish-batch"],
+        },
+        {
+          key: "leave.read",
+          module: "requests",
+          module_label: "Nghỉ phép, OT & Sự cố",
+          label: "Xem đơn nghỉ phép, OT & sự cố trong ca",
+          description: "Theo dõi danh sách đơn nghỉ kế hoạch/khẩn cấp, đề nghị OT và sự cố vận hành.",
+          endpoints: ["GET /api/v1/leave-requests", "GET /api/v1/incidents"],
+        },
+        {
+          key: "leave.decide",
+          module: "requests",
+          module_label: "Nghỉ phép, OT & Sự cố",
+          label: "Phê duyệt đơn nghỉ, sự cố & đề xuất hỗ trợ",
+          description: "Duyệt/từ chối đơn nghỉ (kèm tái lập nếu trùng lịch công bố), xử lý sự cố trong ca.",
+          endpoints: ["POST /api/v1/leave-requests/{id}/decision", "PATCH /api/v1/incidents/{id}/resolve"],
+        },
+        {
+          key: "employee.self_service",
+          module: "employee",
+          module_label: "Cổng tự phục vụ Nhân viên",
+          label: "Lịch cá nhân, nguyện vọng, nghỉ phép & phản hồi OT",
+          description: "Chỉ thao tác trên dữ liệu của chính mình: xem lịch đã công bố, gửi đơn nghỉ, đồng ý/từ chối OT.",
+          endpoints: ["GET /api/v1/me/schedule", "POST /api/v1/overtime-requests/{id}/respond"],
+        },
+      ],
+      matrix: {
+        admin: Array.from(merged.admin),
+        manager: Array.from(merged.manager),
+        team_lead: Array.from(merged.team_lead),
+        hr: Array.from(merged.hr),
+        employee: Array.from(merged.employee),
+      },
+    };
+  },
+
 };

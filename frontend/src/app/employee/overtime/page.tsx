@@ -4,7 +4,7 @@ import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ArrowRight, Check, RefreshCw, X } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, type OvertimeRegistration } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { OvertimeConsent, Position } from "@/lib/types";
 import { fmtDateTime, fmtMinutes, fmtRange, weekStartOf, ymdOf } from "@/lib/time";
@@ -24,6 +24,11 @@ function OvertimeContent() {
 
   const [items, setItems] = useState<OvertimeConsent[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
+  const [registrations, setRegistrations] = useState<OvertimeRegistration[]>([]);
+  const [shiftOptions, setShiftOptions] = useState<Awaited<ReturnType<typeof api.overtimeRegistrationOptions>>>([]);
+  const [selectedShift, setSelectedShift] = useState("");
+  const [selectedPosition, setSelectedPosition] = useState("");
+  const [segmentNo, setSegmentNo] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -32,9 +37,12 @@ function OvertimeContent() {
     setLoading(true);
     setError(null);
     try {
-      const [ot, ps] = await Promise.all([api.myOvertimeConsents(), api.positions()]);
+      const nextWeek = weekStartOf(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
+      const [ot, ps, regs, options] = await Promise.all([api.myOvertimeConsents(), api.positions(), api.overtimeRegistrations(), api.overtimeRegistrationOptions(nextWeek)]);
       setItems(ot.items);
       setPositions(ps.items);
+      setRegistrations(regs);
+      setShiftOptions(options);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -67,15 +75,23 @@ function OvertimeContent() {
     }
   };
 
+  const register = async () => {
+    if (!selectedShift || !selectedPosition) return;
+    setBusyId("register");
+    try {
+      const row = await api.createOvertimeRegistration(selectedShift, selectedPosition, segmentNo);
+      setRegistrations((current) => [row, ...current]);
+      toast(row.status === "EXCEPTION" ? "Đăng ký sau hạn đã chuyển sang xử lý ngoại lệ." : "Đã gửi đăng ký tăng ca; việc phân công sẽ được xác nhận riêng.", "success");
+    } catch (e) { toast((e as Error).message, "error"); }
+    finally { setBusyId(null); }
+  };
+
   return (
     <>
       <div className="page-head">
         <div>
           <div className="page-eyebrow">Phê duyệt cá nhân</div>
           <h1 className="page-title">Xác nhận làm thêm</h1>
-          <p className="page-sub">
-            Sự đồng ý của bạn xác nhận phân công làm thêm cho đúng khoảng giờ được đề xuất. Khi lịch thay thế được công bố, phân công sẽ xuất hiện trong Lịch của tôi.
-          </p>
         </div>
         <div className="page-actions">
           <button type="button" className="btn btn--secondary btn--sm" onClick={load}>
@@ -84,6 +100,38 @@ function OvertimeContent() {
         </div>
       </div>
 
+      <section className="panel">
+        <div className="panel-head">
+          <div>
+            <h2 className="panel-title">Đăng ký tăng ca tuần sau</h2>
+            <p className="panel-sub">Đăng ký thể hiện nguyện vọng; lịch tăng ca chỉ có hiệu lực sau khi được phân công và công bố.</p>
+          </div>
+        </div>
+        <div className="panel-body" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <select className="select" style={{ width: "auto", minWidth: 210 }} aria-label="Ca tăng ca" value={selectedShift} onChange={(e) => { setSelectedShift(e.target.value); setSelectedPosition(""); }}>
+            <option value="">Chọn ca</option>
+            {shiftOptions.map((s) => <option key={s.id} value={s.id}>{fmtDateTime(s.start_at)} – {fmtDateTime(s.end_at)}</option>)}
+          </select>
+          <select className="select" style={{ width: "auto", minWidth: 168 }} aria-label="Vị trí tăng ca" value={selectedPosition} onChange={(e) => setSelectedPosition(e.target.value)}>
+            <option value="">Chọn vị trí</option>
+            {shiftOptions.find((s) => s.id === selectedShift)?.demands.filter((d) => d.required_count > 0).map((d) => <option key={d.id} value={d.position_id}>{posName(d.position_id)}</option>)}
+          </select>
+          <select className="select" style={{ width: "auto", minWidth: 128 }} aria-label="Nửa ca" value={segmentNo} onChange={(e) => setSegmentNo(Number(e.target.value))}>
+            <option value={1}>Nửa đầu</option>
+            <option value={2}>Nửa sau</option>
+          </select>
+          <button type="button" className="btn btn--primary" disabled={!selectedShift || !selectedPosition || busyId === "register"} onClick={register}>Gửi đăng ký</button>
+        </div>
+        {registrations.length > 0 && (
+          <div>
+            {registrations.map((r) => (
+              <div key={r.id} className="panel-row">
+                {fmtDateTime(r.start_at)} · {posName(r.position_id)} · {r.status === "EXCEPTION" ? "Chờ xử lý ngoại lệ" : r.status === "APPROVED" ? "Đã duyệt nguyện vọng" : r.status === "REJECTED" ? "Từ chối" : "Chờ duyệt"}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
       {error && <ErrorPanel message={error} onRetry={load} />}
 
       {loading ? (

@@ -1,58 +1,104 @@
-from fastapi import APIRouter, status
-from sqlalchemy import func, select
-from sqlalchemy.orm import joinedload
+from datetime import date
+from typing import Annotated
+from uuid import UUID
 
-from app.core.database import DbSessionDep
-from app.core.errors import AppError
-from app.core.security import create_access_token, verify_password
-from app.deps.auth import CurrentUserDep
-from app.models import User
-from app.schemas.auth import LoginRequest, LoginResponse, MeResponse
-from app.schemas.common import OkResponse
+from fastapi import APIRouter, Depends, Query, status
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+from app.core.deps import CurrentUserDep, DbDep, RequestMetaDep, require_roles
+from app.models.enums import UserRole
+from app.models.identity import User
+from app.schemas.auth import (
+    AdminUserCreate,
+    AdminUserUpdate,
+    LoginRequest,
+    MeOut,
+    PasswordChangeRequest,
+    RefreshRequest,
+    TokenResponse,
+    UserOut,
+)
+from app.schemas.common import MessageResponse
+from app.schemas.scheduling import AssignmentOut
+from app.viewmodels.auth_vm import AuthViewModel
+from app.viewmodels.schedule_vm import ScheduleViewModel
+
+router = APIRouter(tags=["Auth & Users"])
+
+AdminDep = Annotated[User, Depends(require_roles(UserRole.ADMIN))]
+EmployeeDep = Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))]
 
 
-@router.post("/login")
-def login(payload: LoginRequest, db: DbSessionDep) -> LoginResponse:
-    user = db.execute(
-        select(User)
-        .options(joinedload(User.employee))
-        .where(func.lower(User.email) == payload.email.lower())
-    ).scalar_one_or_none()
-    if not user or not user.is_active or not verify_password(payload.password, user.password_hash):
-        raise AppError(
-            status.HTTP_401_UNAUTHORIZED,
-            "UNAUTHENTICATED",
-            "Email hoặc mật khẩu không đúng.",
-        )
+@router.post("/auth/login")
+def login(payload: LoginRequest, db: DbDep, meta: RequestMetaDep) -> TokenResponse:
+    return AuthViewModel(db).login(payload, meta)
 
-    token, expires_in = create_access_token(
-        user_id=user.id,
-        role=user.role.value.lower(),
-        employee_id=user.employee.id if user.employee else None,
-    )
-    return LoginResponse(
-        access_token=token,
-        expires_in=expires_in,
-        role=user.role.value.lower(),
-        user_id=user.id,
-        employee_id=user.employee.id if user.employee else None,
-        name=user.employee.full_name if user.employee else user.email.split("@")[0],
-    )
+
+@router.post("/auth/refresh")
+def refresh_token(payload: RefreshRequest, db: DbDep, meta: RequestMetaDep) -> TokenResponse:
+    return AuthViewModel(db).refresh(payload, meta)
+
+
+@router.post("/auth/logout")
+def logout(current_user: CurrentUserDep, db: DbDep) -> MessageResponse:
+    AuthViewModel(db).logout(current_user)
+    return MessageResponse(message="Đã đăng xuất và thu hồi toàn bộ phiên.")
 
 
 @router.get("/me")
-def get_me(current_user: CurrentUserDep) -> MeResponse:
-    return MeResponse(
-        user_id=current_user.id,
-        role=current_user.role.value.lower(),
-        employee_id=current_user.employee.id if current_user.employee else None,
-        email=current_user.email,
-        name=current_user.employee.full_name if current_user.employee else current_user.email.split("@")[0],
-    )
+def get_me(current_user: CurrentUserDep, db: DbDep) -> MeOut:
+    return AuthViewModel(db).build_me(current_user)
 
 
-@router.post("/logout")
-def logout(_current_user: CurrentUserDep) -> OkResponse:
-    return OkResponse(ok=True)
+@router.post("/me/password")
+def change_my_password(
+    payload: PasswordChangeRequest,
+    current_user: CurrentUserDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+) -> MessageResponse:
+    AuthViewModel(db).change_password(current_user, payload, meta)
+    return MessageResponse(message="Đổi mật khẩu thành công. Vui lòng đăng nhập lại.")
+
+
+@router.get("/me/schedule")
+def get_my_schedule(
+    week_start: Annotated[date, Query(description="Thứ Hai của tuần (YYYY-MM-DD)")],
+    current_user: EmployeeDep,
+    db: DbDep,
+) -> list[AssignmentOut]:
+    rows = ScheduleViewModel(db).get_my_published_schedule(current_user, week_start)
+    return [AssignmentOut.model_validate(a) for a in rows]
+
+
+@router.get("/users")
+def list_users(
+    _admin: AdminDep,
+    db: DbDep,
+    role: Annotated[UserRole | None, Query()] = None,
+    is_active: Annotated[bool | None, Query()] = None,
+) -> list[UserOut]:
+    users = AuthViewModel(db).list_users(role=role, is_active=is_active)
+    return [UserOut.model_validate(u) for u in users]
+
+
+@router.post("/users", status_code=status.HTTP_201_CREATED)
+def create_user(
+    payload: AdminUserCreate,
+    admin: AdminDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+) -> UserOut:
+    user = AuthViewModel(db).create_user(admin, payload, meta)
+    return UserOut.model_validate(user)
+
+
+@router.patch("/users/{user_id}")
+def update_user(
+    user_id: UUID,
+    payload: AdminUserUpdate,
+    admin: AdminDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+) -> UserOut:
+    user = AuthViewModel(db).update_user(admin, user_id, payload, meta)
+    return UserOut.model_validate(user)
