@@ -9,6 +9,7 @@ export type SolverStatus = "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "
 
 export interface LoginResponse {
   access_token: string;
+  refresh_token?: string;
   token_type: "bearer";
   expires_in: number;
   role: Role;
@@ -16,6 +17,7 @@ export interface LoginResponse {
   employee_id: string | null;
   name: string;
   permissions?: string[];
+  user?: Me;
 }
 
 export interface Me {

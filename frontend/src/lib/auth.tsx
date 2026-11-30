@@ -2,7 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, getToken, onUnauthenticated, setToken } from "./api";
+import { api, clearTokens, getRefreshToken, getToken, isTokenExpired, onUnauthenticated, setRefreshToken, setToken } from "./api";
 import type { Me } from "./types";
 
 interface ToastItem {
@@ -41,16 +41,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const refreshUser = useCallback(async () => {
     const token = getToken();
-    if (!token) {
+    const refreshToken = getRefreshToken();
+    if (!token && !refreshToken) {
       setUser(null);
       setLoading(false);
       return;
     }
+    // Tránh bắn GET /api/v1/me gây 401 khi access token cũ đã hết hạn và không có refresh token
+    if ((!token || isTokenExpired(token)) && !refreshToken) {
+      clearTokens();
+      setUser(null);
+      setLoading(false);
+      return;
+    }
+    const onLoginPage = typeof window !== "undefined" && window.location.pathname === "/login";
     try {
-      const me = await api.me();
+      const me = await api.me({ skipAuthEvent: onLoginPage });
       setUser(me);
     } catch {
-      setToken(null);
+      clearTokens();
       setUser(null);
     } finally {
       setLoading(false);
@@ -72,8 +81,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(async (email: string, password: string) => {
     const res = await api.login(email, password);
     setToken(res.access_token);
+    if (res.refresh_token) setRefreshToken(res.refresh_token);
     setExpiredMessage(null);
-    const me = await api.me();
+    const me = res.user ?? (await api.me());
     setUser(me);
     return me;
   }, []);
@@ -84,7 +94,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       /* bỏ qua */
     }
-    setToken(null);
+    clearTokens();
     setUser(null);
     router.replace("/login");
   }, [router]);
