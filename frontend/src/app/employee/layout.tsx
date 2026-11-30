@@ -3,19 +3,22 @@
 import React, { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth";
+import { defaultRouteForUser, hasPermission } from "@/lib/rbac";
 import { AppShell } from "@/components/AppShell";
 
 export default function EmployeeLayout({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   const router = useRouter();
 
+  const allowed = hasPermission(user, "employee.self_service");
+
   useEffect(() => {
     if (loading) return;
     if (!user) router.replace("/login");
-    else if (user.role !== "employee") router.replace("/manager");
-  }, [user, loading, router]);
+    else if (!allowed) router.replace(defaultRouteForUser(user));
+  }, [user, loading, allowed, router]);
 
-  if (loading || !user || user.role !== "employee") {
+  if (loading || !user || !allowed) {
     return (
       <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "var(--text-2)" }}>
         Đang kiểm tra phiên đăng nhập...

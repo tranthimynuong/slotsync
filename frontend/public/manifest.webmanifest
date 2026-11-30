@@ -1,0 +1,27 @@
+{
+  "name": "SlotSync — Lập lịch và tái lập lịch ca 24/7",
+  "short_name": "SlotSync",
+  "description": "Hệ thống tối ưu và tái lập lịch ca làm việc cho bộ phận sản xuất 24/7.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F0F4FB",
+  "theme_color": "#0759E8",
+  "icons": [
+    {
+      "src": "/brand/slotsync-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/brand/slotsync-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/brand/slotsync-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

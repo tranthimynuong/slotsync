@@ -8,7 +8,7 @@ export function Badge({
   tone = "neutral",
   children,
 }: {
-  tone?: "neutral" | "accent" | "ok" | "warn" | "danger";
+  tone?: "neutral" | "accent" | "dark" | "ok" | "warn" | "danger";
   children: React.ReactNode;
 }) {
   return <span className={`badge badge--${tone}`}>{children}</span>;
@@ -40,7 +40,7 @@ export function Segmented<T extends string>({
           >
             {o.label}
             {o.count !== undefined && (
-              <span className="tabular" style={{ marginLeft: 6, opacity: active ? 0.8 : 0.6, fontSize: 11.5 }}>
+              <span className="tabular" style={{ marginLeft: 6, opacity: active ? 0.85 : 0.6, fontSize: 11.5 }}>
                 {o.count}
               </span>
             )}
@@ -76,14 +76,14 @@ export function WeekNavigator({
         <button
           type="button"
           className="btn btn--ghost btn--sm"
-          style={{ minHeight: 32, padding: "0 9px" }}
+          style={{ minHeight: 30, padding: "0 8px" }}
           aria-label="Tuần trước"
           onClick={() => onChange(addDays(weekStart, -7))}
         >
-          <ChevronLeft size={16} />
+          <ChevronLeft size={15} />
         </button>
         <div style={{ padding: "0 10px", textAlign: "center", lineHeight: 1.2 }}>
-          <div className="tabular" style={{ fontSize: 13, fontWeight: 650 }}>
+          <div className="tabular" style={{ fontSize: 12.5, fontWeight: 600 }}>
             {weekLabel(weekStart)}
           </div>
           <div style={{ fontSize: 11, color: "var(--text-3)" }}>{relativeWeek(weekStart)}</div>
@@ -91,11 +91,11 @@ export function WeekNavigator({
         <button
           type="button"
           className="btn btn--ghost btn--sm"
-          style={{ minHeight: 32, padding: "0 9px" }}
+          style={{ minHeight: 30, padding: "0 8px" }}
           aria-label="Tuần sau"
           onClick={() => onChange(addDays(weekStart, 7))}
         >
-          <ChevronRight size={16} />
+          <ChevronRight size={15} />
         </button>
       </div>
       {!isCurrent && (
@@ -103,6 +103,185 @@ export function WeekNavigator({
           Tuần hiện tại
         </button>
       )}
+    </div>
+  );
+}
+
+/**
+ * Segmented Radial Gauge (inspired by Crestview Hospital reference)
+ * Draws 24 crisp rounded radial ticks around a 220° arc.
+ */
+export function RadialGauge({
+  percent,
+  valueLabel,
+  subLabel,
+  dangerRatio = 0,
+}: {
+  percent: number;
+  valueLabel: string;
+  subLabel: string;
+  dangerRatio?: number;
+}) {
+  const totalTicks = 24;
+  const clamped = Math.max(0, Math.min(100, percent));
+  const filledTicks = Math.round((clamped / 100) * totalTicks);
+  const dangerTicks = Math.min(totalTicks - filledTicks, Math.round(dangerRatio * totalTicks));
+
+  const startDeg = -205;
+  const sweepDeg = 230;
+  const cx = 110;
+  const cy = 104;
+  const rInner = 66;
+  const rOuter = 86;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", width: "100%" }}>
+      <svg viewBox="0 0 220 156" style={{ width: "100%", maxWidth: 236, overflow: "visible" }} role="img" aria-label={`${valueLabel} ${subLabel}`}>
+        {Array.from({ length: totalTicks }).map((_, i) => {
+          const deg = startDeg + (i / (totalTicks - 1)) * sweepDeg;
+          const rad = (deg * Math.PI) / 180;
+          const x1 = cx + rInner * Math.cos(rad);
+          const y1 = cy + rInner * Math.sin(rad);
+          const x2 = cx + rOuter * Math.cos(rad);
+          const y2 = cy + rOuter * Math.sin(rad);
+
+          let stroke = "#e6e5de";
+          if (i < filledTicks) {
+            stroke = "#16a34a";
+          } else if (i >= totalTicks - dangerTicks && dangerTicks > 0) {
+            stroke = "#dc2626";
+          }
+
+          return (
+            <line
+              key={i}
+              x1={x1}
+              y1={y1}
+              x2={x2}
+              y2={y2}
+              stroke={stroke}
+              strokeWidth="6.5"
+              strokeLinecap="round"
+            />
+          );
+        })}
+        <text
+          x={cx}
+          y={cy + 4}
+          textAnchor="middle"
+          style={{
+            fontSize: 30,
+            fontWeight: 600,
+            fill: "var(--text)",
+            letterSpacing: "-0.03em",
+            fontVariantNumeric: "tabular-nums",
+          }}
+        >
+          {valueLabel}
+        </text>
+        <text
+          x={cx}
+          y={cy + 25}
+          textAnchor="middle"
+          style={{
+            fontSize: 11.5,
+            fontWeight: 500,
+            fill: "var(--text-3)",
+          }}
+        >
+          {subLabel}
+        </text>
+      </svg>
+    </div>
+  );
+}
+
+/**
+ * 7-Day Staffing Pill Bar Chart (inspired by Crestview + AI-BL references)
+ * Diagonal hatched background tracks + rounded pill bars with lime/ink highlight.
+ */
+export function WeeklyBarChart({
+  items,
+}: {
+  items: {
+    key: string;
+    label: string;
+    subLabel: string;
+    assigned: number;
+    required: number;
+    hasShortage: boolean;
+  }[];
+}) {
+  const maxVal = Math.max(1, ...items.map((it) => Math.max(it.required, it.assigned)));
+
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))`, gap: 10, alignItems: "end", paddingTop: 12 }}>
+      {items.map((it) => {
+        const pct = Math.max(10, Math.round((it.assigned / maxVal) * 100));
+        const reqPct = Math.max(12, Math.round((it.required / maxVal) * 100));
+        return (
+          <div key={it.key} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+            <div
+              className="tabular"
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                padding: "2px 7px",
+                borderRadius: 999,
+                background: it.hasShortage ? "var(--danger-bg)" : "var(--surface-muted)",
+                color: it.hasShortage ? "var(--danger)" : "var(--text-2)",
+              }}
+            >
+              {it.assigned}/{it.required}
+            </div>
+            <div
+              className="hatch-bg"
+              style={{
+                position: "relative",
+                width: "100%",
+                maxWidth: 44,
+                height: 124,
+                borderRadius: 12,
+                backgroundColor: "var(--surface-muted)",
+                border: "1px solid var(--hairline)",
+                display: "flex",
+                alignItems: "flex-end",
+                overflow: "hidden",
+              }}
+              title={`${it.label} (${it.subLabel}): ${it.assigned}/${it.required} vị trí`}
+            >
+              {/* Target line */}
+              <div
+                style={{
+                  position: "absolute",
+                  left: 0,
+                  right: 0,
+                  bottom: `${reqPct}%`,
+                  borderTop: "1px dashed rgba(20,20,18,0.22)",
+                  pointerEvents: "none",
+                }}
+              />
+              {/* Filled pill bar */}
+              <div
+                style={{
+                  width: "100%",
+                  height: `${pct}%`,
+                  borderRadius: "10px 10px 0 0",
+                  background: it.hasShortage ? "var(--primary-soft)" : "var(--primary)",
+                  borderTop: it.hasShortage ? "1px solid rgba(20,20,18,0.12)" : "none",
+                  transition: "height 0.3s var(--ease-out-quart)",
+                }}
+              />
+            </div>
+            <div style={{ textAlign: "center", lineHeight: 1.2 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>{it.label}</div>
+              <div className="tabular" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                {it.subLabel}
+              </div>
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -125,7 +304,7 @@ export function ErrorPanel({ message, onRetry }: { message: string; onRetry?: ()
       <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
         <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
         <div>
-          <div style={{ fontWeight: 650 }}>Không thể tải hoặc lưu dữ liệu</div>
+          <div style={{ fontWeight: 600 }}>Không thể tải hoặc lưu dữ liệu</div>
           <div style={{ marginTop: 2 }}>{message}</div>
         </div>
       </div>
@@ -160,7 +339,7 @@ export function EmptyPanel({
           gap: 8,
         }}
       >
-        <div style={{ fontSize: 16, fontWeight: 650, letterSpacing: "-0.01em" }}>{title}</div>
+        <div style={{ fontSize: 15.5, fontWeight: 600, letterSpacing: "-0.01em" }}>{title}</div>
         <p style={{ fontSize: 13.5, color: "var(--text-2)", maxWidth: 440 }}>{description}</p>
         {action && <div style={{ marginTop: 10 }}>{action}</div>}
       </div>
@@ -198,17 +377,17 @@ export function Drawer({
       <aside className={`drawer ${open ? "open" : ""}`} role="dialog" aria-modal={open} aria-label={title}>
         <div className="drawer__head">
           <div>
-            <h2 style={{ fontSize: 18, fontWeight: 700, letterSpacing: "-0.02em" }}>{title}</h2>
+            <h2 style={{ fontSize: 17.5, fontWeight: 600, letterSpacing: "-0.02em" }}>{title}</h2>
             {subtitle && <p style={{ fontSize: 13, color: "var(--text-2)", marginTop: 2 }}>{subtitle}</p>}
           </div>
           <button
             type="button"
             className="btn btn--ghost btn--sm"
-            style={{ minHeight: 34, padding: "0 8px" }}
+            style={{ minHeight: 32, padding: "0 8px" }}
             onClick={onClose}
             aria-label="Đóng"
           >
-            <X size={18} />
+            <X size={17} />
           </button>
         </div>
         <div className="drawer__body">{children}</div>

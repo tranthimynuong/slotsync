@@ -1,7 +1,7 @@
 // Kiểu dữ liệu theo hợp đồng API (THIET_KE_API.md). Frontend chỉ đọc/hiển thị,
 // mọi phán quyết ràng buộc (độ phủ, kỹ năng, nghỉ 12 giờ, làm thêm...) đến từ backend.
 
-export type Role = "manager" | "employee";
+export type Role = "admin" | "manager" | "team_lead" | "hr" | "employee";
 export type ShiftType = "day" | "night";
 export type LeaveStatus = "pending" | "approved" | "rejected";
 export type ConsentStatus = "not_required" | "not_requested" | "pending" | "approved" | "rejected";
@@ -15,6 +15,7 @@ export interface LoginResponse {
   user_id: string;
   employee_id: string | null;
   name: string;
+  permissions?: string[];
 }
 
 export interface Me {
@@ -23,6 +24,7 @@ export interface Me {
   employee_id: string | null;
   email: string;
   name: string;
+  permissions?: string[];
 }
 
 export interface Team {
@@ -78,6 +80,7 @@ export interface ShiftTemplate {
 
 export interface Shift {
   id: string;
+  module_id?: string | null;
   code: string;
   shift_type: ShiftType;
   starts_at: string;
@@ -97,6 +100,8 @@ export interface Assignment {
   id: string;
   requirement_id: string;
   employee_id: string;
+  home_team_id?: string;
+  assigned_team_id?: string | null;
   starts_at: string;
   ends_at: string;
   overtime_minutes: number;
@@ -342,24 +347,46 @@ export interface ApiErrorBody {
   error: { code: string; message: string; details?: Record<string, unknown> };
 }
 
-export interface TimesheetRow {
+export interface AdminUser {
   id: string;
-  employee_id: string;
-  assignment_id: string;
-  planned_start: string;
-  planned_end: string;
-  actual_in: string | null;
-  actual_out: string | null;
-  overtime_planned_minutes: number;
-  overtime_approved_minutes: number;
-  status: "ok" | "missing_punch" | "deviation" | "approved";
+  email: string;
+  role: Role;
+  is_active: boolean;
+  employee_id: string | null;
+  employee_code: string | null;
+  employee_name: string | null;
+  created_at: string;
 }
 
-export interface PayrollRow {
-  employee_id: string;
-  regular_minutes: number;
-  overtime_minutes: number;
-  allowance: number;
-  base_rate: number;
-  total: number;
+export interface AdminSummary {
+  total_users: number;
+  active_users: number;
+  inactive_users: number;
+  admins: number;
+  managers: number;
+  team_leads: number;
+  hrs: number;
+  employees: number;
+}
+
+export interface RoleDefinition {
+  key: Role;
+  label: string;
+  description: string;
+  default_route: string;
+}
+
+export interface PermissionDefinition {
+  key: string;
+  module: string;
+  module_label: string;
+  label: string;
+  description: string;
+  endpoints: string[];
+}
+
+export interface PermissionMatrix {
+  roles: RoleDefinition[];
+  permissions: PermissionDefinition[];
+  matrix: Record<Role, string[]>;
 }

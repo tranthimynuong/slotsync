@@ -96,10 +96,6 @@ function LeaveContent() {
         toast("Đã tạo bản nháp thay thế. Chuyển sang màn hình tái lập lịch.", "success");
         router.push(`/manager/drafts/${created[0].id}`);
       } else if (created.length > 1) {
-        await api.optimizeMultiDrafts(
-          selected.id,
-          created.map((x) => ({ id: x.id, expected_revision: x.revision })),
-        );
         toast(`Đã tạo và tối ưu đồng thời ${created.length} bản nháp cho các tuần liên quan.`, "success");
         await load();
       }
@@ -141,9 +137,6 @@ function LeaveContent() {
         <div>
           <div className="page-eyebrow">Phê duyệt & Tái lập lịch</div>
           <h1 className="page-title">Yêu cầu nghỉ</h1>
-          <p className="page-sub">
-            Đơn không xung đột lịch đã công bố có thể duyệt trực tiếp. Đơn trùng ca đã công bố yêu cầu tạo phương án thay thế hợp lệ trước khi duyệt.
-          </p>
         </div>
         <div className="page-actions">
           <Segmented

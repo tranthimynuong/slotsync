@@ -23,11 +23,8 @@ export default function SolverHistoryPage() {
     <>
       <div className="page-head">
         <div>
-          <div className="page-eyebrow">Bổ sung sau luồng chính</div>
-          <h1 className="page-title">Lịch sử tối ưu CP-SAT</h1>
-          <p className="page-sub">
-            Theo dõi trạng thái bộ giải, thời gian chạy và các chỉ số mục tiêu: phút-người thiếu, nguyện vọng đáp ứng, lệch tổ/chu kỳ và phân công thay đổi.
-          </p>
+          <div className="page-eyebrow">Theo dõi & lịch sử</div>
+          <h1 className="page-title">Lịch sử tối ưu</h1>
         </div>
       </div>
 

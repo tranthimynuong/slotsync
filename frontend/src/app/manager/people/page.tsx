@@ -4,12 +4,14 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Plus, Save, Search, ShieldCheck, Users } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { hasPermission } from "@/lib/rbac";
 import type { Employee, Position, Qualification, Team, WorkPlanInterval } from "@/lib/types";
 import { addDays, dowShort, fmtMinutes, fmtRange, fmtYmd, weekStartOf } from "@/lib/time";
 import { Badge, Drawer, ErrorPanel, LoadingPanel, Segmented, WeekNavigator } from "@/components/ui";
 
 export default function ManagerPeoplePage() {
-  const { toast } = useAuth();
+  const { user, toast } = useAuth();
+  const canManageHr = hasPermission(user, "hr.manage");
   const [tab, setTab] = useState<"employees" | "positions" | "teams">("employees");
 
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -151,9 +153,6 @@ export default function ManagerPeoplePage() {
         <div>
           <div className="page-eyebrow">Danh mục nguồn lực</div>
           <h1 className="page-title">Nhân viên, tổ và vị trí</h1>
-          <p className="page-sub">
-            Điều chuyển tạm thời khi tái lập lịch luôn giữ nguyên tổ gốc và chu kỳ của nhân viên.
-          </p>
         </div>
         <div className="page-actions">
           <Segmented
@@ -269,7 +268,6 @@ export default function ManagerPeoplePage() {
             <div className="panel-head">
               <div>
                 <h2 className="panel-title">Danh mục vị trí</h2>
-                <p className="panel-sub">Yêu cầu chứng nhận bắt buộc khi hệ thống kiểm tra phân công.</p>
               </div>
             </div>
             {positions.map((p) => (
@@ -292,28 +290,30 @@ export default function ManagerPeoplePage() {
             ))}
           </section>
 
-          <section className="panel">
-            <div className="panel-head">
-              <h2 className="panel-title">Thêm vị trí mới</h2>
-            </div>
-            <form onSubmit={handleCreatePos} className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <label className="field">
-                <span className="field__label">Mã vị trí</span>
-                <input className="input" value={newPosCode} onChange={(e) => setNewPosCode(e.target.value)} placeholder="VD: QC" required />
-              </label>
-              <label className="field">
-                <span className="field__label">Tên vị trí</span>
-                <input className="input" value={newPosName} onChange={(e) => setNewPosName(e.target.value)} placeholder="VD: Kiểm soát chất lượng" required />
-              </label>
-              <label className="field">
-                <span className="field__label">Chứng nhận yêu cầu (phân tách bằng dấu phẩy)</span>
-                <input className="input" value={newPosCert} onChange={(e) => setNewPosCert(e.target.value)} placeholder="VD: QC-ISO" />
-              </label>
-              <button type="submit" className="btn btn--primary" disabled={busy}>
-                <Plus size={15} /> Thêm vị trí
-              </button>
-            </form>
-          </section>
+          {canManageHr && (
+            <section className="panel">
+              <div className="panel-head">
+                <h2 className="panel-title">Thêm vị trí mới</h2>
+              </div>
+              <form onSubmit={handleCreatePos} className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <label className="field">
+                  <span className="field__label">Mã vị trí</span>
+                  <input className="input" value={newPosCode} onChange={(e) => setNewPosCode(e.target.value)} placeholder="VD: QC" required />
+                </label>
+                <label className="field">
+                  <span className="field__label">Tên vị trí</span>
+                  <input className="input" value={newPosName} onChange={(e) => setNewPosName(e.target.value)} placeholder="VD: Kiểm soát chất lượng" required />
+                </label>
+                <label className="field">
+                  <span className="field__label">Chứng nhận yêu cầu (phân tách bằng dấu phẩy)</span>
+                  <input className="input" value={newPosCert} onChange={(e) => setNewPosCert(e.target.value)} placeholder="VD: QC-ISO" />
+                </label>
+                <button type="submit" className="btn btn--primary" disabled={busy}>
+                  <Plus size={15} /> Thêm vị trí
+                </button>
+              </form>
+            </section>
+          )}
         </div>
       )}
 
@@ -322,7 +322,6 @@ export default function ManagerPeoplePage() {
           <div className="panel-head">
             <div>
               <h2 className="panel-title">Danh sách tổ và chu kỳ luân phiên</h2>
-              <p className="panel-sub">Chu kỳ mẫu: 3 tuần ca ngày, 3 tuần ca đêm. Nhấn vào tổ để chỉnh ngày làm và mốc chu kỳ.</p>
             </div>
           </div>
           {teams.map((t) => (
@@ -355,16 +354,17 @@ export default function ManagerPeoplePage() {
         open={!!selectedEmp}
         onClose={() => setSelectedEmp(null)}
         title={selectedEmp ? `${selectedEmp.name} (${selectedEmp.code})` : ""}
-        subtitle="Hồ sơ nhân viên, chứng nhận hiệu lực và khoảng làm việc bình thường theo tuần."
         footer={
           selectedEmp && (
             <>
               <button type="button" className="btn btn--secondary btn--sm" onClick={() => setSelectedEmp(null)}>
                 Đóng
               </button>
-              <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={saveEmployeeProfile}>
-                <Save size={14} /> Lưu hồ sơ
-              </button>
+              {canManageHr && (
+                <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={saveEmployeeProfile}>
+                  <Save size={14} /> Lưu hồ sơ
+                </button>
+              )}
             </>
           )
         }
@@ -495,14 +495,15 @@ export default function ManagerPeoplePage() {
         open={!!editTeam}
         onClose={() => setEditTeam(null)}
         title={editTeam ? `Cấu hình ${editTeam.name}` : ""}
-        subtitle="Chu kỳ 3 tuần ca ngày / 3 tuần ca đêm và các ngày làm mặc định trong tuần."
         footer={
           editTeam && (
             <>
               <button type="button" className="btn btn--secondary btn--sm" onClick={() => setEditTeam(null)}>Hủy</button>
-              <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={handleSaveTeam}>
-                <Save size={14} /> Lưu cấu hình tổ
-              </button>
+              {canManageHr && (
+                <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={handleSaveTeam}>
+                  <Save size={14} /> Lưu cấu hình tổ
+                </button>
+              )}
             </>
           )
         }

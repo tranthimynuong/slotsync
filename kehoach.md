@@ -1,0 +1,569 @@
+# SlotSync — Kế hoạch phát triển phần mềm và đặc tả yêu cầu
+
+**Phiên bản:** 5.1 — Baseline hoàn chỉnh, đã chuẩn hóa logic nghiệp vụ, RBAC 5 vai trò và nâng cấp thiết kế CSDL PostgreSQL 16+
+**Doanh nghiệp tham chiếu:** Intel Products Vietnam (mô hình giả lập phục vụ nghiên cứu & phát triển)
+**Phạm vi:** Một bộ phận sản xuất liên tục 24/7, dữ liệu nhân sự giả lập.
+
+---
+
+# Giai đoạn 1 — Xác định dự án
+
+## 1.1. Bối cảnh và vấn đề
+
+Bộ phận sản xuất vận hành 24/7 cần bố trí đủ nhân sự vận hành máy và kỹ thuật bảo trì cho hai ca liên tục mỗi ngày. Việc lập lịch phải đồng thời thỏa mãn kỹ năng, chứng nhận còn hiệu lực, tổ làm việc, chu kỳ ca, thời gian nghỉ tối thiểu, đơn nghỉ phép, nguyện vọng cá nhân và biến động nhân sự đột xuất. Khi phát sinh nghỉ đột xuất hoặc thay đổi định biên, hệ thống phải tái phân bổ nhân sự mà không làm thiếu người ở các ca khác đã phân công.
+
+Các điểm nghẽn của quy trình thủ công (giả định):
+
+* Khó kiểm soát xung đột giờ làm và thời gian nghỉ 12 giờ tại ranh giới giữa hai tuần (đặc biệt với ca đêm vắt qua 00:00).
+* Mất nhiều thời gian tìm người thay thế đủ điều kiện kỹ năng/chứng nhận khi có biến động.
+* Thiếu cơ chế theo dõi trạng thái đồng ý OT, lịch sử thay đổi phiên bản và độ phủ thiếu hụt theo từng đoạn ca.
+
+## 1.2. Mục đích và mục tiêu
+
+**Mục đích:** Cung cấp công cụ hỗ trợ quản lý ra quyết định lập lịch và tái lập lịch ca sản xuất, bảo đảm tính minh bạch, toàn vẹn dữ liệu và duy trì độ phủ nhân sự theo các ràng buộc đã cấu hình.
+
+**Mục tiêu cụ thể:**
+
+* Tự động sinh lịch tuần nháp dựa trên dữ liệu nhân sự, định biên, chu kỳ và quy tắc nghiệp vụ.
+* Phát hiện chính xác thiếu hụt nhân sự theo từng đoạn ca và đề xuất phương án tái lập lịch (bao gồm điều chuyển hoặc chia ca) khi có biến động.
+* Kiểm soát quy trình phê duyệt chặt chẽ: Quản lý kiểm tra, chỉnh sửa, gửi đề nghị OT và chỉ công bố khi mọi ràng buộc cứng được thỏa mãn; tuyệt đối không tự động áp đặt OT.
+* Cung cấp cổng tra cứu lịch cá nhân, đăng ký nguyện vọng, gửi đơn nghỉ và phản hồi OT cho nhân viên.
+* Thực nghiệm đánh giá khách quan giữa hai thuật toán **CP-SAT** và **Greedy** trên cùng bộ dữ liệu chuẩn có thể tái lập.
+
+## 1.3. Người dùng và các bên liên quan
+
+| Vai trò hệ thống  | Đối tượng                                   | Nhu cầu chính                                                                      | Trách nhiệm trong hệ thống                                                                                                        |
+| -------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `MANAGER` (Chính) | Quản lý ca / Quản lý bộ phận              | Lập lịch nhanh, nhìn rõ điểm thiếu hụt, có phương án thay thế an toàn  | Cấu hình ca & định biên, chạy tối ưu, chỉnh sửa nháp, duyệt nghỉ, gửi đề nghị OT, ghi nhận sự cố, công bố lịch |
+| `TEAM_LEAD`        | Tổ trưởng (4 tổ A, B, C, D)                 | Theo dõi quân số tổ mình, đề xuất người hỗ trợ khi thiếu ca             | Xem lịch tổ được giao, gửi đề xuất điều chuyển (`transfer_proposals`); không có quyền công bố                      |
+| `HR`               | Nhân sự / C&B                                 | Dữ liệu nhân sự, chứng nhận và quỹ OT luôn chính xác                      | Quản lý hồ sơ nhân viên, tổ, kỹ năng, chứng nhận, *work plan* và lịch sử OT đầu kỳ                                 |
+| `EMPLOYEE`         | Nhân viên sản xuất (Vận hành / Bảo trì) | Nắm rõ lịch làm việc cá nhân, chủ động gửi yêu cầu và quyết định OT | Gửi nguyện vọng, tạo/hủy đơn nghỉ, xem lịch công bố cá nhân, chấp nhận/từ chối OT                                    |
+| `ADMIN`            | Quản trị hệ thống                           | Vận hành hệ thống ổn định, kiểm soát truy cập                              | Quản lý tài khoản, gán vai trò, khóa/mở tài khoản, đặt lại mật khẩu, xem nhật ký kỹ thuật                          |
+
+*Lưu ý phân tách khái niệm:* **Vận hành máy** và **Kỹ thuật bảo trì** là hai vị trí chuyên môn (`positions`), không phải vai trò phân quyền (`roles`). Các bên liên quan gián tiếp gồm Lãnh đạo bộ phận, Bộ phận An toàn/Tuân thủ và Hội đồng nghiệm thu đồ án.
+
+### 1.3.1. Bối cảnh sử dụng
+
+| Vai trò      | Thời điểm sử dụng                                                                          | Thiết bị & Kết quả đầu ra                                                                     |
+| ------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `MANAGER`   | Trước tuần mới; khi duyệt nghỉ; khi phát sinh nghỉ đột xuất hoặc đổi định biên | Desktop; lịch nháp, báo cáo thiếu hụt, bảng so sánh chênh lệch (diff) và lịch công bố |
+| `TEAM_LEAD` | Trước và trong ca làm việc                                                                 | Desktop / Mobile responsive; lịch theo tổ và danh sách đề xuất hỗ trợ                      |
+| `HR`        | Khi tiếp nhận nhân sự, gia hạn chứng nhận hoặc cập nhật *work plan*                 | Desktop; hồ sơ nhân sự và *work plan* hợp lệ                                               |
+| `EMPLOYEE`  | Trước tuần mới; khi cần xin nghỉ; khi nhận thông báo OT                                | Mobile responsive / Desktop; lịch cá nhân và trạng thái xử lý yêu cầu                     |
+| `ADMIN`     | Khi cấp/thu hồi tài khoản hoặc điều tra lỗi hệ thống                                  | Desktop; danh sách người dùng và nhật ký hệ thống                                          |
+
+### 1.3.2. Định vị giá trị phần mềm
+
+SlotSync là **Workforce Scheduling System (Hệ thống lập lịch nhân sự theo ca)**, không thay thế hệ thống HRM tổng thể, máy chấm công hay MES điều độ sản xuất. Hệ thống đóng vai trò **đề xuất tối ưu và kiểm soát ràng buộc**, còn quyền quyết định và chịu trách nhiệm công bố thuộc về Quản lý.
+
+## 1.4. Phạm vi dự án
+
+* **Trong phạm vi MVP 1.0:**
+  * Mô hình 1 bộ phận sản xuất 24/7, 30 nhân viên giả lập chia thành 4 tổ (A, B, C, D), 2 vị trí chuyên môn (Vận hành máy, Kỹ thuật bảo trì).
+  * Hai khung ca 12 giờ cố định: **Ca ngày (`07:00–19:00`)** và **Ca đêm (`19:00–07:00` ngày hôm sau)**, vận hành theo chu kỳ chuẩn 42 ngày (6 tuần).
+  * Quản lý nhân sự, kỹ năng, chứng nhận có thời hạn, *work plan*; lập lịch tuần tự động; tái lập lịch khi có biến động; hỗ trợ chia ca tại điểm giữa; quản lý đơn nghỉ (theo kế hoạch và khẩn cấp); quy trình đề nghị & xác nhận OT tự nguyện; kiểm tra độc lập & công bố lịch theo giao dịch nguyên tử; phân quyền RBAC; nhật ký kiểm toán (`audit_logs`); thông báo trong ứng dụng; báo cáo thực nghiệm so sánh CP-SAT và Greedy.
+* **Ngoài phạm vi MVP 1.0:**
+  * Tích hợp máy chấm công, tính lương, dự báo sản lượng, tích hợp ERP, quản lý đa nhà máy, ứng dụng mobile native (iOS/Android), tự động ép buộc OT, thông báo Email/SMS, xuất file Excel (chuyển sang V1.1). Các chế độ ca 8h hoặc 12h nghỉ thứ Bảy cách tuần được giữ ở mức định hướng mở rộng.
+
+### 1.4.1. Lộ trình phiên bản
+
+| Hạng mục               | MVP 1.0 (Baseline hiện tại)                                              | V1.1 (Mở rộng ngắn hạn)                                   | V2.0 (Định hướng dài hạn)               |
+| ------------------------ | -------------------------------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------------- |
+| Quy mô & Ca             | 1 bộ phận, 4 tổ, 2 vị trí, ca 12h (chu kỳ 42 ngày)                  | Bổ sung mẫu ca 8h/ca gãy sau khi kiểm tra phủ 24/7       | Đa bộ phận, đa nhà máy                  |
+| Nghiệp vụ              | Nhân sự, định biên, nguyện vọng, nghỉ, OT, lập/tái lập, chia ca | Xuất báo cáo Excel, mẫu lịch định kỳ nâng cao        | Dự báo nhu cầu nhân sự tự động        |
+| Thuật toán & Báo cáo | CP-SAT vs Greedy, kiểm tra độc lập, benchmark                          | Lưu lịch sử so sánh đa kịch bản, tùy biến trọng số | Tối ưu đa mục tiêu theo chi phí lương |
+| Kỹ thuật               | Web responsive, Auth/RBAC, Audit, In-app Notification                      | Hàng đợi tác vụ phân tán, tối ưu hiệu năng lớn    | Tích hợp HRM, Chấm công, ERP              |
+
+## 1.5. Tiêu chí thành công đề xuất
+
+| Chỉ tiêu                 | Ngưỡng nghiệm thu                                                                                                                       | Cách đo kiểm                                                                                        |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| Tính hợp lệ             | **100%** lịch `PUBLISHED` vượt qua bộ kiểm tra độc lập (`RuleValidator`)                                                 | Chạy module `RuleValidator` tách biệt hoàn toàn với code solver trước khi commit             |
+| Độ phủ định biên     | **100%** định biên đối với lịch `PUBLISHED`; báo chính xác phút-người thiếu ở bản `DRAFT`                        | Kiểm tra từng đoạn ca (nửa đầu và nửa sau) không có `shortage > 0` khi công bố          |
+| Hiệu năng thực thi      | Ngân sách solver **$\le 10$ giây** cho bộ 30 người / 7 ngày; API đọc $p95 \le 1\text{s}$, API ghi $p95 \le 2\text{s}$ | Đo riêng thời gian giải của solver và tổng thời gian vòng đời request API                   |
+| Tính ổn định tái lập | Không sửa bất kỳ ca nào đã bắt đầu; tối thiểu hóa số phân công thay đổi                                                  | Đối chiếu tập phân công chuẩn hóa trước và sau tái lập bằng hiệu đối xứng            |
+| Thực nghiệm thuật toán | Báo cáo đầy đủ CP-SAT và Greedy trên cùng tập snapshot dữ liệu                                                                 | Chạy lặp tối thiểu 5 lần với `seed` cố định, ghi nhận đầy đủ chỉ số và trạng thái |
+| Chất lượng bàn giao    | Đạt **100%** kịch bản kiểm thử `Must` (`T01–T24`), 0 lỗi nghiêm trọng (Critical/Blocker)                               | Biên bản kiểm thử tự động (Pytest/Playwright) và kiểm thử chấp nhận UAT                    |
+
+---
+
+# Giai đoạn 2 — Phân tích yêu cầu
+
+## 2.1. Quy trình nghiệp vụ
+
+### AS-IS — Quy trình thủ công (Mô phỏng hiện trạng)
+
+1. HR gửi danh sách nhân viên, kỹ năng, tổ và hạn chứng nhận qua file rời rạc.
+2. Quản lý tổng hợp định biên, đơn nghỉ và nguyện vọng thủ công trên bảng tính.
+3. Xếp ca và tự kiểm tra bằng mắt các lỗi trùng ca, thiếu nghỉ 12h hoặc chứng nhận hết hạn.
+4. Gửi lịch qua nhóm chat; khi có người nghỉ đột xuất phải gọi điện tìm người thay và cập nhật thủ công, dễ gây thiếu hụt dây chuyền ở ca khác.
+
+### TO-BE — Quy trình chuẩn hóa trên SlotSync
+
+1. **Chuẩn bị dữ liệu:** HR duy trì hồ sơ, kỹ năng, chứng nhận và *work plan* hiệu lực; Manager cấu hình mẫu ca, chu kỳ và định biên tuần.
+2. **Thu thập yêu cầu:** Employee gửi nguyện vọng ca và đơn xin nghỉ; Manager duyệt các đơn nghỉ hợp lệ.
+3. **Lập lịch tự động:** Manager chọn tuần cần lập lịch và kích hoạt tối ưu; hệ thống sinh bản `DRAFT`, tính toán độ phủ và chỉ rõ điểm thiếu hụt (nếu có).
+4. **Hoàn thiện & Xác nhận OT:** Manager tinh chỉnh thủ công (nếu cần), hệ thống tự động nhận diện các suất phân công ngoài *work plan* là OT và gửi đề nghị OT tới Employee. Employee xác nhận (`ACCEPTED`) hoặc từ chối (`REJECTED`).
+5. **Kiểm tra & Công bố:** Khi bản nháp đạt 100% định biên, không vi phạm quy tắc và mọi đề nghị OT liên quan đã được chấp nhận, Manager thực hiện công bố (`PUBLISHED`). Hệ thống gửi thông báo trong ứng dụng.
+6. **Xử lý biến động (Tái lập lịch):** Khi có nghỉ khẩn cấp, nghỉ kế hoạch mới hoặc đổi định biên, Manager tạo sự cố/yêu cầu tái lập. Hệ thống khóa toàn bộ ca đã bắt đầu, giữ nguyên lịch sử, tạo bản `DRAFT` mới từ lịch đang công bố và chạy tối ưu tái lập (có thể mở chia ca nếu thiếu người).
+
+## 2.2. Yêu cầu chức năng chính (Core Functional Requirements)
+
+| ID   | Tên chức năng                                                | Tác nhân                 | Tiêu chí nghiệm thu (Acceptance Criteria)                                                                                                                                                                             | Ưu tiên |
+| ---- | --------------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------- |
+| FR01 | Quản lý hồ sơ, tổ, kỹ năng, chứng nhận & *work plan* | `HR`                     | Lưu hiệu lực thời gian (`valid_from/to`); tự động loại nhân viên có chứng nhận hết hạn tại bất kỳ phút nào của ca                                                                                 | Must      |
+| FR02 | Cấu hình ca, chu kỳ và định biên tuần                   | `MANAGER`                | Sinh tự động các ca trong tuần theo múi giờ `Asia/Ho_Chi_Minh`, hỗ trợ ca đêm qua ngày mới, chặn trùng khung ca                                                                                         | Must      |
+| FR03 | Đăng ký nguyện vọng ca làm việc                          | `EMPLOYEE`               | Nhân viên chỉ thao tác trên nguyện vọng của mình trước thời điểm chốt tuần; mỗi cặp `(employee_id, shift_id)` chỉ có 1 bản ghi                                                                    | Must      |
+| FR04 | Gửi, hủy và phê duyệt đơn nghỉ phép                    | `EMPLOYEE`, `MANAGER`  | Phân biệt nghỉ kế hoạch và nghỉ khẩn cấp; nghỉ kế hoạch trùng lịch công bố bắt buộc phải có phương án thay thế đạt 100% định biên trước khi duyệt                                        | Must      |
+| FR05 | Lập lịch tuần tự động (CP-SAT / Greedy)                   | `MANAGER`                | Chạy bất đồng bộ trên snapshot bất biến; trả về bản nháp, số phút-người thiếu theo đoạn, trạng thái solver (`OPTIMAL`/`FEASIBLE`...) và thời gian chạy                                       | Must      |
+| FR06 | Chỉnh sửa phân công trực tiếp trên bản nháp            | `MANAGER`                | Cho phép thêm/đổi/xóa người trên từng đoạn ca; kiểm tra tức thì bằng bộ quy tắc chuẩn và hiển thị mã lỗi cụ thể nếu vi phạm                                                                   | Must      |
+| FR07 | Tái lập lịch khi có biến động                            | `MANAGER`                | Khóa cứng các ca có `start_at <= now()`; tối thiểu hóa số phân công thay đổi so với lịch đang công bố; bảo toàn 100% độ phủ của các ca nguồn không bị ảnh hưởng                          | Must      |
+| FR08 | Điều chuyển chéo tổ & Chia ca (Split-shift)                | `MANAGER`, `TEAM_LEAD` | Chỉ mở chia ca tại điểm giữa (6h đầu / 6h sau) khi tái lập mà không đủ người nhận cả ca; hai đoạn phải do 2 nhân viên khác nhau đảm nhiệm và đủ kỹ năng                                  | Must      |
+| FR09 | Đề nghị và phản hồi làm thêm giờ (OT)                  | `MANAGER`, `EMPLOYEE`  | Tự động xác định phút OT theo *work plan*; chỉ nhân viên được đề nghị mới có quyền phản hồi; lịch không thể công bố nếu còn OT ở trạng thái `PENDING`, `REJECTED` hoặc `EXPIRED` | Must      |
+| FR10 | Kiểm tra độc lập và Công bố lịch                        | `MANAGER`                | Chạy lại toàn bộ ràng buộc và kiểm tra `revision` trong một transaction nguyên tử; bảo đảm tại mỗi tuần chỉ có tối đa 1 lịch `PUBLISHED`                                                       | Must      |
+| FR11 | Tra cứu lịch làm việc cá nhân                             | `EMPLOYEE`               | Chỉ hiển thị lịch đã `PUBLISHED` của chính nhân viên đó; thể hiện rõ giờ bắt đầu, giờ kết thúc (kèm ngày hôm sau nếu là ca đêm), vị trí và đoạn ca                                   | Must      |
+| FR12 | Theo dõi lịch tổ và Đề xuất hỗ trợ                     | `TEAM_LEAD`              | Chỉ xem dữ liệu thuộc tổ mình quản lý; tạo đề xuất điều chuyển nhân sự hỗ trợ gửi Manager phê duyệt; không sửa trực tiếp lịch chính thức                                                    | Must      |
+
+## 2.3. Yêu cầu chức năng hỗ trợ (Supporting Functional Requirements)
+
+| ID   | Tên chức năng                                  | Tác nhân                         | Đặc tả chi tiết                                                                                                                                                                                        | Ưu tiên     |
+| ---- | ------------------------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| FR13 | Xác thực và quản lý phiên đăng nhập      | Tất cả                           | Đăng nhập, đăng xuất, kiểm tra phiên hợp lệ, tự động hết hạn phiên không hoạt động                                                                                                     | Must          |
+| FR14 | Quản lý tài khoản và phân quyền            | `ADMIN`                          | Tạo/sửa tài khoản, gán đúng 1 vai trò/tài khoản, khóa/mở khóa tài khoản, đặt lại mật khẩu                                                                                              | Must          |
+| FR15 | Dashboard tổng quan theo vai trò                | Tất cả                           | Hiển thị lịch hiện hành, cảnh báo thiếu người, danh sách đơn nghỉ/OT/đề xuất chờ xử lý đúng phạm vi quyền                                                                          | Must          |
+| FR16 | Nhật ký kiểm toán (Audit Log)                 | `ADMIN`, `MANAGER`, `HR`     | Ghi nhận bất biến mọi hành động công bố, duyệt nghỉ, phản hồi OT, đổi quyền, đổi cấu hình quy tắc (kèm dữ liệu trước/sau)                                                        | Must          |
+| FR17 | Tìm kiếm và lọc đa tiêu chí                | `MANAGER`, `HR`, `TEAM_LEAD` | Lọc nhân viên theo tổ, kỹ năng, chứng nhận còn hạn; lọc lịch và yêu cầu theo trạng thái/tuần                                                                                             | Should        |
+| FR18 | Thông báo trong ứng dụng (In-app)             | Tất cả                           | Phát sinh thông báo khi có lịch công bố mới, lịch cá nhân thay đổi, nhận đề nghị OT hoặc đơn nghỉ được duyệt; hỗ trợ đánh dấu đã đọc                                     | Must          |
+| FR19 | Xem trước chu kỳ 42 ngày & Lịch sử tối ưu | `MANAGER`, `HR`                | Hiển thị lịch chu kỳ gốc của 4 tổ để đối chiếu *work plan* và xem lại thông số các lần chạy solver                                                                                    | Could         |
+| FR20 | Xuất dữ liệu & Báo cáo thực nghiệm         | `MANAGER`                        | Báo cáo so sánh thuật toán xuất từ kịch bản thực nghiệm trong MVP; tính năng xuất lịch Excel thuộc V1.1                                                                                    | Won't (Excel) |
+| FR21 | Quản lý hồ sơ cá nhân                       | Tất cả                           | Xem thông tin tài khoản, đổi mật khẩu; nhân viên không được tự chỉnh sửa tổ, kỹ năng hoặc chứng nhận                                                                                 | Must          |
+| FR22 | Quản lý phiên bản quy tắc nghiệp vụ        | `MANAGER`                        | Cấu hình tham số (giờ nghỉ tối thiểu, hạn mức giờ tuần/OT, thời hạn hết hạn OT); thay đổi chỉ áp dụng cho bản nháp mới và làm mất hiệu lực các bản nháp cũ chưa công bố | Must          |
+
+## 2.4. Yêu cầu phi chức năng (Non-Functional Requirements)
+
+| ID    | Nhóm                      | Chỉ tiêu định lượng & Cách kiểm chứng                                                                                                                                                                                           |
+| ----- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| NFR01 | Hiệu năng                | Solver chạy tối đa $10.0\text{s}$ cho quy mô 30 nhân viên/7 ngày; API đọc $p95 \le 1.0\text{s}$, API ghi thường $p95 \le 2.0\text{s}$ với 10 người dùng đồng thời trên cấu hình demo chuẩn (4 vCPU, 8GB RAM) |
+| NFR02 | Bảo mật                  | Mật khẩu băm bằng `Argon2id` (hoặc `bcrypt` cost $\ge 12$); xác thực bằng HttpOnly Secure Cookie / JWT ngắn hạn; kiểm tra quyền RBAC ở tầng API; tuyệt đối không ghi mật khẩu/token vào log                   |
+| NFR03 | Riêng tư                 | Kiểm soát truy cập theo sở hữu dữ liệu (Row-level check); nhân viên không thể truy vấn lịch hoặc lý do nghỉ chi tiết của đồng nghiệp                                                                                |
+| NFR04 | Toàn vẹn dữ liệu       | Kiểm tra độc lập 100% ràng buộc trước khi công bố; giao dịch ACID rollback toàn bộ nếu có bất kỳ lỗi nào; sử dụng Optimistic Locking (`revision`) chống ghi đè                                                 |
+| NFR05 | Khả dụng & An toàn lỗi | Lỗi timeout hoặc lỗi bất thường của worker solver không làm hỏng lịch `PUBLISHED` hoặc bản `DRAFT` trước đó; trả thông báo rõ ràng để chạy lại                                                             |
+| NFR06 | Trải nghiệm sử dụng    | Giao diện tiếng Việt thống nhất; ca đêm hiển thị rõ nhãn `Ca đêm` và mốc ngày `T -> T+1`; thông báo lỗi chỉ rõ nguyên nhân và cách khắc phục                                                              |
+| NFR07 | Tương thích             | Hoạt động ổn định trên Chrome, Edge, Firefox phiên bản mới nhất; bố cục desktop cho Manager/HR/Admin và responsive trên màn hình mobile ($\ge 360\text{px}$) cho Employee/Team Lead                                   |
+| NFR08 | Khả năng bảo trì       | Phân tách rõ kiến trúc 4 lớp (API Router $\rightarrow$ Service/ViewModel $\rightarrow$ Domain Rules & Solver $\rightarrow$ Repository); migration database có phiên bản (Alembic); tài liệu OpenAPI đầy đủ          |
+| NFR09 | Sao lưu & Khôi phục     | Cung cấp script `pg_dump` / `pg_restore` và tài liệu quy trình phục hồi dữ liệu demo thành công trong $< 5$ phút                                                                                                       |
+| NFR10 | Khả năng truy vết       | Mọi lần chạy tối ưu lưu lại `snapshot` dữ liệu đầu vào, cấu hình quy tắc, `seed`, trạng thái solver và `run_id` để tái lập chính xác kết quả                                                             |
+| NFR11 | Khả năng mở rộng       | Thực hiện benchmark đo thời gian và chất lượng nghiệm ở 3 mức tải giả lập: **30, 60 và 100 nhân viên**                                                                                                            |
+| NFR12 | Kiểm soát đồng thời   | Hai yêu cầu cùng chỉnh sửa hoặc công bố cùng một `revision` lịch chỉ có 1 yêu cầu thành công (`200 OK`), yêu cầu đến sau nhận mã lỗi `409 Conflict`                                                        |
+| NFR13 | Tính giải thích         | Bản nháp hiển thị chi tiết thiếu hụt theo từng `[Ca - Vị trí - Đoạn ca]`; lỗi chỉnh sửa tay trả về mã lỗi quy tắc (`BRxx`) cụ thể                                                                              |
+| NFR14 | Khả năng truy cập       | Không chỉ dùng màu sắc để phân biệt trạng thái (luôn kèm nhãn chữ/biểu tượng); hỗ trợ điều hướng form và luồng chính bằng bàn phím                                                                         |
+
+---
+
+## 2.5. Hệ thống quy tắc nghiệp vụ chuẩn hóa (Business Rules)
+
+Toàn bộ các quy tắc dưới đây đã được chuẩn hóa toán học để loại bỏ mọi xung đột khi lập trình:
+
+* **BR01 — Quy ước thời gian, tuần và phân đoạn ca:**
+  * Múi giờ chuẩn của toàn hệ thống là `Asia/Ho_Chi_Minh` (UTC+7). Mọi khoảng thời gian biểu diễn theo nửa khoảng `[start_at, end_at)`.
+  * Tuần làm việc bắt đầu từ **00:00 Thứ Hai** đến **00:00 Thứ Hai tuần kế tiếp**. Một ca thuộc về tuần chứa thời điểm `start_at` của ca đó (ví dụ: ca đêm bắt đầu `19:00 Chủ Nhật` và kết thúc `07:00 Thứ Hai` thuộc về tuần của ngày Chủ Nhật).
+  * Mỗi ca chuẩn 12 giờ được chia thành 2 đoạn bằng nhau (mỗi đoạn 6 giờ):
+    * **Ca ngày (`DAY`):** Đoạn 1 `[07:00, 13:00)`, Đoạn 2 `[13:00, 19:00)`.
+    * **Ca đêm (`NIGHT`):** Đoạn 1 `[19:00, 01:00+1)`, Đoạn 2 `[01:00+1, 07:00+1)`.
+* **BR02 — Điều kiện năng lực và tính khả dụng:**
+  * Nhân viên chỉ được phân công vào một đoạn ca `[p_start, p_end)` nếu có kỹ năng phù hợp với vị trí và **toàn bộ chứng nhận yêu cầu của vị trí đó còn hiệu lực trong suốt khoảng `[p_start, p_end)`** (`valid_from <= p_start` và `valid_to >= p_end`).
+  * Nhân viên không được có hai phân công giao nhau về thời gian và không được trùng với bất kỳ đơn nghỉ phép nào đã ở trạng thái `APPROVED`.
+* **BR03 — Thời gian nghỉ tối thiểu giữa hai lượt làm việc:**
+  * Giữa hai lượt làm việc độc lập của cùng một nhân viên (bao gồm cả ranh giới nối tiếp từ tuần trước sang tuần hiện tại và tuần kế tiếp), khoảng cách thời gian nghỉ bắt buộc tối thiểu là **12 giờ** ($\text{next\_start} - \text{prev\_end} \ge 12\text{h}$).
+  * *Ngoại lệ liên tục:* Hai đoạn liên tiếp của cùng một ca đầy đủ (ví dụ Đoạn 1 `[07:00, 13:00)` và Đoạn 2 `[13:00, 19:00)`) được gộp thành **một lượt làm việc liên tục**, không áp dụng quy tắc nghỉ 12 giờ ở điểm nối giữa ca.
+* **BR04 — Giới hạn số ca, tổng giờ tuần và hạn mức OT mô phỏng:**
+  * **Số ca tối đa/tuần:** Một nhân viên được phân công tối đa **4 ca khác nhau** có thời điểm bắt đầu nằm trong tuần đó (dù nhận cả ca 12h hay chỉ nhận một đoạn 6h thì đều tính là 1 ca; nếu nhận cả 2 đoạn của cùng một ca thì tính là 1 ca).
+  * **Tổng thời lượng tối đa/tuần:** Tổng số giờ làm việc thực tế của một nhân viên phát sinh trong khung `[00:00 Thứ Hai, 00:00 Thứ Hai kế tiếp)` không vượt quá **48 giờ** ($2.880$ phút, tính chính xác theo số phút giao cắt với khung tuần địa phương, bao gồm cả phần `00:00–07:00` sáng Thứ Hai của ca đêm Chủ Nhật tuần trước).
+  * **Hạn mức OT mô phỏng:** Tối đa **6 giờ/ngày** ($360$ phút), **24 giờ/tháng** ($1.440$ phút) và **120 giờ/năm** ($7.200$ phút). Hạn mức ngày/tháng/năm được tính chính xác theo **số phút OT thực tế nằm trong từng ngày/tháng/năm dương lịch địa phương** (ví dụ: một ca OT đêm `19:00–07:00` sẽ phân bổ $300$ phút vào ngày $T$ và $420$ phút vào ngày $T+1$ — nếu toàn bộ ca là OT thì vượt mức $360$ phút/ngày ở ngày $T+1$, qua đó kiểm soát chặt việc không xếp OT trọn ca đêm nếu đã chạm trần ngày).
+* **BR05 — Ưu tiên tổ/chu kỳ và bảo vệ ca nguồn:**
+  * Hệ thống ưu tiên phân công nhân viên thuộc đúng tổ đang trực theo chu kỳ 42 ngày (`work_plan`).
+  * Khi điều chuyển hỗ trợ chéo tổ/chéo ca, không làm thay đổi tổ gốc của nhân viên và **tuyệt đối không được rút người từ một ca đã có phân công hợp lệ nếu việc rút người đó làm ca nguồn bị thiếu định biên**.
+* **BR06 — Quy tắc tái lập lịch và chia ca (Split-shift):**
+  * Khi tái lập lịch, bước 1 giải mô hình ở chế độ **nguyên ca** (mỗi người nhận trọn cả 2 đoạn của ca).
+  * Chỉ khi kết thúc bước 1 vẫn còn thiếu định biên và ngân sách thời gian solver còn tối thiểu $3$ giây, hệ thống mới mở khóa **chia ca** tại điểm giữa (6h) cho các ca còn thiếu.
+  * Một phương án chia ca chỉ hợp lệ khi: (1) cả hai đoạn của ca đều được phủ đủ định biên (hoặc giảm tổng phút thiếu so với không chia), và (2) **hai người nhận hai đoạn của cùng một suất định biên phải là hai nhân viên khác nhau**.
+* **BR07 — Định nghĩa OT và điều kiện xác nhận tự nguyện:**
+  * Số phút OT của một phân công bằng tổng thời lượng của phân công đó **nằm ngoài phần hợp (union) các khoảng thời gian trong `work_plan` có hiệu lực** của nhân viên. Không lấy giờ nghỉ ở ngày khác để bù trừ cho giờ OT.
+  * Mọi phân công phát sinh `overtime_minutes > 0` đều tự động tạo bản ghi `overtime_requests` ở trạng thái `PENDING` với thời hạn phản hồi mặc định là **24 giờ** (hoặc tối thiểu 2 giờ trước giờ bắt đầu ca, tùy mốc nào đến trước).
+  * Chấp thuận OT gắn chặt với `(assignment_id, shift_id, start_at, end_at, position_id)`. Nếu bất kỳ thông tin nào trong bộ này thay đổi sau khi tái lập/chỉnh tay, bản ghi OT cũ tự động chuyển thành `CANCELLED` và hệ thống phát hành yêu cầu xác nhận OT mới.
+* **BR08 — Điều kiện tiên quyết để công bố lịch (`PUBLISHED`):**
+  * Bản nháp (`DRAFT`) có thể lưu khi còn thiếu người hoặc chưa duyệt OT.
+  * Hệ thống **chặn tuyệt đối** thao tác chuyển trạng thái sang `PUBLISHED` nếu vi phạm bất kỳ điều kiện nào sau đây: (1) còn bất kỳ đoạn ca nào thiếu định biên (`shortage > 0`); (2) vi phạm bất kỳ quy tắc cứng `BR01–BR07`; (3) còn bất kỳ đề nghị OT nào thuộc bản nháp ở trạng thái khác `ACCEPTED`; hoặc (4) `source_revision` của bản nháp không còn khớp với dữ liệu hiện tại. Quản lý không có quyền bỏ qua (override) các ràng buộc cứng này.
+* **BR09 — Khóa ca đã bắt đầu và xử lý sự cố trong ca:**
+  * Tại thời điểm tái lập $T_{\text{replan}}$, mọi ca (hoặc đoạn ca) có `start_at <= T_replan` bị **khóa cứng (Immutable)**, không được xóa hoặc thay đổi phân công lịch sử.
+  * Nếu nhân viên xin nghỉ giữa ca hoặc mất khả dụng khi ca đã bắt đầu, Manager ghi nhận vào bảng sự cố (`incidents`, trạng thái `OPEN`). Dashboard hiển thị cảnh báo thiếu hụt vận hành thực tế để Manager điều phối ngoại tuyến và cập nhật kết quả xử lý vào sự cố (`RESOLVED`), không sửa hồi tố lịch đã chạy.
+* **BR10 — Xử lý đơn nghỉ theo kế hoạch và nghỉ khẩn cấp:**
+  * **Nghỉ theo kế hoạch:** Nếu đơn nghỉ nằm trên nhiều tuần, hệ thống gom các tuần bị ảnh hưởng vào một phiên xử lý chung. Nếu đơn nghỉ trùng với lịch `PUBLISHED`, Manager bắt buộc phải chạy tái lập và có bản nháp thay thế đạt 100% định biên (và đã xác nhận OT nếu có) thì hệ thống mới cho phép bấm duyệt đơn nghỉ và công bố lịch mới trong cùng một giao dịch nguyên tử.
+  * **Nghỉ khẩn cấp:** Khi nhân viên báo nghỉ khẩn cấp, hệ thống ghi nhận trạng thái mất khả dụng ngay lập tức mà không chờ tìm người thay thế. Các ca đã bắt đầu chuyển sang `incidents`; các ca chưa bắt đầu tự động tạo bản nháp tái lập và gắn cờ cảnh báo trên Dashboard.
+* **BR11 — Tính mất hiệu lực của bản nháp (`STALE`):**
+  * Mọi thay đổi đối với hồ sơ năng lực/chứng nhận, định biên, *work plan*, đơn nghỉ đã duyệt hoặc phiên bản quy tắc (`rule_versions`) đều tự động đánh dấu các bản `DRAFT` liên quan sang trạng thái `STALE`. Bản nháp `STALE` không thể công bố trực tiếp mà phải chạy kiểm tra lại (`validate`) hoặc chạy lại tối ưu.
+* **BR12 — Nguyện vọng cá nhân:**
+  * Nguyện vọng (`PREFER` / `AVOID`) là ràng buộc mềm (soft constraint), được tối ưu hóa ở tầng ưu tiên cuối cùng và không bảo đảm cam kết tuyệt đối.
+  * Hạn đăng ký/cập nhật là trước 00:00 thứ Hai của tuần được lập lịch theo múi giờ `Asia/Ho_Chi_Minh`. Thay đổi nguyện vọng trước hạn làm bộ dữ liệu tối ưu của tuần mất hiệu lực.
+
+## 2.6. Ma trận phân quyền đề xuất (RBAC Matrix)
+
+Mỗi tài khoản chỉ sở hữu **01 vai trò duy nhất**. Mọi endpoint API đều kiểm tra đồng thời **Vai trò (Role)** và **Phạm vi dữ liệu (Data Scope)**.
+Ma trận quyền của MVP là chính sách cố định tại Backend; Admin có thể xem ma trận và gán vai trò cho tài khoản, không chỉnh sửa từng quyền hoặc tạo cơ chế override động.
+
+| Nhóm chức năng                                         | `ADMIN`                  | `MANAGER`           | `TEAM_LEAD`            | `HR`                | `EMPLOYEE`    |
+| --------------------------------------------------------- | -------------------------- | --------------------- | ------------------------ | --------------------- | --------------- |
+| Quản lý tài khoản & gán vai trò                     | Toàn quyền               | —                    | —                       | —                    | —              |
+| Quản lý hồ sơ, kỹ năng, chứng nhận, *work plan* | —                         | Xem toàn bộ phận   | Xem tổ mình            | Toàn quyền          | Xem của mình  |
+| Cấu hình mẫu ca, chu kỳ & định biên                | —                         | Toàn quyền          | Xem tổ mình            | Xem                   | —              |
+| Gửi / hủy nguyện vọng & đơn nghỉ                   | —                         | —                    | —                       | —                    | Của mình      |
+| Phê duyệt đơn nghỉ phép                             | —                         | Toàn quyền          | —                       | —                    | —              |
+| Chạy tối ưu, chỉnh sửa bản nháp & chia ca          | —                         | Toàn quyền          | Tạo đề xuất hỗ trợ | —                    | —              |
+| Gửi đề nghị OT & quản lý sự cố (`incidents`)    | —                         | Toàn quyền          | Đề xuất hỗ trợ      | Xem OT                | —              |
+| Phản hồi đề nghị OT (`ACCEPTED`/`REJECTED`)      | —                         | —                    | —                       | —                    | Của mình      |
+| Công bố lịch (`PUBLISHED`)                           | —                         | Toàn quyền          | —                       | —                    | —              |
+| Xem lịch làm việc                                      | —                         | Toàn bộ phận       | Tổ được giao         | Toàn bộ phận       | Lịch cá nhân |
+| Cấu hình phiên bản quy tắc (`rule_versions`)       | —                         | Toàn quyền          | —                       | Xem                   | —              |
+| Xem nhật ký kiểm toán (`audit_logs`)                | Log kỹ thuật/tài khoản | Log nghiệp vụ lịch | —                       | Log hồ sơ nhân sự | —              |
+
+## 2.7. Use Case và User Story trọng tâm
+
+| Mã UC | Tên Use Case                        | Tác nhân                  | Luồng chính                                                                                                                                                         | Ngoại lệ & Hậu điều kiện                                                                                          |
+| ------ | ------------------------------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| UC01   | Lập lịch tuần tự động          | `MANAGER`                 | Chọn tuần $\rightarrow$ hệ thống chụp snapshot $\rightarrow$ chạy solver (CP-SAT/Greedy) $\rightarrow$ hiển thị nháp & báo cáo độ phủ             | Thiếu nhân sự: lưu nháp kèm danh sách đoạn thiếu; lỗi/timeout solver: giữ nguyên trạng thái cũ          |
+| UC02   | Tái lập lịch khi biến động     | `MANAGER`                 | Chọn sự kiện biến động $\rightarrow$ khóa ca đã bắt đầu $\rightarrow$ chạy tái lập (mở chia ca nếu cần) $\rightarrow$ xem bảng so sánh diff | Không tìm đủ người: lưu nháp cảnh báo, không ghi đè lịch đang công bố                                  |
+| UC03   | Xin nghỉ phép                      | `EMPLOYEE`, `MANAGER`   | Nhân viên gửi khoảng thời gian nghỉ $\rightarrow$ Manager kiểm tra ảnh hưởng $\rightarrow$ duyệt (hoặc tái lập trước khi duyệt)                  | Nghỉ khẩn cấp: ghi nhận mất khả dụng ngay, tách ca đã chạy sang `incidents`                                |
+| UC04   | Đề nghị & Xác nhận OT           | `MANAGER`, `EMPLOYEE`   | Hệ thống phát hiện phân công ngoài *work plan* $\rightarrow$ gửi thông báo OT $\rightarrow$ nhân viên xác nhận hoặc từ chối                    | Từ chối hoặc hết hạn: nháp chuyển trạng thái `WAITING_OT`/`INVALID`, Manager chạy lại phương án khác |
+| UC05   | Kiểm tra & Công bố lịch          | `MANAGER`                 | Bấm công bố $\rightarrow$ kiểm tra `revision`, chạy `RuleValidator` độc lập, xác nhận 100% OT `ACCEPTED` $\rightarrow$ commit `PUBLISHED`       | Xung đột `revision` (`409`) hoặc vi phạm quy tắc (`422`): rollback toàn bộ, lịch cũ giữ nguyên         |
+| UC06   | Tra cứu lịch & Đề xuất hỗ trợ | `EMPLOYEE`, `TEAM_LEAD` | Employee xem lịch cá nhân tuần; Team Lead xem lịch tổ và gửi đề xuất điều chuyển người hỗ trợ                                                       | Chưa có lịch công bố: hiển thị trạng thái trống rõ ràng                                                     |
+
+---
+
+# Giai đoạn 3 — Thiết kế phần mềm
+
+## 3.1. Kiến trúc hệ thống và công nghệ
+
+* **Frontend:** Next.js (App Router) + TypeScript + Tailwind CSS. Tổ chức theo mô hình MVVM: `View` (Components/Pages) $\leftrightarrow$ `ViewModel` (Custom Hooks quản lý state, gọi API, ánh xạ DTO) $\leftrightarrow$ `Model` (TypeScript Interfaces).
+* **Backend:** Python 3.11+ + FastAPI + SQLAlchemy 2.0 + Alembic. Phân tách 4 lớp nghiêm ngặt:
+  1. `api/` (REST Routers, xác thực JWT/Session, kiểm tra RBAC).
+  2. `viewmodels/` (Orchestration Service điều phối giao dịch, quản lý `revision`).
+  3. `scheduling/` (Core Domain Rules, `RuleValidator` độc lập, `CPSATSolver`, `GreedySolver`).
+  4. `repositories/` & `models/` (Truy xuất PostgreSQL).
+* **Cơ sở dữ liệu & Hạ tầng:** PostgreSQL 15+ (schema `slotsync`), hàng đợi tác vụ tối ưu sử dụng cơ chế `SELECT ... FOR UPDATE SKIP LOCKED` ngay trên bảng `optimization_runs` của PostgreSQL (loại bỏ phụ thuộc Redis trong MVP), đóng gói bằng Docker Compose.
+
+```text
+slotsync/
+├── frontend/
+│   └── src/{app, features, components, viewmodels, lib}
+├── backend/
+│   ├── app/{api, core, models, schemas, viewmodels, repositories, scheduling}
+│   ├── migrations/
+│   ├── seed/
+│   └── tests/{unit, integration, benchmark}
+└── docker-compose.yml
+```
+
+## 3.2. Mô hình hóa toán học và thuật toán tối ưu
+
+### 3.2.1. Biến quyết định và tham số
+
+* Tập nhân viên khả dụng $E$, tập ca trong tuần $S$, tập vị trí $R$ (`OPERATOR`, `MAINTENANCE`), tập phân đoạn $P = \{1, 2\}$ (mỗi đoạn dài $360$ phút).
+* Biến nhị phân $x_{e,s,r,p} \in \{0, 1\}$: bằng $1$ nếu nhân viên $e$ đảm nhận vị trí $r$ tại đoạn $p$ của ca $s$.
+* Biến thiếu hụt nguyên không âm $u_{s,r,p} \in \mathbb{Z}_{\ge 0}$: số suất thiếu tại đoạn $p$, vị trí $r$ của ca $s$.
+* Ràng buộc phủ định biên từng đoạn:
+  $$
+  \sum_{e \in E} x_{e,s,r,p} + u_{s,r,p} = D_{s,r}, \quad \forall s \in S, r \in R, p \in P
+  $$
+* **Ràng buộc nguyên ca vs. Chia ca:**
+  * Khi lập lịch tuần mới (hoặc Bước 1 của tái lập): $x_{e,s,r,1} = x_{e,s,r,2}, \forall e,s,r$.
+  * Khi mở chia ca (Bước 2 của tái lập theo BR06): gỡ bỏ $x_{e,s,r,1} = x_{e,s,r,2}$ chỉ tại các ca còn thiếu, đồng thời bổ sung biến chỉ thị chia ca $y_{s,r} \in \{0,1\}$ sao cho nếu tổng số người làm đoạn 1 khác đoạn 2 thì hai người nhận hai đoạn không được trùng nhau (tức không có chuyện 1 người làm cả 2 đoạn dưới danh nghĩa "chia ca" mà đã được tính ở chế độ nguyên ca).
+
+### 3.2.2. Hệ thống ràng buộc cứng (Hard Constraints)
+
+1. **Năng lực & Nghỉ phép (`BR02`):** $x_{e,s,r,p} = 0$ nếu $e$ không đủ kỹ năng/chứng nhận hiệu lực trọn đoạn $p$, hoặc đoạn $p$ giao cắt với đơn nghỉ `APPROVED` của $e$.
+2. **Đơn vị vị trí (`BR02`):** Mỗi nhân viên làm tối đa 1 vị trí trong cùng một đoạn ca: $\sum_{r \in R} x_{e,s,r,p} \le 1$.
+3. **Nghỉ tối thiểu 12 giờ (`BR03`):** Nếu hai đoạn $(s_1, p_1)$ và $(s_2, p_2)$ không phải là hai đoạn nối tiếp của cùng một ca $s$ và khoảng cách thời gian giữa chúng nhỏ hơn $12$ giờ, thì:
+   $$
+   \sum_{r \in R} x_{e,s_1,r,p_1} + \sum_{r \in R} x_{e,s_2,r,p_2} \le 1
+   $$
+4. **Giới hạn 4 ca/tuần (`BR04`):** Đặt biến nhị phân $w_{e,s} = \max_{r,p} x_{e,s,r,p}$ cho các ca $s$ bắt đầu trong tuần. Ràng buộc: $\sum_{s \in S_{\text{week}}} w_{e,s} \le 4$.
+5. **Trần 48 giờ/tuần (`BR04`):** Gọi $M^{\text{week}}_{s,p}$ là số phút của đoạn $(s,p)$ rơi vào khung tuần địa phương. Tổng thời lượng cộng với phút đã làm từ ca giao tuần trước không vượt quá $2.880$ phút ($48\text{h}$).
+6. **Trần hạn mức OT (`BR04`, `BR07`):** Gọi $O_{e,s,p}$ là số phút của đoạn $(s,p)$ nằm ngoài hợp các khoảng `work_plan` của nhân viên $e$. Tổng phút OT tích lũy sau khi cộng thêm phân công mới phải thỏa mãn đồng thời:
+   * $\text{OT}_{\text{ngày}}(e, d) \le 360$ phút với mọi ngày dương lịch $d$.
+   * $\text{OT}_{\text{tháng}}(e, m) \le 1.440$ phút với mọi tháng dương lịch $m$.
+   * $\text{OT}_{\text{năm}}(e, y) \le 7.200$ phút với mọi năm dương lịch $y$.
+7. **Khóa ca đã bắt đầu & Bảo vệ ca nguồn (`BR05`, `BR09`):** Cố định $x_{e,s,r,p} = x^{\text{old}}_{e,s,r,p}$ với mọi ca có `start_at <= T_replan`; bảo toàn tổng số người được phủ tại các ca nguồn không thuộc phạm vi biến động.
+
+### 3.2.3. Hàm mục tiêu phân tầng (Lexicographic Optimization)
+
+Sử dụng phương pháp tối ưu tuần tự theo thứ tự ưu tiên trong tổng ngân sách **10 giây**. Mỗi tầng được cấp một phần ngân sách thời gian; nếu đạt `OPTIMAL`, khóa giá trị mục tiêu của tầng đó (cho phép sai số $0\%$) rồi giải tiếp tầng dưới; nếu chạm giới hạn thời gian (`FEASIBLE`), giữ nghiệm tốt nhất hiện có và trả kết quả.
+
+* **Chế độ Lập lịch mới (5 tầng ưu tiên):**
+  1. **Tối thiểu hóa tổng phút-người thiếu hụt:** $\min \sum_{s,r,p} 360 \cdot u_{s,r,p}$.
+  2. **Tối thiểu hóa tổng số phút OT phát sinh:** $\min \sum_{e,s,r,p} O_{e,s,p} \cdot x_{e,s,r,p}$.
+  3. **Tối thiểu hóa độ lệch tổ/chu kỳ:** $\min \sum_{e,s,r,p} \mathbb{I}(s \notin \text{TeamCycle}(e)) \cdot x_{e,s,r,p}$.
+  4. **Cân bằng khối lượng giờ làm so với *work plan*:** $\min \sum_{e \in E} \left| \text{AssignedMinutes}(e) - \text{WorkPlanMinutes}(e) \right|$.
+  5. **Tối đa hóa số nguyện vọng được đáp ứng:** $\max \sum_{e,s,r,p} \text{PrefScore}(e, s) \cdot x_{e,s,r,p}$.
+* **Chế độ Tái lập lịch (7 tầng ưu tiên):**
+  1. **Tối thiểu hóa tổng phút-người thiếu hụt:** $\min \sum_{s,r,p} 360 \cdot u_{s,r,p}$.
+  2. **Tối thiểu hóa số phân công thay đổi so với lịch đang công bố:** $\min \sum_{e,s,r,p} |x_{e,s,r,p} - x^{\text{old}}_{e,s,r,p}|$.
+  3. **Tối thiểu hóa tổng số phút OT phát sinh.**
+  4. **Tối thiểu hóa số ca phải chia đôi (Split-shifts):** $\min \sum_{s,r} y_{s,r}$.
+  5. **Tối thiểu hóa độ lệch tổ/chu kỳ.**
+  6. **Cân bằng khối lượng giờ làm so với *work plan*.**
+  7. **Tối đa hóa số nguyện vọng được đáp ứng.**
+
+### 3.2.4. Thuật toán đối chứng Greedy
+
+* Duyệt tuần tự các đoạn ca theo thứ tự tăng dần của: `start_at` $\rightarrow$ `segment_index` $\rightarrow$ `position_code` (`MAINTENANCE` trước vì khan hiếm kỹ năng hơn, sau đó đến `OPERATOR`).
+* Tại mỗi suất định biên cần lấp đầy, lọc danh sách nhân viên thỏa mãn 100% ràng buộc cứng hiện tại, sau đó sắp xếp ứng viên theo tiêu chí ưu tiên: (1) không phát sinh OT, (2) đúng tổ theo chu kỳ, (3) có nguyện vọng `PREFER`, (4) tổng số giờ đã xếp trong tuần thấp nhất, (5) `employee_code` tăng dần để bảo đảm tính tất định (deterministic). Không thực hiện quay lui (backtracking).
+
+## 3.3. Thiết kế cơ sở dữ liệu (PostgreSQL 16+ — Schema `slotsync`, RBAC 5 vai trò)
+
+> **Lưu ý chuẩn hóa v5.1:** Thiết kế CSDL dưới đây đã hợp nhất hoàn chỉnh đặc tả RBAC 5 vai trò (`THIET_KE_DB_POSTGRESQL_RBAC_5_ROLE`) với toàn bộ nghiệp vụ lập lịch, tái lập lịch, chia ca, OT, nghỉ phép nhiều tuần và hàng đợi PostgreSQL (`SKIP LOCKED`). Script DDL triển khai thực tế nằm tại `supabase/migrations/20261128000100_slotsync_v5.sql`.
+
+### 3.3.1. Nhóm định danh, RBAC 5 vai trò & Phiên đăng nhập
+
+| Bảng | Các cột chính & Khóa | Ràng buộc & Ghi chú thiết kế |
+| --- | --- | --- |
+| `users` | `id (PK)`, `email (UQ lower)`, `username (UQ lower, NULL)`, `password_hash`, `role`, `is_active`, `locked_at`, `locked_by (FK -> users)`, `lock_reason`, `failed_attempts`, `locked_until`, `token_version`, `last_login_at`, `created_at`, `updated_at` | `role` thuộc enum `slotsync.user_role ('ADMIN','MANAGER','TEAM_LEAD','HR','EMPLOYEE')`; `CHECK` nhất quán `(locked_at IS NULL AND locked_by IS NULL) OR (locked_at IS NOT NULL AND locked_by IS NOT NULL)`; tăng `token_version` khi khóa/đổi role/reset mật khẩu để thu hồi phiên ngay lập tức; trigger `trg_users_protect_last_admin` dùng `pg_advisory_xact_lock` chặn khóa/hạ quyền `ADMIN` hoạt động cuối cùng |
+| `user_sessions` | `id (PK)`, `user_id (FK -> users)`, `refresh_token_hash (UQ)`, `token_version`, `ip_address (INET)`, `user_agent`, `expires_at`, `revoked_at`, `created_at` | Quản lý phiên đăng nhập/refresh token dạng băm (tuyệt đối không lưu token plaintext); hỗ trợ thu hồi tức thì khi đăng xuất, khóa tài khoản hoặc đổi role |
+
+*Quy ước liên kết 1 chiều `users ↔ employees`:* Chỉ đặt FK một chiều `employees.user_id (UQ, NULLABLE) -> users(id)` để tránh vòng lặp khóa ngoại (circular FK). Tài khoản `ADMIN`, `HR` hoặc `MANAGER` không nhất thiết phải có hồ sơ nhân viên sản xuất.
+
+### 3.3.2. Nhóm nhân sự, tổ làm việc & năng lực (Chuẩn 3NF)
+
+| Bảng | Các cột chính & Khóa | Ràng buộc & Ghi chú thiết kế |
+| --- | --- | --- |
+| `teams` | `id (PK)`, `code (UQ)`, `name`, `lead_user_id (FK -> users)`, `is_active`, `created_at`, `updated_at` | 4 tổ chuẩn: `TEAM_A`, `TEAM_B`, `TEAM_C`, `TEAM_D`; dùng `lead_user_id` để kiểm soát phạm vi dữ liệu của `TEAM_LEAD` ở tầng Backend |
+| `employees` | `id (PK)`, `user_id (UQ, NULL, FK -> users)`, `emp_code (UQ)`, `full_name`, `team_id (FK -> teams)`, `status`, `effective_from`, `effective_to`, `created_at`, `updated_at` | `CHECK (effective_to IS NULL OR effective_to > effective_from)` |
+| `capabilities` | `id (PK)`, `code (UQ)`, `name`, `type ('SKILL'\|'CERT')`, `is_active`, `created_at` | Danh mục kỹ năng & chứng nhận (`OP_MACHINE`, `MAINT_TECH`, `CERT_OP`) |
+| `employee_capabilities` | `id (PK)`, `employee_id (FK)`, `capability_id (FK)`, `valid_from (timestamptz)`, `valid_to (timestamptz, NULL)`, `note`, `created_at`, `updated_at` | Dùng `TIMESTAMPTZ` (không dùng `DATE`) để kiểm soát chính xác chứng nhận hết hạn giữa ca (VD `12:00` ở `T16`); `EXCLUDE USING gist` chặn chồng lấn khoảng hiệu lực của cùng `(employee_id, capability_id)` |
+| `positions` | `id (PK)`, `code (UQ)`, `name`, `is_active`, `created_at` | 2 vị trí: `OPERATOR`, `MAINTENANCE` |
+| `position_capabilities` | `position_id (PK, FK -> positions)`, `capability_id (PK, FK -> capabilities)`, `is_required` | Thay thế mảng `JSONB` bằng bảng quan hệ 3NF để bảo đảm toàn vẹn tham chiếu FK khi truy vấn và xóa/sửa danh mục |
+
+### 3.3.3. Nhóm ca làm việc, chu kỳ 42 ngày, định biên & Work Plan
+
+| Bảng | Các cột chính & Khóa | Ràng buộc & Ghi chú thiết kế |
+| --- | --- | --- |
+| `shift_templates` | `id (PK)`, `code (UQ)`, `name`, `shift_type ('DAY'\|'NIGHT')`, `start_time`, `duration_minutes (720)`, `split_minutes (360)`, `is_active` | `DAY_12H` (`07:00`), `NIGHT_12H` (`19:00`); `CHECK (split_minutes > 0 AND split_minutes < duration_minutes)` |
+| `rotation_configs` | `id (PK)`, `code (UQ)`, `name`, `cycle_days (42)`, `anchor_date (DATE)`, `phase_rules (JSONB)`, `is_active` | Lưu cấu hình chu kỳ 42 ngày (mốc Ngày 0 = Thứ Hai `2027-01-04`, quy tắc đảo pha 4 tổ) phục vụ `FR19` và `POST /work-plans/generate` |
+| `shift_instances` | `id (PK)`, `template_id (FK)`, `week_start (DATE)`, `start_at (timestamptz)`, `end_at (timestamptz)`, `revision`, `created_at`, `updated_at` | `UNIQUE (template_id, start_at)`; `CHECK (end_at > start_at)`; `CHECK (week_start = date_trunc('week', start_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)` thực thi `BR01` ngay tại DB |
+| `staffing_demands` | `id (PK)`, `shift_id (FK)`, `position_id (FK)`, `required_count`, `revision`, `created_at`, `updated_at` | `UNIQUE (shift_id, position_id)`; `CHECK (required_count >= 0)`; mặc định `4` (`OPERATOR`) và `1` (`MAINTENANCE`) |
+| `work_plans` | `id (PK)`, `employee_id (FK)`, `shift_id (FK, NULL)`, `week_start (DATE)`, `start_at (timestamptz)`, `end_at (timestamptz)`, `source ('CYCLE_42D'\|'HR_MANUAL')`, `revision`, `created_by (FK)` | Sinh từ chu kỳ 42 ngày hoặc HR điều chỉnh; `EXCLUDE USING gist` chặn chồng lấn giờ `work_plan` của cùng 1 nhân viên; làm mốc tính OT (`BR07`) |
+
+### 3.3.4. Nhóm nguyện vọng, nghỉ phép, quy tắc & phiên bản lịch
+
+| Bảng | Các cột chính & Khóa | Ràng buộc & Ghi chú thiết kế |
+| --- | --- | --- |
+| `preferences` | `id (PK)`, `employee_id (FK)`, `shift_id (FK)`, `preference_type ('PREFER'\|'AVOID')`, `created_at`, `updated_at` | `UNIQUE (employee_id, shift_id)` |
+| `leave_requests` | `id (PK)`, `employee_id (FK)`, `leave_type ('PLANNED'\|'EMERGENCY')`, `start_at`, `end_at`, `reason`, `status`, `reviewer_id (FK)`, `reviewed_at`, `review_note` | `status`: `PENDING`, `APPROVED`, `REJECTED`, `CANCELLED`; `EXCLUDE USING gist` chặn chồng lấn giữa các đơn `PENDING`/`APPROVED` của cùng nhân viên |
+| `rule_versions` | `id (PK)`, `version_no (UQ)`, `min_rest_hours (12)`, `max_shifts_week (4)`, `max_hours_week (48)`, `ot_daily_limit_minutes (360)`, `ot_monthly_limit_minutes (1440)`, `ot_yearly_limit_minutes (7200)`, `ot_response_ttl_hours (24)`, `ot_min_lead_hours (2)`, `extra_config (JSONB)`, `effective_from`, `is_active`, `created_by (FK)` | Phiên bản hóa quy tắc theo `FR22`; partial unique index `UNIQUE (is_active) WHERE is_active = TRUE` bảo đảm luôn có đúng 1 phiên bản quy tắc hiệu lực |
+| `publication_batches` | `id (PK)`, `leave_request_id (FK, NULL)`, `published_by (FK)`, `published_at`, `validation_summary (JSONB)` | Gom nhóm các `schedule_versions` được công bố nguyên tử cùng nhau (hỗ trợ duyệt đơn nghỉ vắt qua nhiều tuần theo `BR10`, `T06`) |
+| `schedule_versions` | `id (PK)`, `week_start (DATE)`, `version_no`, `parent_version_id (FK)`, `rule_version_id (FK)`, `publication_batch_id (FK, NULL)`, `leave_request_id (FK, NULL)`, `status`, `readiness`, `data_fingerprint (CHAR(64))`, `revision`, `published_by (FK)`, `published_at` | `UNIQUE (week_start, version_no)`; partial unique index `UNIQUE (week_start) WHERE status = 'PUBLISHED'`; lưu `rule_version_id` để phát hiện bản nháp `STALE` khi đổi quy tắc (`T18`) |
+| `assignments` | `id (PK)`, `version_id (FK)`, `employee_id (FK)`, `shift_id (FK)`, `position_id (FK)`, `slot_no`, `segment_no (1\|2)`, `is_split`, `home_team_id (FK)`, `assigned_team_id (FK)`, `start_at`, `end_at`, `overtime_minutes`, `is_locked` | `UNIQUE (version_id, employee_id, shift_id, segment_no)`; `UNIQUE (version_id, shift_id, position_id, slot_no, segment_no)` định danh từng suất chia ca (`T09`, `T10`); `EXCLUDE USING gist` chặn 1 nhân viên bị xếp trùng giờ trong cùng `version_id`; lưu `home_team_id` snapshot để kiểm soát điều chuyển chéo tổ (`BR05`) |
+| `schedule_shortages` | `id (PK)`, `version_id (FK)`, `shift_id (FK)`, `position_id (FK)`, `segment_no (1\|2)`, `missing_count`, `missing_minutes`, `reason_code` | `UNIQUE (version_id, shift_id, position_id, segment_no)`; lưu chi tiết thiếu hụt theo từng `[Ca - Vị trí - Đoạn ca]` phục vụ giải thích bản nháp (`FR05`, `NFR13`, `T02`) |
+| `optimization_runs` | `id (PK)`, `week_start (DATE)`, `target_version_id (FK, NULL)`, `base_version_id (FK, NULL)`, `rule_version_id (FK)`, `algorithm ('CP_SAT'\|'GREEDY')`, `mode ('INITIAL'\|'REPLAN')`, `status`, `solver_outcome`, `seed`, `snapshot_hash`, `input_snapshot (JSONB)`, `metrics (JSONB)`, `runtime_ms`, `error_message`, `locked_at`, `locked_by`, `started_at`, `finished_at`, `requested_by (FK)` | Hàng đợi PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED` với partial index `WHERE status = 'QUEUED'`; lưu đầy đủ `input_snapshot`, `rule_version_id` và `seed` để tái lập thực nghiệm (`NFR10`) |
+
+### 3.3.5. Nhóm OT, sự cố, điều chuyển, thông báo & kiểm toán
+
+| Bảng | Các cột chính & Khóa | Ràng buộc & Ghi chú thiết kế |
+| --- | --- | --- |
+| `overtime_requests` | `id (PK)`, `version_id (FK)`, `assignment_id (FK)`, `employee_id (FK)`, `ot_minutes`, `assignment_signature_hash (CHAR(64))`, `status`, `expires_at`, `responded_at`, `response_note` | `status`: `PENDING`, `ACCEPTED`, `REJECTED`, `EXPIRED`, `CANCELLED`; `assignment_signature_hash` băm `(assignment_id, shift_id, start_at, end_at, position_id)` để tự động vô hiệu hóa OT nếu phân công đổi (`BR07`, `T14`); partial unique index `UNIQUE (assignment_id) WHERE status IN ('PENDING', 'ACCEPTED')` |
+| `overtime_ledger` | `id (PK)`, `employee_id (FK)`, `source ('INITIAL_BALANCE'\|'SCHEDULE_ASSIGNMENT')`, `version_id (FK, NULL)`, `assignment_id (FK, NULL)`, `calendar_date (DATE)`, `ot_minutes`, `status ('PROJECTED'\|'COMMITTED')` | Hỗ trợ đồng thời quỹ OT đầu kỳ do HR nạp (`INITIAL_BALANCE`, `COMMITTED` — phục vụ `DS05`/`T15`) và phút OT tách theo ngày dương lịch từ các phiên bản lịch; gắn `version_id` để tuyệt đối không đếm trùng OT giữa nhiều bản `DRAFT` song song |
+| `incidents` | `id (PK)`, `shift_id (FK)`, `employee_id (FK)`, `leave_request_id (FK, NULL)`, `reported_by (FK)`, `unavailable_from`, `status ('OPEN'\|'RESOLVED')`, `resolution_note`, `resolved_by (FK)`, `resolved_at` | Ghi nhận sự cố nghỉ giữa ca hoặc mất khả dụng khi ca đã bắt đầu (`BR09`, `T08`) |
+| `transfer_proposals` | `id (PK)`, `team_id (FK)`, `proposer_id (FK)`, `target_shift_id (FK)`, `source_shift_id (FK, NULL)`, `position_id (FK)`, `segment_no (NULL\|1\|2)`, `employee_id (FK)`, `reason`, `status`, `reviewed_by (FK)`, `reviewed_at`, `review_note` | Đề xuất hỗ trợ từ `TEAM_LEAD` gửi `MANAGER`, có đủ vị trí, đoạn ca và ca nguồn để kiểm tra `BR05` |
+| `notifications` | `id (PK)`, `user_id (FK)`, `type`, `title`, `body`, `payload (JSONB)`, `read_at`, `created_at` | Thông báo trong ứng dụng, index `(user_id, read_at, created_at DESC)` |
+| `audit_logs` | `id (PK)`, `actor_user_id (FK -> users)`, `audit_scope ('AUTH_ADMIN'\|'SCHEDULING'\|'HR_MASTER'\|'SYSTEM')`, `action`, `entity_type`, `entity_id`, `description`, `before_state (JSONB)`, `after_state (JSONB)`, `metadata (JSONB)`, `request_id`, `ip_address (INET)`, `user_agent`, `created_at` | Bảng **Append-only** được bảo vệ bằng trigger `trg_audit_logs_immutable` (chặn tuyệt đối `UPDATE`/`DELETE`); dùng `audit_scope` để phân lọc sạch theo vai trò `ADMIN`/`MANAGER`/`HR`; tuyệt đối không ghi mật khẩu hoặc token vào log |
+| `idempotency_keys` | `user_id (PK, FK)`, `route (PK)`, `idempotency_key (PK)`, `request_hash`, `response_status`, `response_body (JSONB)`, `created_at`, `expires_at` | Chống xử lý trùng lặp khi client retry các API ghi quan trọng (publish, duyệt nghỉ, phản hồi OT) |
+
+*Cơ chế phát hiện thay đổi dữ liệu (`data_fingerprint`):* Thay vì dùng một số `revision` đơn lẻ dễ bỏ sót, hệ thống tính mã băm SHA-256 từ trạng thái hiện hành của 5 nguồn dữ liệu tuần (`employees/capabilities`, `staffing_demands`, `work_plans`, `approved_leaves`, `active_rule_version`). Khi bất kỳ nguồn nào đổi, `data_fingerprint` thay đổi và lập tức đánh dấu các bản nháp cũ sang `STALE`.
+
+*Nguyên tắc bảo mật DB & RBAC:* Mọi kiểm tra phân quyền (Role + Data Scope) được thực thi tại tầng FastAPI; frontend route guard chỉ phục vụ UX. Nếu triển khai trên Supabase, bật RLS (Row Level Security) cho toàn bộ bảng nghiệp vụ làm lớp phòng vệ chiều sâu (defense-in-depth), không expose bảng trực tiếp ra client và không đưa `service_role` key vào Frontend.
+
+## 3.4. Đặc tả API Contract (Prefix `/api/v1`)
+
+Mọi phản hồi lỗi tuân theo cấu trúc chuẩn: `{"error": {"code": "ERR_...", "message": "...", "details": [...]}}`.
+
+| Nhóm                      | Method & Endpoint                                                                             | Mục đích                                                                           | Quyền truy cập                                              |
+| -------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| **Auth & Me**        | `POST /auth/login`, `POST /auth/logout`                                                   | Đăng nhập, cấp phiên và đăng xuất                                            | Public / Authenticated                                        |
+|                            | `GET /me`, `POST /me/password`                                                            | Xem thông tin cá nhân và đổi mật khẩu                                         | Tất cả vai trò                                             |
+|                            | `GET /me/schedule?week_start=...`                                                           | Xem lịch `PUBLISHED` cá nhân theo tuần                                          | `EMPLOYEE`                                                  |
+| **Users (Admin)**    | `GET /users`, `POST /users`, `PATCH /users/{id}`                                        | Quản lý tài khoản, vai trò, khóa/mở khóa, reset mật khẩu                    | `ADMIN`                                                     |
+| **HR & Master Data** | `GET /employees`, `POST /employees`, `PATCH /employees/{id}`                            | Quản lý hồ sơ nhân viên và tổ làm việc                                      | `HR` (ghi), `MANAGER`/`TEAM_LEAD` (đọc theo phạm vi) |
+|                            | `POST /employees/{id}/capabilities`, `PATCH /capabilities/{id}`                           | Cấp và cập nhật thời hạn kỹ năng/chứng nhận                                 | `HR`                                                        |
+|                            | `GET /work-plans`, `POST /work-plans/generate`, `PATCH /work-plans/{id}`                | Sinh *work plan* từ chu kỳ 42 ngày hoặc điều chỉnh thủ công                | `HR` (ghi), `MANAGER` (đọc)                             |
+| **Shifts & Demands** | `GET /shift-templates`, `POST /shifts/generate-week`                                      | Khởi tạo danh sách ca trong tuần từ mẫu ca                                      | `MANAGER`                                                   |
+|                            | `GET /demands`, `PATCH /demands/{id}`                                                     | Cấu hình định biên theo ca và vị trí                                          | `MANAGER`                                                   |
+| **Requests**         | `GET /preferences`, `PUT /preferences`                                                    | Xem và cập nhật nguyện vọng ca trong tuần                                       | `EMPLOYEE` (của mình), `MANAGER` (đọc)                |
+|                            | `GET /leave-requests`, `POST /leave-requests`, `POST /leave-requests/{id}/cancel`       | Tạo và hủy đơn nghỉ (khi chưa qua thời điểm nghỉ)                          | `EMPLOYEE` (của mình), `MANAGER` (đọc tất cả)       |
+|                            | `POST /leave-requests/{id}/decision`                                                        | Phê duyệt (`APPROVED`) hoặc từ chối (`REJECTED`) đơn nghỉ                 | `MANAGER`                                                   |
+| **Optimization**     | `POST /optimization-runs`                                                                   | Tạo job lập lịch hoặc tái lập lịch (trả về `202 Accepted` + `run_id`)    | `MANAGER`                                                   |
+|                            | `GET /optimization-runs/{id}`                                                               | Kiểm tra tiến độ, trạng thái solver và các chỉ số benchmark                 | `MANAGER`                                                   |
+| **Schedules**        | `GET /schedules?week_start=...`, `GET /schedules/{id}`                                    | Lấy danh sách phiên bản lịch và chi tiết phân công                           | `MANAGER`, `HR`, `TEAM_LEAD` (theo phạm vi)            |
+|                            | `GET /schedules/{id}/diff?compare_to={other_id}`                                            | So sánh chênh lệch phân công giữa bản nháp và lịch công bố                | `MANAGER`, `TEAM_LEAD`                                    |
+|                            | `PATCH /schedules/{id}/assignments`                                                         | Chỉnh sửa phân công trên bản nháp (kèm `revision`, trả `409` nếu lệch) | `MANAGER`                                                   |
+|                            | `POST /schedules/{id}/validate`                                                             | Chạy `RuleValidator` độc lập kiểm tra toàn bộ ràng buộc & trạng thái OT  | `MANAGER`                                                   |
+|                            | `POST /schedules/{id}/publish`                                                              | Công bố lịch (`PUBLISHED`) theo giao dịch nguyên tử                           | `MANAGER`                                                   |
+| **OT & Incidents**   | `GET /overtime-requests`, `POST /overtime-requests/{id}/respond`                          | Xem danh sách OT và phản hồi `ACCEPTED` / `REJECTED`                          | `EMPLOYEE` (của mình), `MANAGER`/`HR` (đọc)         |
+|                            | `GET /incidents`, `POST /incidents`, `PATCH /incidents/{id}/resolve`                    | Ghi nhận sự cố nghỉ giữa ca và cập nhật hướng xử lý                       | `MANAGER`                                                   |
+|                            | `GET /transfer-proposals`, `POST /transfer-proposals`, `PATCH /transfer-proposals/{id}` | Đề xuất nhân sự hỗ trợ tổ và phê duyệt đề xuất                          | `TEAM_LEAD` (tạo), `MANAGER` (duyệt)                    |
+| **System & Audit**   | `GET /rule-versions`, `POST /rule-versions`                                               | Xem và ban hành phiên bản quy tắc nghiệp vụ mới                               | `MANAGER` (ghi), `HR` (đọc)                             |
+|                            | `GET /notifications`, `PATCH /notifications/{id}/read`                                    | Xem thông báo và đánh dấu đã đọc                                            | Chủ sở hữu thông báo                                     |
+|                            | `GET /dashboard`, `GET /audit-logs`                                                       | Thống kê Dashboard và truy vấn nhật ký kiểm toán                              | Phân lọc tự động theo RBAC                               |
+
+## 3.5. Thiết kế UX/UI và Máy trạng thái (State Machines)
+
+### Các màn hình chính theo phân khu
+
+* **Khu vực chung (`/login`, `/profile`):** Đăng nhập, đổi mật khẩu, xem thông tin vai trò.
+* **Phân khu Quản trị (`/admin/users`, `/admin/audit`):** Quản lý tài khoản, khóa/mở khóa, xem log kỹ thuật.
+* **Phân khu Quản lý (`/manager/dashboard`, `/manager/schedule`, `/manager/requests`, `/manager/rules`):**
+  * Bảng lịch tuần trực quan dạng lưới (Ma trận Ca $\times$ Vị trí), phân biệt rõ **Ca ngày (Nền sáng + Biểu tượng Mặt trời)** và **Ca đêm (Nền tối dịu + Biểu tượng Mặt trăng + Nhãn ngày `T -> T+1`)**.
+  * Thanh trạng thái bản nháp hiển thị trực quan: Số phút thiếu hụt, số yêu cầu OT đang chờ duyệt và nút mở **Modal So sánh chênh lệch (Diff View)** trước khi bấm Công bố.
+* **Phân khu Tổ trưởng (`/team-lead/schedule`, `/team-lead/proposals`):** Lịch nhân sự của tổ, cảnh báo ca thiếu và form gửi đề xuất hỗ trợ.
+* **Phân khu Nhân sự (`/hr/employees`, `/hr/work-plans`):** Quản lý hồ sơ, hạn chứng nhận (cảnh báo màu vàng/đỏ khi sắp hết hạn) và bảng *work plan* chu kỳ 42 ngày.
+* **Phân khu Nhân viên (`/employee/dashboard`, `/employee/schedule`, `/employee/requests`):** Giao diện tối ưu cho màn hình điện thoại; thẻ ca làm việc rõ giờ, thẻ phản hồi OT có hai nút `Đồng ý` và `Từ chối` kích thước ngang nhau, không gây thao tác nhầm.
+
+### Máy trạng thái (State Machines)
+
+* **Vòng đời phiên bản lịch (`schedule_versions.status`):**
+  `DRAFT` $\rightarrow$ `PUBLISHED` $\rightarrow$ `SUPERSEDED` (khi có bản tái lập mới được công bố đè lên tuần đó) hoặc `ARCHIVED`.
+* **Trạng thái sẵn sàng công bố (`schedule_versions.readiness` — tính động bởi Validator):**
+  * `INVALID`: Còn thiếu định biên hoặc vi phạm quy tắc `BR01–BR07`.
+  * `STALE`: Dữ liệu nguồn thay đổi sau thời điểm tạo/kiểm tra nháp.
+  * `WAITING_OT`: Đã đủ định biên và hợp lệ quy tắc, nhưng còn đề nghị OT ở trạng thái `PENDING`.
+  * `READY`: Đủ 100% điều kiện để bấm `Publish`.
+
+---
+
+# Giai đoạn 4 — Kế hoạch triển khai, dữ liệu chuẩn và nghiệm thu
+
+## 3.6. Mở rộng lập lịch phân cấp theo module (2026-11-29)
+
+Luồng nguồn dữ liệu: **lịch vận hành năm theo module → kế hoạch tháng theo module → lịch phân công tuần có tên nhân viên → phiên bản điều chỉnh phát sinh**. Trên sidebar chỉ có một mục **Lịch**; trang này mặc định mở lịch năm và có ba chế độ xem Năm / Tháng / Tuần. Lịch năm và tháng không hiển thị tên nhân viên. Chỉ lịch tuần gắn người vào ca, vị trí và module.
+
+* `annual_operating_plans` xác định ngày làm việc lặp theo thứ trong tuần cho từng module. `annual_plan_rules` lưu ngày ngoại lệ hoặc chu kỳ xoay ca có khoảng hiệu lực; `annual_staffing_rules` lưu định biên lặp theo ca và vị trí.
+* `monthly_workforce_plans`, `monthly_plan_days` và `monthly_staffing_requirements` kế thừa lịch năm. Quản lý có thể điều chỉnh ngày hoặc định biên; `is_manual` bảo vệ chỉnh sửa đó khi đồng bộ lại từ lịch năm. Kế hoạch tháng không chứa phân công nhân viên.
+* Lịch tuần sinh `shift_instances` và `staffing_demands` từ kế hoạch tháng, dùng CP-SAT/Greedy và `RuleValidator` hiện có. `employee_modules` giới hạn module hợp lệ theo ngày. `source_plan_revisions` trong snapshot làm bản nháp mất hiệu lực nếu nguồn năm/tháng thay đổi.
+* `overtime_registrations` là nguyện vọng nhân viên đăng ký cho tuần sau, tách biệt với `overtime_requests` xác nhận phân công OT. Đăng ký sau giờ chốt vào luồng ngoại lệ. Đăng ký hoặc được duyệt nguyện vọng không tự tạo phân công; lịch công bố vẫn phải vượt qua BR01–BR12 và quy trình xác nhận OT.
+* Các bảng lịch sử `schedule_versions`, `assignments`, `publication_batches` và `audit_logs` tiếp tục được tái sử dụng. Mọi migration mở rộng là cộng dồn; không xóa lịch sử.
+* Phiên bản tuần đi qua `DRAFT → REVIEW → PUBLISHED`. Chỉ bản nháp đã kiểm tra đạt `READY` mới được gửi Review; công bố kiểm tra lại toàn bộ ràng buộc trong transaction. Thay đổi kế hoạch nguồn đánh dấu cả bản nháp và bản Review là `STALE`, buộc tạo hoặc kiểm tra lại phương án trước khi công bố. Lịch đã công bố chỉ thay bằng phiên bản kế tiếp.
+
+## 4.1. Bộ dữ liệu chuẩn và Chứng minh tính khả thi công suất (Đã hiệu chỉnh)
+
+Để khắc phục lỗ hổng thiếu hụt công suất ở phiên bản cũ, bộ dữ liệu chuẩn 30 nhân viên được thiết kế lại bảo đảm **dư công suất tự nhiên $\sim 25\%$**, giúp CP-SAT có không gian tối ưu nguyện vọng và dự phòng tái lập:
+
+* **Cơ cấu 30 nhân viên giả lập (4 tổ):**
+  * **Tổ A (8 người):** 6 Vận hành + 2 Bảo trì (trong đó 1 Bảo trì có thêm chứng nhận Vận hành).
+  * **Tổ B (8 người):** 6 Vận hành + 2 Bảo trì (trong đó 1 Bảo trì có thêm chứng nhận Vận hành).
+  * **Tổ C (7 người):** 5 Vận hành + 2 Bảo trì (trong đó 1 Bảo trì có thêm chứng nhận Vận hành).
+  * **Tổ D (7 người):** 5 Vận hành + 2 Bảo trì (trong đó 1 Bảo trì có thêm chứng nhận Vận hành).
+  * *Tổng cộng:* **22 Vận hành** và **8 Bảo trì** (4 người đa kỹ năng).
+* **Định biên tiêu chuẩn mỗi ca (12 giờ):** **4 Vận hành + 1 Bảo trì = 5 người/ca**.
+  * Nhu cầu mỗi ngày (2 ca): $8\text{ Vận hành} + 2\text{ Bảo trì} = 10\text{ người/ngày}$.
+  * Nhu cầu cả tuần (14 ca): **$56\text{ suất Vận hành} + 14\text{ suất Bảo trì} = 70\text{ suất ca/tuần}$ ($840\text{ giờ công/tuần}$)**.
+* **Chứng minh tính khả thi công suất tuần:**
+  * Công suất tối đa theo luật mô phỏng ($4\text{ ca/tuần} = 48\text{h/tuần}$):
+    * Vận hành: $22\text{ người} \times 4\text{ ca} = 88\text{ suất/tuần} \ge 56\text{ suất cần thiết}$ (**dư 32 suất**).
+    * Bảo trì: $8\text{ người} \times 4\text{ ca} = 32\text{ suất/tuần} \ge 14\text{ suất cần thiết}$ (**dư 18 suất**).
+  * Công suất theo chu kỳ luân phiên 42 ngày (Mốc Ngày 0 = Thứ Hai `04/01/2027`):
+    * **Khối 1 (Ngày 0–20 — 3 tuần):** Tổ A & B trực **Ca ngày**; Tổ C & D trực **Ca đêm**.
+      * Trong mỗi khối 21 ngày, tổ thứ nhất (A cho ngày, C cho đêm) phụ trách các ngày chẵn (`0, 2, 4, ..., 20` — 3 hoặc 4 ngày/tuần); tổ thứ hai (B cho ngày, D cho đêm) phụ trách các ngày lẻ (`1, 3, 5, ..., 19` — 3 hoặc 4 ngày/tuần).
+      * Mỗi ngày trực, tổ phụ trách có 7–8 nhân sự (5–6 Vận hành, 2 Bảo trì), hoàn toàn đủ đáp ứng định biên `4 Vận hành + 1 Bảo trì` của ca đó mà **không phát sinh OT** trong điều kiện bình thường, đồng thời mỗi nhân viên chỉ làm $3\text{--}4\text{ ca/tuần}$ ($36\text{--}48\text{ giờ/tuần}$).
+    * **Khối 2 (Ngày 21–41 — 3 tuần):** Đảo pha ca: Tổ C & D chuyển sang **Ca ngày** (C ngày chẵn, D ngày lẻ); Tổ A & B chuyển sang **Ca đêm** (A ngày chẵn, B ngày lẻ).
+    * *Kiểm tra chuyển pha tại ranh giới Ngày 20 $\rightarrow$ Ngày 21:* Tại ngày 20 (ngày chẵn), Tổ C trực ca đêm (`19:00 ngày 20` $\rightarrow$ `07:00 ngày 21`). Sang ngày 21 (ngày lẻ), Ca ngày do Tổ D đảm nhiệm, còn Tổ C được nghỉ trọn ngày 21 (nghỉ $36\text{ giờ}$, đến `07:00 ngày 22` mới vào ca ngày). Hoàn toàn thỏa mãn quy tắc nghỉ tối thiểu $12\text{ giờ}$ (`BR03`) tại mọi điểm chuyển pha và lặp chu kỳ.
+
+### Bộ 6 kịch bản dữ liệu thực nghiệm (Benchmark Datasets)
+
+1. **DS01 — Tiêu chuẩn (Normal):** 30 nhân viên đầy đủ, 3 đơn nghỉ phép rải rác, 40 nguyện vọng cá nhân.
+2. **DS02 — Thiếu hụt kỹ năng (Skill Shortage):** 3 nhân viên bảo trì nghỉ phép cùng tuần, buộc hệ thống huy động người đa kỹ năng hoặc đề xuất OT.
+3. **DS03 — Biến động khẩn cấp & Chia ca (Emergency & Split-shift):** Đang chạy tuần chuẩn, 2 nhân viên vận hành nghỉ khẩn cấp cùng lúc, không có người nhận trọn ca 12h, buộc solver kích hoạt chia ca $6\text{h}+6\text{h}$.
+4. **DS04 — Giao tuần & Ca đêm (Week Boundary):** Kiểm tra áp lực tại ranh giới Chủ Nhật $\rightarrow$ Thứ Hai đối với trần $48\text{h/tuần}$ và nghỉ $12\text{h}$.
+5. **DS05 — Áp lực trần OT (OT Cap Stress):** Nhân viên đã có sẵn $20\text{h OT}$ trong tháng và $114\text{h OT}$ trong năm, kiểm tra khả năng chặn vượt trần $24\text{h/tháng}$ và $120\text{h/năm}$.
+6. **DS06 — Kiểm thử tải mở rộng (Scalability):** Nhân bản dữ liệu lên **60 nhân viên** (2 dây chuyền) và **100 nhân viên** (3 dây chuyền) để đo thời gian hội tụ của CP-SAT và Greedy.
+
+## 4.2. Lộ trình triển khai 4 tuần (Nhóm 3 thành viên)
+
+Để bảo đảm hoàn thành đúng hạn trong 4 tuần mà không vỡ tiến độ, phạm vi được phân chia theo nguyên tắc **Vertical Slice (Hoàn thiện luồng lõi end-to-end ngay từ Tuần 2–3)**:
+
+| Tuần             | Thành viên A (PM/BA + Frontend)                                                                     | Thành viên B (Backend + DB + API)                                                                                           | Thành viên C (Solver + Validator + QA)                                                                                             | Mốc nghiệm thu tuần                                                                                   |
+| ----------------- | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| **Tuần 1** | Chốt SRS v5.0, thiết kế Wireframe UI các màn hình chính, dựng khung Next.js + Auth UI         | Thiết kế ERD, viết migration Alembic, dựng Auth/RBAC, CRUD Nhân sự, Tổ, Kỹ năng, Ca & Định biên                   | Xây dựng module `RuleValidator` độc lập (`BR01–BR12`), bộ sinh dữ liệu seed 42 ngày (`DS01–DS06`)                   | Chạy được seed 30 nhân viên; 100% unit test quy tắc nghiệp vụ xanh                              |
+| **Tuần 2** | Hoàn thiện UI Quản lý nhân sự, Cấu hình ca/định biên, Form Nguyện vọng & Đơn nghỉ     | Hoàn thiện API Nguyện vọng, Đơn nghỉ (kế hoạch/khẩn cấp), *Work Plan*, Audit Log & Worker hàng đợi PostgreSQL | Cài đặt `GreedySolver` và khung mô hình `CPSATSolver` (chế độ lập lịch tuần mới, hàm mục tiêu 5 tầng)           | Chạy end-to-end luồng: Nhập liệu $\rightarrow$ Chạy lập lịch $\rightarrow$ Xem nháp trên UI |
+| **Tuần 3** | Hoàn thiện UI Bảng lịch tuần, Diff View, Luồng phản hồi OT, Đề xuất Team Lead & Sự cố    | Hoàn thiện API Chỉnh sửa tay (`revision`), Đề nghị/Phản hồi OT, Công bố lịch (ACID) & Thông báo In-app        | Hoàn thiện chế độ Tái lập lịch (khóa ca đã chạy, chia ca $6\text{h}+6\text{h}$, bảo vệ ca nguồn) & tối ưu 7 tầng | Hoàn thiện toàn bộ 12 `FR` mức `Must` và quy trình công bố có OT                           |
+| **Tuần 4** | Hoàn thiện Dashboard, Responsive Mobile, tối ưu UX thông báo lỗi, viết hướng dẫn sử dụng | Đóng gói Docker Compose, viết script Backup/Restore, rà soát bảo mật & kiểm thử tải API ($p95$)                  | Chạy toàn bộ 24 kịch bản test (`T01–T24`), chạy thực nghiệm so sánh CP-SAT vs Greedy (`DS01–DS06`)                    | Đóng gói bản bàn giao hoàn chỉnh, báo cáo thực nghiệm và demo trực tiếp                    |
+
+*Kế hoạch cắt giảm dự phòng (Contingency Plan):* Nếu đến cuối Tuần 2 tiến độ chậm hơn 2 ngày, nhóm sẽ ưu tiên giữ nguyên 100% `RuleValidator`, `CP-SAT`, `Greedy`, quy trình OT và Công bố; tạm giản lược `FR17` (lọc nâng cao) và `FR19` (xem trước chu kỳ 42 ngày trên UI).
+
+## 4.3. Kế hoạch kiểm thử và nghiệm thu (24 Kịch bản chuẩn)
+
+| Mã | Kịch bản kiểm thử                            | Dữ liệu / Thao tác                                                                                                   | Kết quả mong đợi                                                                                           | Truy vết           |
+| --- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------- |
+| T01 | Lập lịch tuần chuẩn đủ người             | Chạy CP-SAT trên `DS01`                                                                                             | Đạt 100% định biên, 0 phút OT, công bố thành công                                                    | FR05, FR10          |
+| T02 | Lập lịch khi thiếu nhân sự                  | Chạy solver trên `DS02` (thiếu bảo trì)                                                                          | Bản nháp báo chính xác số phút thiếu theo từng đoạn; nút Công bố bị vô hiệu hóa (`422`)    | FR05, BR08          |
+| T03 | Xung đột ca đêm giao tuần                   | Xếp nhân viên làm ca đêm Chủ Nhật (`19:00–07:00 T2`) và ca ngày Thứ Hai (`07:00–19:00 T2`)             | Hệ thống chặn do vi phạm nghỉ tối thiểu 12h (`BR03`)                                                  | BR01, BR03          |
+| T04 | Ranh giới trần 48h giao tuần                  | Nhân viên làm ca đêm Chủ Nhật (7h rơi vào T2) + 4 ca 12h trong tuần mới (48h) = 55h                          | Hệ thống chặn do tổng giờ thực tế trong tuần vượt 48h (`BR04`)                                     | BR04                |
+| T05 | Nghỉ phép kế hoạch trùng lịch công bố    | Nhân viên xin nghỉ đè lên ca đã `PUBLISHED`; Manager bấm duyệt ngay khi chưa tái lập                     | Hệ thống từ chối duyệt (`422`), yêu cầu tạo phương án thay thế đủ định biên trước         | FR04, BR10          |
+| T06 | Nghỉ phép kế hoạch nhiều tuần lỗi 1 tuần | Đơn nghỉ vắt qua Tuần 1 và Tuần 2; Tuần 1 đủ người thay nhưng Tuần 2 thiếu người                       | Rollback toàn bộ giao dịch, không duyệt đơn nghỉ và không công bố nửa vời                        | BR10, NFR04         |
+| T07 | Nghỉ khẩn cấp trước giờ vào ca            | Báo nghỉ khẩn cấp cho ca bắt đầu sau 3 giờ                                                                      | Ghi nhận mất khả dụng ngay, tự động tạo nháp tái lập và cảnh báo trên Dashboard                 | BR10                |
+| T08 | Nghỉ giữa ca khi ca đang chạy                | Ca bắt đầu lúc `07:00`, nhân viên báo nghỉ lúc `10:30`                                                     | Không sửa lịch sử phân công; tạo bản ghi `incidents` (`OPEN`) để Manager xử lý ngoại tuyến   | BR09                |
+| T09 | Tái lập lịch mở chia ca 6h+6h                | Chạy tái lập trên `DS03` khi không có ai làm được trọn ca 12h                                              | Solver chia ca tại điểm giữa (`01:00` hoặc `13:00`), gán 2 nhân viên khác nhau phủ đủ 2 đoạn | FR08, BR06          |
+| T10 | Chặn chia ca cho cùng 1 người                | Chỉnh tay gán cùng 1 nhân viên vào cả 2 đoạn dưới dạng chia ca                                              | Hệ thống từ chối hoặc hợp nhất thành ca nguyên vẹn theo quy tắc `BR06`                            | BR06                |
+| T11 | Điều chuyển gây thiếu ca nguồn             | Chỉnh tay hoặc đề xuất rút nhân viên từ ca khác đang vừa đủ định biên sang bù ca thiếu               | Hệ thống loại phương án vì vi phạm bảo vệ ca nguồn (`BR05`)                                       | BR05                |
+| T12 | Quy trình đề nghị & xác nhận OT            | Phân công ngoài *work plan* $\rightarrow$ gửi OT $\rightarrow$ Manager thử công bố khi OT còn `PENDING` | Chặn công bố (`WAITING_OT`); sau khi Employee bấm `ACCEPTED` mới cho phép công bố                  | FR09, BR07          |
+| T13 | Nhân viên từ chối hoặc hết hạn OT         | Employee bấm `REJECTED` hoặc quá `expires_at`                                                                    | Nháp chuyển trạng thái `INVALID`, thông báo cho Manager chạy tái lập tìm người khác             | FR09, UC04          |
+| T14 | Đổi giờ phân công sau khi đã đồng ý OT | OT đã `ACCEPTED`, Manager chỉnh lại giờ hoặc đổi ca của suất phân công đó                               | Bản ghi OT cũ tự động hủy (`CANCELLED`), phát sinh đề nghị OT mới buộc xác nhận lại           | BR07                |
+| T15 | Chặn vượt trần OT ngày/tháng/năm          | Xếp OT trên tập `DS05` (đã tích lũy 20h/tháng, 114h/năm)                                                     | Hệ thống chặn mọi phân công làm vượt quá `6h/ngày`, `24h/tháng` hoặc `120h/năm`            | BR04                |
+| T16 | Chứng nhận hết hạn giữa ca                  | Chứng nhận `CERT_OP` hết hạn lúc `12:00`, xếp nhân viên vào ca ngày `07:00–19:00`                      | Hệ thống loại nhân viên khỏi cả đoạn 1 (`07:00–13:00`) vì không đủ hiệu lực trọn đoạn     | BR02                |
+| T17 | Dữ liệu nguồn đổi khi solver đang chạy    | HR thu hồi chứng nhận của nhân viên trong lúc job tối ưu đang chạy                                           | Worker phát hiện lệch `data_fingerprint`, không lưu đè kết quả lỗi thời                           | BR11, NFR04         |
+| T18 | Đổi phiên bản quy tắc nghiệp vụ           | Manager tạo `rule_versions` mới (ví dụ đổi trần giờ tuần) khi đang có bản `DRAFT`                       | Bản `DRAFT` cũ tự động chuyển sang `STALE`, bắt buộc kiểm tra/chạy lại                          | FR22, BR11          |
+| T19 | Công bố đồng thời (Concurrency)             | Hai tab/request của Manager cùng gửi `POST /schedules/{id}/publish` với cùng `revision`                        | Request đầu tiên trả `200 OK` (`PUBLISHED`), request thứ hai nhận `409 Conflict`                   | NFR04, NFR12        |
+| T20 | Lỗi / Timeout của Solver                       | Giả lập solver vượt quá $10\text{s}$ hoặc gặp ngoại lệ                                                       | Job báo `FAILED`, lịch `PUBLISHED` hiện hành và bản nháp trước đó nguyên vẹn                  | NFR05               |
+| T21 | Kiểm soát phân quyền & Bảo mật dữ liệu   | Employee gọi API xem lịch đồng nghiệp hoặc gọi API công bố lịch; Admin thử công bố lịch                   | Hệ thống trả về `403 Forbidden`, không rò rỉ dữ liệu nhạy cảm                                     | NFR02, NFR03        |
+| T22 | Thông báo In-app & Audit Log                   | Thực hiện công bố lịch, duyệt nghỉ, phản hồi OT                                                                | Thông báo gửi đúng `user_id` nhận; `audit_logs` lưu đầy đủ `before_state` và `after_state` | FR16, FR18          |
+| T23 | Sao lưu và khôi phục dữ liệu               | Chạy script backup PostgreSQL, xóa dữ liệu mẫu và thực hiện restore                                             | Khôi phục toàn vẹn 100% dữ liệu và lịch sử chạy thực nghiệm                                        | NFR09               |
+| T24 | Khả năng sử dụng & Hiệu năng API           | Kiểm thử giao diện trên Chrome/Firefox/Mobile; đo tải 10 người dùng đồng thời                               | Ca đêm hiển thị rõ `T -> T+1`; API đọc $p95 \le 1\text{s}$, API ghi $p95 \le 2\text{s}$           | NFR01, NFR06, NFR07 |
+
+## 4.4. Quản trị rủi ro
+
+| Rủi ro                                                                           | Mức độ   | Biện pháp phòng ngừa và giảm thiểu                                                                                                 |
+| --------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Nhầm lẫn quy ước giả lập với quy định thật của Intel                   | Cao         | Ghi rõ tuyên bố phạm vi trên tài liệu, giao diện và báo cáo thực nghiệm                                                      |
+| Sai lệch tính toán giờ giao tuần và OT qua đêm (`00:00`)                | Cao         | Chuẩn hóa hàm cắt khoảng thời gian theo phút dương lịch; viết bộ unit test phủ 100% ca biên                                 |
+| Ghi đè dữ liệu khi nhiều thao tác diễn ra đồng thời                     | Cao         | Áp dụng `revision` (Optimistic Locking), `data_fingerprint` và khóa giao dịch theo thứ tự nhất quán                          |
+| CP-SAT không tìm được nghiệm tối ưu trong 10 giây ở quy mô 100 người | Trung bình | Lọc chặt ứng viên không đủ điều kiện trước khi đưa vào mô hình; sử dụng tối ưu phân tầng có fallback `FEASIBLE` |
+| Trễ tiến độ trong 4 tuần phát triển                                        | Cao         | Khóa cứng luồng lõi (Core MVP) xong trong Tuần 3; áp dụng Contingency Plan cắt giảm tính năng phụ nếu cần                   |
+
+## 4.5. Triển khai, bàn giao và nhật ký quyết định
+
+### Quy chuẩn triển khai & Bàn giao
+
+* Đóng gói toàn bộ hệ thống bằng `docker-compose.yml` gồm 4 dịch vụ: `frontend`, `backend-api`, `backend-worker` và `postgres`.
+* Cung cấp tệp `.env.example`, script khởi tạo database (`alembic upgrade head`), script nạp dữ liệu chuẩn (`python -m seed.load_baseline`) và script chạy benchmark tự động.
+* Hồ sơ bàn giao gồm: Mã nguồn sạch, Tài liệu SRS v5.0, Sơ đồ ERD, Tài liệu OpenAPI (`/docs`), Báo cáo kiểm thử (`T01–T24`) và Báo cáo thực nghiệm so sánh CP-SAT vs. Greedy.
+
+### Nhật ký quyết định thiết kế (Baseline Decisions)
+
+| Mã | Quyết định kiến trúc / nghiệp vụ                                                                                     | Lý do và tác động                                                                                                            |
+| --- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| D01 | Chuẩn hóa bộ nhân sự 30 người (22 Vận hành, 8 Bảo trì, 4 người đa kỹ năng) cho định biên 4+1             | Bảo đảm dư công suất $\sim 25\%$ để chu kỳ 42 ngày vận hành không OT và đủ dư địa cho thuật toán tái lập |
+| D02 | Chia ca chuẩn 12h thành 2 đoạn cố định 6h (`07:00–13:00` & `13:00–19:00`; `19:00–01:00` & `01:00–07:00`) | Đơn giản hóa biến nhị phân của CP-SAT, dễ kiểm soát ràng buộc nghỉ 12h và chia ca tại điểm giữa                |
+| D03 | Tính giờ tuần và trần OT theo số phút giao cắt thực tế với lịch dương lịch địa phương                    | Xử lý triệt để ca đêm vắt qua 00:00 và ranh giới Chủ Nhật $\rightarrow$ Thứ Hai                                    |
+| D04 | Dùng `data_fingerprint` (SHA-256) thay cho số `revision` đơn lẻ                                                    | Tự động vô hiệu hóa bản nháp cũ (`STALE`) khi bất kỳ dữ liệu nguồn nào thay đổi                                |
+| D05 | Sử dụng hàng đợi PostgreSQL (`SKIP LOCKED`) cho job tối ưu thay vì thêm Redis                                    | Giảm độ phức tạp hạ tầng triển khai Docker trong 4 tuần mà vẫn bảo đảm xử lý bất đồng bộ an toàn             |
+| D06 | Tách biệt `RuleValidator` độc lập khỏi code của CP-SAT và Greedy                                                  | Bảo đảm kiểm chứng khách quan 100% lịch công bố và công bằng khi chấm điểm thực nghiệm hai thuật toán          |
+
+---
+
+# Tài liệu tham chiếu
+
+* [SHTP – Tuyển nhân viên vận hành máy](https://shtp-training.edu.vn/tuyen-nhan-vien-van-hanh-may.html)
+* [SHTP – Tuyển kỹ thuật viên bảo trì sửa chữa](https://www.shtp-training.edu.vn/tuyen-ky-thuat-vien-bao-tri-sua-chua.html)
+* [Intel Careers – Manufacturing / Module Technician](https://intel.wd1.myworkdayjobs.com/en-US/External/job/Manufacturing-Technician-Module-Technician-Level-2--K-Thut-Vin-Sn-Xut-Bc-2-_JR0276795)
+* [Intel Global Human Rights Principles](https://www.intel.com/content/www/us/en/corporate-responsibility/human-rights.html)
+* [Bộ Tư pháp – Quy định về thời giờ làm việc, làm thêm giờ](https://htpldn.moj.gov.vn/Pages/chi-tiet-tin.aspx?ItemID=207&l=Tuvanphapluat)
+* [Google OR-Tools – Employee Scheduling](https://developers.google.com/optimization/scheduling/employee_scheduling)
+* [Google OR-Tools – CP-SAT Solver](https://developers.google.com/optimization/cp/cp_solver/)
+* [FastAPI Documentation](https://fastapi.tiangolo.com/tutorial/first-steps/)

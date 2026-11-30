@@ -147,9 +147,6 @@ function SetupContent() {
         <div>
           <div className="page-eyebrow">Cấu hình khung ca</div>
           <h1 className="page-title">Thiết lập ca và định biên</h1>
-          <p className="page-sub">
-            Quản lý mẫu ca ngày/đêm, sinh ca cho tuần làm việc và nhập định biên theo ca, vị trí và tổ phụ trách trong bản nháp.
-          </p>
         </div>
         <div className="page-actions">
           <Segmented
@@ -174,7 +171,6 @@ function SetupContent() {
             <div className="panel-head">
               <div>
                 <h2 className="panel-title">Danh sách mẫu ca</h2>
-                <p className="panel-sub">Giờ kết thúc sớm hơn giờ bắt đầu được hiểu là kết thúc hôm sau.</p>
               </div>
             </div>
             {templates.length === 0 ? (
@@ -215,7 +211,6 @@ function SetupContent() {
             <div className="panel-head">
               <div>
                 <h2 className="panel-title">Tạo mẫu ca mới</h2>
-                <p className="panel-sub">Hai mốc giờ bằng nhau sẽ bị backend từ chối.</p>
               </div>
             </div>
             <form onSubmit={handleAddTemplate} className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -256,7 +251,6 @@ function SetupContent() {
             <div className="panel-head">
               <div>
                 <h2 className="panel-title">Ca đã có trong tuần</h2>
-                <p className="panel-sub">Hiển thị đầy đủ ngày bắt đầu và ngày kết thúc của từng ca.</p>
               </div>
               <WeekNavigator weekStart={weekStart} onChange={setWeekStart} />
             </div>
@@ -296,7 +290,6 @@ function SetupContent() {
             <div className="panel-head">
               <div>
                 <h2 className="panel-title">Sinh ca từ mẫu</h2>
-                <p className="panel-sub">Ca trùng loại và mốc giờ sẽ được dùng lại (idempotent).</p>
               </div>
             </div>
             <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -358,7 +351,6 @@ function SetupContent() {
           <div className="panel-head">
             <div>
               <h2 className="panel-title">Định biên theo ca, vị trí và tổ phụ trách</h2>
-              <p className="panel-sub">Chỉnh số người cần trong bản nháp và xem lại trước khi lưu.</p>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <WeekNavigator weekStart={weekStart} onChange={setWeekStart} />

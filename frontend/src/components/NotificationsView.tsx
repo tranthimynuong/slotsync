@@ -36,9 +36,8 @@ export function NotificationsView() {
     <>
       <div className="page-head">
         <div>
-          <div className="page-eyebrow">Bổ sung sau luồng chính</div>
+          <div className="page-eyebrow">Thông báo</div>
           <h1 className="page-title">Thông báo</h1>
-          <p className="page-sub">Cập nhật theo thời gian thực về đơn nghỉ, đề xuất làm thêm và lịch vừa công bố.</p>
         </div>
         {unread > 0 && (
           <button

@@ -1,0 +1,605 @@
+from calendar import monthrange
+from datetime import date, datetime, time, timedelta
+from uuid import UUID
+
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+
+from app.core.errors import BusinessRuleError, ConflictError, NotFoundError
+from app.core.time import VN_TZ, overlap_minutes, segment_bounds, split_interval_by_local_day, subtract_intervals, week_bounds_utc
+from app.models.hr import Employee, EmployeeCapability, Position, PositionCapability
+from app.models.identity import User
+from app.models.planning import (
+    AnnualOperatingPlan, AnnualPlanRule, AnnualStaffingRule, EmployeeModule, Module,
+    MonthlyPlanDay, MonthlyStaffingRequirement,
+    MonthlyWorkforcePlan, OvertimeRegistration,
+)
+from app.models.scheduling import Assignment, RuleVersion, ScheduleVersion
+from app.models.enums import LeaveStatus, OTLedgerStatus, ScheduleReadiness, ScheduleStatus, UserRole
+from app.models.shifts import RotationConfig, ShiftInstance, ShiftTemplate, StaffingDemand, WorkPlan
+from app.models.requests import LeaveRequest
+from app.models.operations import OvertimeLedger
+from app.scheduling.plan_calendar import expand_operating_days
+from app.schemas.planning import AnnualPlanCreate, AnnualRuleCreate, AnnualStaffingRuleCreate, EmployeeModuleCreate, GenerateWeekFromMonthly, ModuleCreate, MonthlyDayPatch, MonthlyPlanCreate, MonthlyRequirementCreate, MonthlyRequirementPatch, MonthlyRebaseRequest, OvertimeRegistrationCreate, OvertimeRegistrationDecision
+
+
+class PlanningViewModel:
+    def __init__(self, db: Session) -> None:
+        self.db = db
+
+    def list_modules(self) -> list[Module]:
+        return list(self.db.scalars(select(Module).where(Module.is_active.is_(True)).order_by(Module.code)))
+
+    def list_rotations(self) -> list[RotationConfig]:
+        return list(self.db.scalars(select(RotationConfig).where(RotationConfig.is_active.is_(True)).order_by(RotationConfig.code)))
+
+    def create_module(self, payload: ModuleCreate) -> Module:
+        if self.db.scalar(select(Module).where(Module.code == payload.code)):
+            raise ConflictError("Module code already exists")
+        row = Module(code=payload.code.strip(), name=payload.name.strip())
+        self.db.add(row)
+        self.db.commit()
+        self.db.refresh(row)
+        return row
+
+    def assign_employee_module(self, payload: EmployeeModuleCreate) -> EmployeeModule:
+        if not self.db.get(Employee, payload.employee_id) or not self.db.get(Module, payload.module_id):
+            raise NotFoundError("Employee or module not found")
+        overlap = self.db.scalar(select(EmployeeModule).where(
+            EmployeeModule.employee_id == payload.employee_id,
+            EmployeeModule.module_id == payload.module_id,
+            EmployeeModule.valid_from <= (payload.valid_to or date.max),
+            (EmployeeModule.valid_to.is_(None) | (EmployeeModule.valid_to >= payload.valid_from)),
+        ))
+        if overlap:
+            raise ConflictError("Employee module interval overlaps an existing interval")
+        row = EmployeeModule(**payload.model_dump())
+        self.db.add(row)
+        self.db.commit()
+        return row
+
+    def list_annual(self, year: int | None = None) -> list[AnnualOperatingPlan]:
+        query = select(AnnualOperatingPlan)
+        if year is not None:
+            query = query.where(AnnualOperatingPlan.plan_year == year)
+        return list(self.db.scalars(query.order_by(AnnualOperatingPlan.plan_year.desc())))
+
+    def create_annual(self, actor: User, payload: AnnualPlanCreate) -> AnnualOperatingPlan:
+        if self.db.get(Module, payload.module_id) is None:
+            raise NotFoundError("Module không tồn tại")
+        duplicate = self.db.scalar(select(AnnualOperatingPlan).where(
+            AnnualOperatingPlan.plan_year == payload.plan_year,
+            AnnualOperatingPlan.module_id == payload.module_id,
+            AnnualOperatingPlan.team_id == payload.team_id,
+            AnnualOperatingPlan.status != "ARCHIVED",
+        ))
+        if duplicate:
+            raise ConflictError("Kế hoạch năm cho phạm vi này đã tồn tại")
+        row = AnnualOperatingPlan(
+            plan_year=payload.plan_year, module_id=payload.module_id,
+            team_id=payload.team_id, working_weekdays=sorted(payload.working_weekdays),
+            created_by=actor.id,
+        )
+        self.db.add(row)
+        self.db.commit()
+        self.db.refresh(row)
+        return row
+
+    def add_rule(self, plan_id: UUID, payload: AnnualRuleCreate) -> AnnualPlanRule:
+        plan = self.db.get(AnnualOperatingPlan, plan_id)
+        if not plan:
+            raise NotFoundError("Kế hoạch năm không tồn tại")
+        if plan.status == "ARCHIVED" or payload.start_date.year != plan.plan_year or payload.end_date.year != plan.plan_year:
+            raise BusinessRuleError("ERR_ANNUAL_RANGE", "Khoảng ngày phải thuộc năm của kế hoạch đang hoạt động")
+        row = AnnualPlanRule(plan_id=plan_id, **payload.model_dump())
+        self.db.add(row)
+        plan.revision += 1
+        self.db.commit()
+        self.db.refresh(row)
+        return row
+
+    def add_staffing_rule(self, plan_id: UUID, payload: AnnualStaffingRuleCreate) -> AnnualStaffingRule:
+        plan = self.db.get(AnnualOperatingPlan, plan_id, with_for_update=True)
+        if not plan:
+            raise NotFoundError("Annual plan not found")
+        if payload.start_date.year != plan.plan_year or payload.end_date.year != plan.plan_year:
+            raise BusinessRuleError("ERR_ANNUAL_RANGE", "Staffing rule must be within the plan year")
+        if not self.db.get(ShiftTemplate, payload.shift_template_id) or not self.db.get(Position, payload.position_id):
+            raise NotFoundError("Shift template or position not found")
+        conflict = self.db.scalar(select(AnnualStaffingRule).where(
+            AnnualStaffingRule.plan_id == plan_id,
+            AnnualStaffingRule.shift_template_id == payload.shift_template_id,
+            AnnualStaffingRule.position_id == payload.position_id,
+            AnnualStaffingRule.start_date <= payload.end_date,
+            AnnualStaffingRule.end_date >= payload.start_date,
+        ))
+        if conflict:
+            raise ConflictError("Overlapping staffing rule for this shift and position")
+        row = AnnualStaffingRule(plan_id=plan_id, **payload.model_dump())
+        self.db.add(row)
+        plan.revision += 1
+        self.db.commit()
+        self.db.refresh(row)
+        return row
+
+    def annual_days(self, plan_id: UUID, start: date, end: date) -> list[dict]:
+        plan = self.db.get(AnnualOperatingPlan, plan_id)
+        if not plan:
+            raise NotFoundError("Kế hoạch năm không tồn tại")
+        if start > end or start.year != plan.plan_year or end.year != plan.plan_year:
+            raise BusinessRuleError("ERR_ANNUAL_RANGE", "Khoảng xem phải thuộc năm kế hoạch")
+        rules = list(self.db.scalars(select(AnnualPlanRule).where(
+            AnnualPlanRule.plan_id == plan_id,
+            AnnualPlanRule.start_date <= end,
+            AnnualPlanRule.end_date >= start,
+        ).order_by(AnnualPlanRule.priority.desc(), AnnualPlanRule.created_at.desc())))
+        base_working_days = set(expand_operating_days(plan.plan_year, set(plan.working_weekdays), {}))
+        result = []
+        day = start
+        while day <= end:
+            rule = next((r for r in rules if r.kind != "PATTERN" and r.start_date <= day <= r.end_date), None)
+            result.append({
+                "work_date": day,
+                "is_working": rule.is_working if rule else day in base_working_days,
+                "source_rule_id": rule.id if rule else None,
+            })
+            day += timedelta(days=1)
+        return result
+
+    def create_monthly(self, actor: User, payload: MonthlyPlanCreate) -> MonthlyWorkforcePlan:
+        annual = self.db.get(AnnualOperatingPlan, payload.annual_plan_id)
+        if not annual:
+            raise NotFoundError("Kế hoạch năm không tồn tại")
+        if payload.month_start.day != 1 or payload.month_start.year != annual.plan_year:
+            raise BusinessRuleError("ERR_MONTH_RANGE", "Tháng không thuộc kế hoạch năm")
+        old = self.db.scalar(select(MonthlyWorkforcePlan).where(
+            MonthlyWorkforcePlan.annual_plan_id == annual.id,
+            MonthlyWorkforcePlan.month_start == payload.month_start,
+        ))
+        if old:
+            raise ConflictError("Kế hoạch tháng đã tồn tại; hãy chỉnh sửa bản hiện có")
+        last = date(payload.month_start.year, payload.month_start.month, monthrange(payload.month_start.year, payload.month_start.month)[1])
+        days = self.annual_days(annual.id, payload.month_start, last)
+        row = MonthlyWorkforcePlan(
+            annual_plan_id=annual.id, month_start=payload.month_start,
+            source_annual_revision=annual.revision, created_by=actor.id,
+        )
+        self.db.add(row)
+        self.db.flush()
+        self.db.add_all(MonthlyPlanDay(plan_id=row.id, **day) for day in days)
+        staffing_rules = list(self.db.scalars(select(AnnualStaffingRule).where(
+            AnnualStaffingRule.plan_id == annual.id,
+            AnnualStaffingRule.start_date <= last,
+            AnnualStaffingRule.end_date >= payload.month_start,
+        )))
+        for day in days:
+            if not day["is_working"]:
+                continue
+            for rule in staffing_rules:
+                if rule.start_date <= day["work_date"] <= rule.end_date:
+                    self.db.add(MonthlyStaffingRequirement(
+                        plan_id=row.id, work_date=day["work_date"],
+                        shift_template_id=rule.shift_template_id,
+                        position_id=rule.position_id, required_count=rule.required_count,
+                    ))
+        self.db.commit()
+        self.db.refresh(row)
+        return row
+
+    def list_monthly(self, month_start: date | None = None) -> list[MonthlyWorkforcePlan]:
+        query = select(MonthlyWorkforcePlan)
+        if month_start:
+            query = query.where(MonthlyWorkforcePlan.month_start == month_start)
+        return list(self.db.scalars(query.order_by(MonthlyWorkforcePlan.month_start.desc())))
+
+    def monthly_days(self, plan_id: UUID) -> list[MonthlyPlanDay]:
+        if not self.db.get(MonthlyWorkforcePlan, plan_id):
+            raise NotFoundError("Kế hoạch tháng không tồn tại")
+        return list(self.db.scalars(select(MonthlyPlanDay).where(MonthlyPlanDay.plan_id == plan_id).order_by(MonthlyPlanDay.work_date)))
+
+    def monthly_requirements(self, plan_id: UUID) -> list[MonthlyStaffingRequirement]:
+        if not self.db.get(MonthlyWorkforcePlan, plan_id):
+            raise NotFoundError("Monthly plan not found")
+        return list(self.db.scalars(select(MonthlyStaffingRequirement).where(
+            MonthlyStaffingRequirement.plan_id == plan_id,
+        ).order_by(MonthlyStaffingRequirement.work_date)))
+
+    def patch_monthly_requirement(self, plan_id: UUID, item_id: UUID, payload: MonthlyRequirementPatch) -> MonthlyStaffingRequirement:
+        plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
+        item = self.db.get(MonthlyStaffingRequirement, item_id)
+        if not plan or not item or item.plan_id != plan_id:
+            raise NotFoundError("Monthly requirement not found")
+        if plan.status in {"ACTIVE", "ARCHIVED"}:
+            raise BusinessRuleError("ERR_PLAN_LOCKED", "Monthly plan is locked")
+        if plan.revision != payload.revision:
+            raise ConflictError("Monthly plan changed; reload before editing")
+        item.required_count = payload.required_count
+        item.is_manual = True
+        plan.revision += 1
+        self.db.commit()
+        self.db.refresh(item)
+        return item
+
+    def add_monthly_requirement(self, plan_id: UUID, payload: MonthlyRequirementCreate) -> MonthlyStaffingRequirement:
+        plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
+        if not plan:
+            raise NotFoundError("Monthly plan not found")
+        if plan.status in {"ACTIVE", "ARCHIVED"}:
+            raise BusinessRuleError("ERR_PLAN_LOCKED", "Monthly plan is locked")
+        if plan.revision != payload.revision:
+            raise ConflictError("Monthly plan changed; reload before editing")
+        day = self.db.scalar(select(MonthlyPlanDay).where(MonthlyPlanDay.plan_id == plan_id, MonthlyPlanDay.work_date == payload.work_date))
+        if not day or not day.is_working:
+            raise BusinessRuleError("ERR_NONWORKING_DAY", "Requirement needs a working day")
+        if not self.db.get(ShiftTemplate, payload.shift_template_id) or not self.db.get(Position, payload.position_id):
+            raise NotFoundError("Shift template or position not found")
+        existing = self.db.scalar(select(MonthlyStaffingRequirement).where(
+            MonthlyStaffingRequirement.plan_id == plan_id,
+            MonthlyStaffingRequirement.work_date == payload.work_date,
+            MonthlyStaffingRequirement.shift_template_id == payload.shift_template_id,
+            MonthlyStaffingRequirement.position_id == payload.position_id,
+        ))
+        if existing:
+            raise ConflictError("Requirement already exists; edit its count")
+        row = MonthlyStaffingRequirement(plan_id=plan_id, work_date=payload.work_date,
+            shift_template_id=payload.shift_template_id, position_id=payload.position_id,
+            required_count=payload.required_count, is_manual=True)
+        self.db.add(row)
+        plan.revision += 1
+        self.db.commit()
+        self.db.refresh(row)
+        return row
+
+    def patch_monthly_day(self, plan_id: UUID, day_id: UUID, payload: MonthlyDayPatch) -> MonthlyPlanDay:
+        plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
+        day = self.db.get(MonthlyPlanDay, day_id)
+        if not plan or not day or day.plan_id != plan_id:
+            raise NotFoundError("Ngày kế hoạch không tồn tại")
+        if plan.status in {"ACTIVE", "ARCHIVED"}:
+            raise BusinessRuleError("ERR_PLAN_LOCKED", "Kế hoạch đã khóa")
+        if plan.revision != payload.revision:
+            raise ConflictError("Kế hoạch tháng đã thay đổi")
+        if not payload.is_working:
+            demand = self.db.scalar(select(MonthlyStaffingRequirement).where(
+                MonthlyStaffingRequirement.plan_id == plan_id,
+                MonthlyStaffingRequirement.work_date == day.work_date,
+                MonthlyStaffingRequirement.required_count > 0,
+            ))
+            if demand:
+                raise BusinessRuleError("ERR_DAY_IN_USE", "Remove staffing demand before marking the day off")
+        day.is_working = payload.is_working
+        day.note = payload.note
+        day.is_manual = True
+        plan.revision += 1
+        self.db.commit()
+        self.db.refresh(day)
+        return day
+
+    def rebase_monthly(self, plan_id: UUID, payload: MonthlyRebaseRequest) -> MonthlyWorkforcePlan:
+        plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
+        if not plan:
+            raise NotFoundError("Monthly plan not found")
+        if plan.status == "ARCHIVED":
+            raise BusinessRuleError("ERR_PLAN_LOCKED", "Archived plan cannot be rebased")
+        if plan.revision != payload.revision:
+            raise ConflictError("Monthly plan changed; reload before syncing")
+        annual = self.db.get(AnnualOperatingPlan, plan.annual_plan_id)
+        if not annual or annual.status == "ARCHIVED":
+            raise BusinessRuleError("ERR_ANNUAL_PLAN", "Annual source is unavailable")
+        month_end = date(plan.month_start.year, plan.month_start.month, monthrange(plan.month_start.year, plan.month_start.month)[1])
+        affected_weeks = set(self.db.scalars(select(ShiftInstance.week_start).where(ShiftInstance.monthly_plan_id == plan.id)))
+        if affected_weeks and self.db.scalar(select(ScheduleVersion).where(
+            ScheduleVersion.week_start.in_(affected_weeks),
+            ScheduleVersion.status == ScheduleStatus.PUBLISHED,
+        )):
+            raise BusinessRuleError("BR09", "Published weeks cannot be changed through monthly rebase")
+        source_days = {item["work_date"]: item for item in self.annual_days(annual.id, plan.month_start, month_end)}
+        days = list(self.db.scalars(select(MonthlyPlanDay).where(MonthlyPlanDay.plan_id == plan.id)))
+        for day in days:
+            if not day.is_manual:
+                source = source_days[day.work_date]
+                day.is_working = source["is_working"]
+                day.source_rule_id = source["source_rule_id"]
+        working_dates = {day.work_date for day in days if day.is_working}
+        annual_rules = list(self.db.scalars(select(AnnualStaffingRule).where(
+            AnnualStaffingRule.plan_id == annual.id,
+            AnnualStaffingRule.start_date <= month_end,
+            AnnualStaffingRule.end_date >= plan.month_start,
+        )))
+        desired: dict[tuple[date, UUID, UUID], int] = {}
+        for work_date in working_dates:
+            for rule in annual_rules:
+                if rule.start_date <= work_date <= rule.end_date:
+                    desired[(work_date, rule.shift_template_id, rule.position_id)] = rule.required_count
+        existing = list(self.db.scalars(select(MonthlyStaffingRequirement).where(MonthlyStaffingRequirement.plan_id == plan.id)))
+        existing_by_key = {(r.work_date, r.shift_template_id, r.position_id): r for r in existing}
+        for key, row in existing_by_key.items():
+            if row.is_manual:
+                continue
+            if key not in desired:
+                self.db.delete(row)
+            else:
+                row.required_count = desired[key]
+        for key, count in desired.items():
+            if key not in existing_by_key:
+                work_date, template_id, position_id = key
+                self.db.add(MonthlyStaffingRequirement(
+                    plan_id=plan.id, work_date=work_date,
+                    shift_template_id=template_id, position_id=position_id,
+                    required_count=count,
+                ))
+        plan.source_annual_revision = annual.revision
+        plan.revision += 1
+        if affected_weeks:
+            self.db.execute(update(ScheduleVersion).where(
+                ScheduleVersion.week_start.in_(affected_weeks),
+                ScheduleVersion.status.in_((ScheduleStatus.DRAFT, ScheduleStatus.REVIEW)),
+            ).values(readiness=ScheduleReadiness.STALE))
+        self.db.commit()
+        self.db.refresh(plan)
+        return plan
+
+    def generate_week_from_monthly(self, payload: GenerateWeekFromMonthly) -> dict:
+        if payload.week_start.weekday() != 0:
+            raise BusinessRuleError("BR01", "Week must start on Monday")
+        annual = self.db.get(AnnualOperatingPlan, payload.annual_plan_id)
+        if not annual or annual.status == "ARCHIVED":
+            raise NotFoundError("Annual plan not found")
+        self.db.execute(select(func.pg_advisory_xact_lock(59601, payload.week_start.toordinal())))
+        published = self.db.scalar(select(ScheduleVersion).where(
+            ScheduleVersion.week_start == payload.week_start,
+            ScheduleVersion.status == ScheduleStatus.PUBLISHED,
+        ))
+        if published:
+            raise BusinessRuleError("BR09", "Published week cannot be overwritten; create a new version")
+        first = payload.week_start
+        last = first + timedelta(days=6)
+        if annual.plan_year not in {first.year, last.year}:
+            raise BusinessRuleError("ERR_WEEK_YEAR", "Week does not touch the selected annual plan")
+        months = {date((first + timedelta(days=i)).year, (first + timedelta(days=i)).month, 1) for i in range(7)}
+        plans = list(self.db.scalars(select(MonthlyWorkforcePlan).join(
+            AnnualOperatingPlan, MonthlyWorkforcePlan.annual_plan_id == AnnualOperatingPlan.id,
+        ).where(
+            AnnualOperatingPlan.module_id == annual.module_id,
+            AnnualOperatingPlan.team_id == annual.team_id,
+            MonthlyWorkforcePlan.month_start.in_(months),
+            MonthlyWorkforcePlan.status != "ARCHIVED",
+        )))
+        if len(plans) != len(months):
+            raise BusinessRuleError("ERR_MONTH_MISSING", "Create monthly plans for every month touched by this week")
+        if any(p.source_annual_revision != self.db.get(AnnualOperatingPlan, p.annual_plan_id).revision for p in plans):
+            raise ConflictError("A monthly plan is stale because the annual plan changed")
+        plan_by_month = {p.month_start: p for p in plans}
+        plan_ids = [p.id for p in plans]
+        day_rows = list(self.db.scalars(select(MonthlyPlanDay).where(
+            MonthlyPlanDay.plan_id.in_(plan_ids),
+            MonthlyPlanDay.work_date >= first, MonthlyPlanDay.work_date <= last,
+        )))
+        days = {d.work_date: d for d in day_rows}
+        if len(days) != 7:
+            raise BusinessRuleError("ERR_MONTH_DAYS", "Monthly plan does not cover the full week")
+        requirements = list(self.db.scalars(select(MonthlyStaffingRequirement).where(
+            MonthlyStaffingRequirement.plan_id.in_(plan_ids),
+            MonthlyStaffingRequirement.work_date >= first,
+            MonthlyStaffingRequirement.work_date <= last,
+        )))
+        reqs_by_day: dict[date, list[MonthlyStaffingRequirement]] = {}
+        for req in requirements:
+            if req.required_count > 0:
+                reqs_by_day.setdefault(req.work_date, []).append(req)
+        if any(day.is_working and not reqs_by_day.get(day.work_date) for day in days.values()):
+            raise BusinessRuleError("ERR_NO_DEMAND", "A working day has no staffing requirement")
+        template_ids = {r.shift_template_id for r in requirements}
+        templates = {t.id: t for t in self.db.scalars(select(ShiftTemplate).where(ShiftTemplate.id.in_(template_ids)))}
+        shifts_created = 0
+        demands_created = 0
+        for work_date, day_reqs in sorted(reqs_by_day.items()):
+            plan = plan_by_month[date(work_date.year, work_date.month, 1)]
+            for template_id in {r.shift_template_id for r in day_reqs}:
+                template = templates[template_id]
+                start_at = datetime.combine(work_date, template.start_time, tzinfo=VN_TZ)
+                existing = self.db.scalar(select(ShiftInstance).where(
+                    ShiftInstance.template_id == template_id,
+                    ShiftInstance.start_at == start_at,
+                    ShiftInstance.module_id == annual.module_id,
+                ))
+                if existing is None:
+                    existing = self.db.scalar(select(ShiftInstance).where(
+                        ShiftInstance.template_id == template_id,
+                        ShiftInstance.start_at == start_at,
+                        ShiftInstance.module_id.is_(None),
+                        ShiftInstance.monthly_plan_id.is_(None),
+                    ))
+                if existing and existing.monthly_plan_id not in (None, plan.id):
+                    raise ConflictError("Shift was generated from a different monthly plan")
+                shift = existing or ShiftInstance(
+                    template_id=template_id, module_id=annual.module_id,
+                    monthly_plan_id=plan.id, week_start=first,
+                    start_at=start_at, end_at=start_at + timedelta(minutes=template.duration_minutes),
+                )
+                if existing is None:
+                    self.db.add(shift)
+                    self.db.flush()
+                    shifts_created += 1
+                else:
+                    shift.module_id = annual.module_id
+                    shift.monthly_plan_id = plan.id
+                for req in (r for r in day_reqs if r.shift_template_id == template_id):
+                    demand = self.db.scalar(select(StaffingDemand).where(
+                        StaffingDemand.shift_id == shift.id, StaffingDemand.position_id == req.position_id,
+                    ))
+                    if demand is None:
+                        self.db.add(StaffingDemand(shift_id=shift.id, module_id=annual.module_id,
+                            position_id=req.position_id, required_count=req.required_count))
+                        demands_created += 1
+                    elif demand.required_count != req.required_count:
+                        demand.required_count = req.required_count
+                        demand.revision += 1
+        self.db.execute(update(ScheduleVersion).where(
+            ScheduleVersion.week_start == first,
+            ScheduleVersion.status.in_((ScheduleStatus.DRAFT, ScheduleStatus.REVIEW)),
+        ).values(readiness=ScheduleReadiness.STALE))
+        self.db.commit()
+        return {"week_start": first, "shift_count": shifts_created, "requirement_count": demands_created}
+
+    def register_overtime(self, actor: User, payload: OvertimeRegistrationCreate) -> OvertimeRegistration:
+        employee = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
+        if not employee:
+            raise BusinessRuleError("ERR_EMPLOYEE", "Tài khoản chưa gắn với nhân viên")
+        shift = self.db.get(ShiftInstance, payload.shift_id)
+        if not shift:
+            raise NotFoundError("Shift not found")
+        demand = self.db.scalar(select(StaffingDemand).where(
+            StaffingDemand.shift_id == shift.id,
+            StaffingDemand.position_id == payload.position_id,
+            StaffingDemand.required_count > 0,
+        ))
+        if not demand:
+            raise BusinessRuleError("ERR_NO_DEMAND", "No staffing requirement for the chosen position")
+        start_at, end_at = segment_bounds(
+            shift.start_at, shift.template.split_minutes, shift.template.duration_minutes, payload.segment_no,
+        )
+        if start_at <= datetime.now(VN_TZ):
+            raise BusinessRuleError("ERR_OT_PAST", "Cannot register for a shift that has started")
+        week_start = shift.week_start
+        current_week = datetime.now(VN_TZ).date() - timedelta(days=datetime.now(VN_TZ).weekday())
+        if week_start != current_week + timedelta(days=7):
+            raise BusinessRuleError("ERR_OT_WEEK", "Chỉ đăng ký tăng ca cho tuần tiếp theo")
+        if shift.module_id:
+            work_date = shift.start_at.astimezone(VN_TZ).date()
+            membership = self.db.scalar(select(EmployeeModule).where(
+                EmployeeModule.employee_id == employee.id,
+                EmployeeModule.module_id == shift.module_id,
+                EmployeeModule.valid_from <= work_date,
+                (EmployeeModule.valid_to.is_(None) | (EmployeeModule.valid_to >= work_date)),
+            ))
+            if not membership:
+                raise BusinessRuleError("BR02", "Employee is not eligible for this module")
+        required_caps = list(self.db.scalars(select(PositionCapability).where(
+            PositionCapability.position_id == payload.position_id,
+            PositionCapability.is_required.is_(True),
+        )))
+        for required in required_caps:
+            qualified = self.db.scalar(select(EmployeeCapability).where(
+                EmployeeCapability.employee_id == employee.id,
+                EmployeeCapability.capability_id == required.capability_id,
+                EmployeeCapability.valid_from <= start_at,
+                (EmployeeCapability.valid_to.is_(None) | (EmployeeCapability.valid_to >= end_at)),
+            ))
+            if not qualified:
+                raise BusinessRuleError("BR02", "Employee lacks a required valid qualification")
+        leave = self.db.scalar(select(LeaveRequest).where(
+            LeaveRequest.employee_id == employee.id,
+            LeaveRequest.status == LeaveStatus.APPROVED,
+            LeaveRequest.start_at < end_at,
+            LeaveRequest.end_at > start_at,
+        ))
+        if leave:
+            raise BusinessRuleError("BR02", "Approved leave overlaps the selected shift")
+        work_plans = list(self.db.scalars(select(WorkPlan).where(
+            WorkPlan.employee_id == employee.id,
+            WorkPlan.start_at < end_at, WorkPlan.end_at > start_at,
+        )))
+        ot_slices: dict[date, int] = {}
+        for interval_start, interval_end in subtract_intervals(
+            start_at, end_at, [(w.start_at, w.end_at) for w in work_plans]
+        ):
+            for day, minutes in split_interval_by_local_day(interval_start, interval_end).items():
+                ot_slices[day] = ot_slices.get(day, 0) + minutes
+        if not ot_slices:
+            raise BusinessRuleError("ERR_NOT_OT", "Selected interval is already in the employee work plan")
+        rule = self.db.scalar(select(RuleVersion).where(RuleVersion.is_active.is_(True)))
+        if not rule:
+            raise BusinessRuleError("ERR_NO_ACTIVE_RULE", "No active scheduling rules")
+        week_begin, week_end = week_bounds_utc(week_start)
+        rest = timedelta(hours=rule.min_rest_hours)
+        assigned = list(self.db.scalars(select(Assignment).join(
+            ScheduleVersion, Assignment.version_id == ScheduleVersion.id,
+        ).where(
+            Assignment.employee_id == employee.id,
+            ScheduleVersion.status == ScheduleStatus.PUBLISHED,
+            Assignment.start_at < end_at + rest,
+            Assignment.end_at > start_at - rest,
+        )))
+        for assignment in assigned:
+            if overlap_minutes(start_at, end_at, assignment.start_at, assignment.end_at) > 0:
+                raise BusinessRuleError("BR02", "Selected overtime overlaps a published assignment")
+            if start_at >= assignment.end_at and start_at - assignment.end_at < rest:
+                raise BusinessRuleError("BR03", "Minimum rest before overtime is not met")
+            if assignment.start_at >= end_at and assignment.start_at - end_at < rest:
+                raise BusinessRuleError("BR03", "Minimum rest after overtime is not met")
+        published_week = list(self.db.scalars(select(Assignment).join(
+            ScheduleVersion, Assignment.version_id == ScheduleVersion.id,
+        ).where(
+            Assignment.employee_id == employee.id,
+            ScheduleVersion.status == ScheduleStatus.PUBLISHED,
+            Assignment.start_at < week_end,
+            Assignment.end_at > week_begin,
+        )))
+        week_minutes = sum(overlap_minutes(a.start_at, a.end_at, week_begin, week_end) for a in published_week)
+        week_minutes += overlap_minutes(start_at, end_at, week_begin, week_end)
+        if week_minutes > rule.max_hours_week * 60:
+            raise BusinessRuleError("BR04", "Weekly working hours limit exceeded")
+        if len({a.shift_id for a in published_week} | {shift.id}) > rule.max_shifts_week:
+            raise BusinessRuleError("BR04", "Weekly shift count limit exceeded")
+        committed = list(self.db.scalars(select(OvertimeLedger).where(
+            OvertimeLedger.employee_id == employee.id,
+            OvertimeLedger.status == OTLedgerStatus.COMMITTED,
+            OvertimeLedger.calendar_date >= date(week_start.year - 1, 1, 1),
+            OvertimeLedger.calendar_date < date(week_start.year + 2, 1, 1),
+        )))
+        by_day: dict[date, int] = {}
+        for entry in committed:
+            by_day[entry.calendar_date] = by_day.get(entry.calendar_date, 0) + entry.ot_minutes
+        for day, minutes in ot_slices.items():
+            if by_day.get(day, 0) + minutes > rule.ot_daily_limit_minutes:
+                raise BusinessRuleError("BR04", "Daily overtime limit exceeded")
+            month_total = sum(v for d, v in by_day.items() if d.year == day.year and d.month == day.month)
+            month_total += sum(v for d, v in ot_slices.items() if d.year == day.year and d.month == day.month)
+            if month_total > rule.ot_monthly_limit_minutes:
+                raise BusinessRuleError("BR04", "Monthly overtime limit exceeded")
+            year_total = sum(v for d, v in by_day.items() if d.year == day.year)
+            year_total += sum(v for d, v in ot_slices.items() if d.year == day.year)
+            if year_total > rule.ot_yearly_limit_minutes:
+                raise BusinessRuleError("BR04", "Yearly overtime limit exceeded")
+        config = rule.extra_config if rule else {}
+        cutoff_weekday = int(config.get("ot_registration_cutoff_weekday", 5))
+        if cutoff_weekday not in range(1, 8):
+            raise BusinessRuleError("ERR_OT_CUTOFF", "Ngày chốt OT cấu hình không hợp lệ")
+        cutoff_time = time.fromisoformat(config.get("ot_registration_cutoff_time", "00:00"))
+        cutoff = datetime.combine(week_start - timedelta(days=7 - cutoff_weekday + 1), cutoff_time, tzinfo=VN_TZ)
+        status = "EXCEPTION" if datetime.now(VN_TZ) >= cutoff else "PENDING"
+        row = OvertimeRegistration(
+            employee_id=employee.id, week_start=week_start,
+            shift_id=shift.id, position_id=payload.position_id, segment_no=payload.segment_no,
+            start_at=start_at, end_at=end_at, status=status,
+        )
+        self.db.add(row)
+        self.db.commit()
+        self.db.refresh(row)
+        return row
+
+    def list_overtime_registrations(self, actor: User, week_start: date | None = None) -> list[OvertimeRegistration]:
+        query = select(OvertimeRegistration)
+        if actor.role == UserRole.EMPLOYEE:
+            employee = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
+            if not employee:
+                return []
+            query = query.where(OvertimeRegistration.employee_id == employee.id)
+        if week_start:
+            query = query.where(OvertimeRegistration.week_start == week_start)
+        return list(self.db.scalars(query.order_by(OvertimeRegistration.created_at.desc())))
+
+    def decide_overtime_registration(self, actor: User, registration_id: UUID, payload: OvertimeRegistrationDecision) -> OvertimeRegistration:
+        row = self.db.get(OvertimeRegistration, registration_id, with_for_update=True)
+        if not row:
+            raise NotFoundError("Overtime registration not found")
+        if row.status not in {"PENDING", "EXCEPTION"}:
+            raise ConflictError("Overtime registration has already been decided")
+        row.status = "APPROVED" if payload.approved else "REJECTED"
+        row.review_note = payload.note
+        row.reviewed_by = actor.id
+        row.reviewed_at = datetime.now(VN_TZ)
+        self.db.commit()
+        self.db.refresh(row)
+        return row

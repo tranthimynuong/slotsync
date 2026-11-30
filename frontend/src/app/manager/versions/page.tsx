@@ -26,9 +26,8 @@ export default function VersionsHistoryPage() {
     <>
       <div className="page-head">
         <div>
-          <div className="page-eyebrow">Bổ sung sau luồng chính</div>
+          <div className="page-eyebrow">Theo dõi & lịch sử</div>
           <h1 className="page-title">Lịch sử phiên bản & Nhật ký công bố</h1>
-          <p className="page-sub">Mỗi tuần chỉ có một phiên bản đang hiện hành; các phiên bản trước được lưu để đối chiếu.</p>
         </div>
       </div>
 
