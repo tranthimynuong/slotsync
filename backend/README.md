@@ -57,6 +57,7 @@ backend/
 ├── alembic.ini                 # Cấu hình Alembic
 ├── Dockerfile                  # Container image cho API và Worker
 ├── pyproject.toml              # Khai báo dependencies, Ruff, Pytest
+├── requirements.txt            # Danh sách gói phụ thuộc cho pip
 └── start-dev.ps1               # Script PowerShell khởi chạy nhanh trên Windows
 ```
 
@@ -124,7 +125,7 @@ python -m venv .venv
 # macOS / Linux:
 # source .venv/bin/activate
 
-pip install -r requirements.txt
+ .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
 > Nếu cần chạy `pytest`, `ruff` hoặc `scripts/test_live_api.py` bằng `pip`, cài thêm: `pip install pytest httpx ruff`.
