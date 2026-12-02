@@ -124,6 +124,28 @@ export default function AnnualPage() {
     finally { setBusy(false); }
   };
 
+  const selectedPlan = plans.find((p) => p.id === selectedId) ?? null;
+
+  const submitReview = async () => {
+    if (!selectedPlan) return;
+    setBusy(true); setError("");
+    try {
+      const updated = await api.submitAnnualReview(selectedPlan.id, selectedPlan.revision);
+      setPlans((cur) => cur.map((p) => (p.id === updated.id ? updated : p)));
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  const publishPlan = async () => {
+    if (!selectedPlan) return;
+    setBusy(true); setError("");
+    try {
+      const updated = await api.publishAnnualPlan(selectedPlan.id, selectedPlan.revision);
+      setPlans((cur) => cur.map((p) => (p.id === updated.id ? updated : p)));
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
   return <>
     <div className="page-head">
       <div>
@@ -160,14 +182,27 @@ export default function AnnualPage() {
       </div>
     </div>
 
-    {selectedId && (
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+    {selectedPlan && (
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>
+          Trạng thái: <code>{selectedPlan.status}</code> · Rev {selectedPlan.revision}
+        </span>
         <button type="button" className="btn btn--secondary btn--sm" onClick={() => { setStaffStart(`${year}-01-01`); setStaffEnd(`${year}-12-31`); setStaffingForm(true); }}>
           Thiết lập định biên theo khoảng
         </button>
         <button type="button" className="btn btn--secondary btn--sm" onClick={() => { setStaffStart(`${year}-01-01`); setStaffEnd(`${year}-12-31`); setPatternForm(true); }}>
           Thiết lập chu kỳ ca
         </button>
+        {selectedPlan.status === "DRAFT" && (
+          <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={submitReview}>
+            Gửi duyệt (REVIEW)
+          </button>
+        )}
+        {(selectedPlan.status === "DRAFT" || selectedPlan.status === "REVIEW") && (
+          <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={publishPlan}>
+            Công bố lịch năm (ACTIVE)
+          </button>
+        )}
       </div>
     )}
 

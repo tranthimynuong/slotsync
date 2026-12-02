@@ -308,6 +308,16 @@ class CPSATSolver:
             for p in (1, 2)
             if ot_mins_map[(e_i, s.id, p)] > 0
         )
+        approved_ot_set = set(snapshot.approved_ot_registrations)
+        unregistered_ot_terms = [
+            ot_mins_map[(e_i, d.shift_id, p)] * x[(e_i, d.shift_id, d.position_id, p)]
+            for d in demands
+            for p in (1, 2)
+            for e_i, emp in enumerate(employees)
+            if ot_mins_map[(e_i, d.shift_id, p)] > 0
+            and (emp.id, d.shift_id, d.position_id, p) not in approved_ot_set
+        ]
+        unregistered_ot_expr = sum(unregistered_ot_terms) if unregistered_ot_terms else 0
         team_dev_expr = sum(
             seg_active[(e_i, s.id, p)]
             for e_i, emp in enumerate(employees)
@@ -343,10 +353,11 @@ class CPSATSolver:
 
         if snapshot.mode == OptimizationMode.INITIAL:
             tiers = [
-                ("shortage", shortage_expr, 0.35),
-                ("ot", ot_expr, 0.25),
-                ("team_dev", team_dev_expr, 0.15),
-                ("balance", balance_expr, 0.15),
+                ("shortage", shortage_expr, 0.30),
+                ("ot", ot_expr, 0.20),
+                ("ot_volunteer", unregistered_ot_expr, 0.15),
+                ("team_dev", team_dev_expr, 0.12),
+                ("balance", balance_expr, 0.13),
                 ("preference", pref_expr, 0.10),
             ]
         else:
@@ -363,13 +374,14 @@ class CPSATSolver:
             change_expr = sum(change_terms) if change_terms else 0
             split_expr = sum(split_indicator.values()) if split_indicator else 0
             tiers = [
-                ("shortage", shortage_expr, 0.30),
-                ("changes", change_expr, 0.20),
-                ("ot", ot_expr, 0.15),
-                ("splits", split_expr, 0.10),
-                ("team_dev", team_dev_expr, 0.10),
-                ("balance", balance_expr, 0.08),
-                ("preference", pref_expr, 0.07),
+                ("shortage", shortage_expr, 0.28),
+                ("changes", change_expr, 0.18),
+                ("ot", ot_expr, 0.14),
+                ("ot_volunteer", unregistered_ot_expr, 0.10),
+                ("splits", split_expr, 0.09),
+                ("team_dev", team_dev_expr, 0.08),
+                ("balance", balance_expr, 0.07),
+                ("preference", pref_expr, 0.06),
             ]
 
         solver = cp_model.CpSolver()

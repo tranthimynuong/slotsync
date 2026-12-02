@@ -7,6 +7,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 class ModuleCreate(BaseModel):
     code: str = Field(min_length=1, max_length=32)
     name: str = Field(min_length=1, max_length=120)
+    shift_lead_user_id: UUID | None = None
+
+
+class ModuleAssignLead(BaseModel):
+    shift_lead_user_id: UUID | None = None
 
 
 class ModuleOut(ModuleCreate):
@@ -63,6 +68,36 @@ class AnnualPlanOut(BaseModel):
     working_weekdays: list[int]
     status: str
     revision: int
+    effective_from: date | None = None
+    effective_to: date | None = None
+    published_by: UUID | None = None
+    published_at: datetime | None = None
+    approved_by: UUID | None = None
+    approved_at: datetime | None = None
+    review_note: str | None = None
+
+
+class PlanSubmitReviewRequest(BaseModel):
+    revision: int = Field(ge=1)
+    note: str | None = Field(default=None, max_length=500)
+
+
+class PlanPublishRequest(BaseModel):
+    revision: int = Field(ge=1)
+    effective_from: date | None = None
+    effective_to: date | None = None
+    note: str | None = Field(default=None, max_length=500)
+
+
+class WeeklyCutoffOut(BaseModel):
+    week_start: date
+    employee_cutoff_exclusive: datetime
+    employee_cutoff_display: str
+    leader_window_start: datetime
+    leader_window_end: datetime
+    manager_review_start: datetime
+    manager_review_end: datetime
+    publish_target_at: datetime
 
 
 class AnnualRuleCreate(BaseModel):
@@ -133,6 +168,13 @@ class MonthlyPlanOut(BaseModel):
     source_annual_revision: int
     status: str
     revision: int
+    effective_from: date | None = None
+    effective_to: date | None = None
+    published_by: UUID | None = None
+    published_at: datetime | None = None
+    approved_by: UUID | None = None
+    approved_at: datetime | None = None
+    review_note: str | None = None
 
 
 class MonthlyDayOut(BaseModel):

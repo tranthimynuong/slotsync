@@ -18,9 +18,8 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     sql_path = (
-        Path(__file__).resolve().parents[3]
-        / "supabase"
-        / "migrations"
+        Path(__file__).resolve().parents[1]
+        / "sql"
         / "20261128000100_slotsync_v5.sql"
     )
     sql = sql_path.read_text(encoding="utf-8")

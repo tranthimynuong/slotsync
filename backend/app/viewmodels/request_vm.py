@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.deps import RequestMeta
 from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
-from app.core.time import now_utc, overlap_minutes, week_bounds_utc, week_start_of
+from app.core.time import VN_TZ, now_utc, overlap_minutes, week_bounds_utc, week_start_of, weekly_cutoff_schedule
 from app.models.enums import (
     AuditScope,
     IncidentStatus,
@@ -66,12 +66,19 @@ class RequestViewModel:
         emp = self._require_employee_for_user(actor)
         results: list[Preference] = []
         changed_weeks = set()
+        active_rule = self.sched_repo.get_active_rule_version()
+        extra_cfg = active_rule.extra_config if active_rule else None
         for item in payload.items:
             shift = self.shift_repo.get_shift(item.shift_id)
             if shift is None:
                 raise NotFoundError("Không tìm thấy ca đăng ký nguyện vọng.")
-            if now_utc() >= week_bounds_utc(shift.week_start)[0]:
-                raise BusinessRuleError("BR12", "Đã hết thời hạn đăng ký nguyện vọng của tuần này.")
+            cutoff_info = weekly_cutoff_schedule(shift.week_start, extra_cfg)
+            cutoff_exclusive = cutoff_info["employee_cutoff_exclusive"]
+            if now_utc() >= cutoff_exclusive:
+                raise BusinessRuleError(
+                    "BR12",
+                    f"Đã qua hạn chốt đăng ký nguyện vọng ({cutoff_info['employee_cutoff_display']}).",
+                )
             changed_weeks.add(shift.week_start)
             existing = self.req_repo.get_preference(emp.id, item.shift_id)
             if existing is not None:
@@ -135,7 +142,16 @@ class RequestViewModel:
             raise BusinessRuleError("BR01", "Thời điểm kết thúc nghỉ phải sau thời điểm bắt đầu.")
 
         now = now_utc()
-        # BR10: Emergency leave records immediate unavailability
+        # BR10 & BR12: Emergency leave records immediate unavailability;
+        # Planned leave submitted after Thursday 23:59 VN cutoff is flagged as late exception.
+        is_late_exception = False
+        if payload.leave_type == LeaveType.PLANNED:
+            active_rule = self.sched_repo.get_active_rule_version()
+            leave_week = week_start_of(payload.start_at)
+            cutoff_info = weekly_cutoff_schedule(leave_week, active_rule.extra_config if active_rule else None)
+            if now >= cutoff_info["employee_cutoff_exclusive"]:
+                is_late_exception = True
+
         initial_status = (
             LeaveStatus.APPROVED if payload.leave_type == LeaveType.EMERGENCY else LeaveStatus.PENDING
         )
@@ -147,6 +163,7 @@ class RequestViewModel:
             reason=payload.reason,
             status=initial_status,
             reviewed_at=now if initial_status == LeaveStatus.APPROVED else None,
+            is_late_exception=is_late_exception,
         )
         try:
             self.req_repo.add_leave_request(leave)

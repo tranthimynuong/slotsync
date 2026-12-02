@@ -4,7 +4,7 @@ import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ArrowRight, Check, RefreshCw, X } from "lucide-react";
-import { api, ApiError, type OvertimeRegistration } from "@/lib/api";
+import { api, ApiError, type OvertimeRegistration, type WeeklyCutoff } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { OvertimeConsent, Position } from "@/lib/types";
 import { fmtDateTime, fmtMinutes, fmtRange, weekStartOf, ymdOf } from "@/lib/time";
@@ -25,6 +25,7 @@ function OvertimeContent() {
   const [items, setItems] = useState<OvertimeConsent[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
   const [registrations, setRegistrations] = useState<OvertimeRegistration[]>([]);
+  const [cutoff, setCutoff] = useState<WeeklyCutoff | null>(null);
   const [shiftOptions, setShiftOptions] = useState<Awaited<ReturnType<typeof api.overtimeRegistrationOptions>>>([]);
   const [selectedShift, setSelectedShift] = useState("");
   const [selectedPosition, setSelectedPosition] = useState("");
@@ -38,11 +39,18 @@ function OvertimeContent() {
     setError(null);
     try {
       const nextWeek = weekStartOf(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
-      const [ot, ps, regs, options] = await Promise.all([api.myOvertimeConsents(), api.positions(), api.overtimeRegistrations(), api.overtimeRegistrationOptions(nextWeek)]);
+      const [ot, ps, regs, options, cut] = await Promise.all([
+        api.myOvertimeConsents(),
+        api.positions(),
+        api.overtimeRegistrations(),
+        api.overtimeRegistrationOptions(nextWeek),
+        api.weeklyCutoff(nextWeek).catch(() => null),
+      ]);
       setItems(ot.items);
       setPositions(ps.items);
       setRegistrations(regs);
       setShiftOptions(options);
+      setCutoff(cut);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -91,7 +99,7 @@ function OvertimeContent() {
       <div className="page-head">
         <div>
           <div className="page-eyebrow">Phê duyệt cá nhân</div>
-          <h1 className="page-title">Xác nhận làm thêm</h1>
+          <h1 className="page-title">Đăng ký & xác nhận tăng ca</h1>
         </div>
         <div className="page-actions">
           <button type="button" className="btn btn--secondary btn--sm" onClick={load}>
@@ -104,7 +112,9 @@ function OvertimeContent() {
         <div className="panel-head">
           <div>
             <h2 className="panel-title">Đăng ký tăng ca tuần sau</h2>
-            <p className="panel-sub">Đăng ký thể hiện nguyện vọng; lịch tăng ca chỉ có hiệu lực sau khi được phân công và công bố.</p>
+            <p className="panel-sub">
+              Hạn chốt đăng ký: <strong>{cutoff?.employee_cutoff_display ?? "23:59 Thứ Năm (giờ VN)"}</strong>. Đăng ký muộn sẽ chuyển sang luồng ngoại lệ; mọi phân công OT đều cần xác nhận riêng trước khi công bố thứ Sáu.
+            </p>
           </div>
         </div>
         <div className="panel-body" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>

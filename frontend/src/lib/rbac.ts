@@ -2,7 +2,8 @@ import type { Me, Role } from "./types";
 
 export const ROLE_LABELS: Record<Role, string> = {
   admin: "Quản trị viên",
-  manager: "Quản lý ca",
+  manager: "Quản lý bộ phận",
+  shift_lead: "Trưởng ca (Module)",
   team_lead: "Tổ trưởng",
   hr: "Nhân sự (HR)",
   employee: "Nhân viên",
@@ -11,6 +12,7 @@ export const ROLE_LABELS: Record<Role, string> = {
 export const ROLE_BADGE_TONE: Record<Role, "accent" | "ok" | "dark" | "warn" | "neutral"> = {
   admin: "dark",
   manager: "accent",
+  shift_lead: "accent",
   team_lead: "ok",
   hr: "warn",
   employee: "neutral",
@@ -57,6 +59,8 @@ export function requiredPermissionForPath(pathname: string): string | null {
   if (pathname.startsWith("/manager/rotation")) return "hr.read";
   if (pathname.startsWith("/manager/versions")) return "schedule.read";
   if (pathname.startsWith("/manager/solver-history")) return "schedule.read";
+  if (pathname.startsWith("/manager/attendance")) return "attendance.read";
+  if (pathname.startsWith("/manager/payroll")) return "payroll.read";
   if (pathname.startsWith("/manager/notifications")) return null;
   if (pathname === "/employee" || pathname.startsWith("/employee/")) return "employee.self_service";
   return null;

@@ -151,12 +151,28 @@ class GreedySolver:
 
             return True, added_ot_total, added_ot_days
 
-        def rank_key(emp: EmployeeSpec, shift_id: UUID, ot_mins: int) -> tuple[int, int, int, int, str]:
+        approved_ot_set = set(snapshot.approved_ot_registrations)
+
+        def rank_key(
+            emp: EmployeeSpec,
+            shift_id: UUID,
+            position_id: UUID,
+            segment_nos: tuple[int, ...],
+            ot_mins: int,
+        ) -> tuple[int, int, int, int, int, int, str]:
             shift = shift_map[shift_id]
             off_team = 0 if (shift.expected_team_id is None or emp.team_id == shift.expected_team_id) else 1
             pref = snapshot.preferences.get((emp.id, shift_id))
             pref_rank = 0 if pref == PreferenceType.PREFER else (2 if pref == PreferenceType.AVOID else 1)
-            return (ot_mins, off_team, pref_rank, emp_week_mins[emp.id], emp.emp_code)
+            is_ot = 1 if ot_mins > 0 else 0
+            # When OT is required, strictly prioritize employees with approved OT registrations
+            ot_reg_rank = 0
+            if is_ot:
+                registered_segs = sum(
+                    1 for seg in segment_nos if (emp.id, shift_id, position_id, seg) in approved_ot_set
+                )
+                ot_reg_rank = 0 if registered_segs == len(segment_nos) else (1 if registered_segs > 0 else 2)
+            return (is_ot, ot_reg_rank, ot_mins, off_team, pref_rank, emp_week_mins[emp.id], emp.emp_code)
 
         # Sort demands: start_at ASC, MAINTENANCE before OPERATOR (Section 3.2.4)
         sorted_demands = sorted(
@@ -183,11 +199,11 @@ class GreedySolver:
                     2,
                 ) in filled_slots:
                     continue
-                candidates: list[tuple[tuple[int, int, int, int, str], EmployeeSpec, dict[date, int]]] = []
+                candidates: list[tuple[tuple[int, int, int, int, int, int, str], EmployeeSpec, dict[date, int]]] = []
                 for emp in snapshot.employees:
                     ok, ot_m, ot_days = can_assign(emp, demand.shift_id, demand.position_id, [(s1_s, s1_e), (s2_s, s2_e)])
                     if ok:
-                        candidates.append((rank_key(emp, demand.shift_id, ot_m), emp, ot_days))
+                        candidates.append((rank_key(emp, demand.shift_id, demand.position_id, (1, 2), ot_m), emp, ot_days))
                 if not candidates:
                     continue
                 candidates.sort(key=lambda item: item[0])
@@ -235,13 +251,13 @@ class GreedySolver:
                             continue
                         other_emp = filled_slots.get((demand.shift_id, demand.position_id, slot_no, 2 if seg_no == 1 else 1))
                         seg_s, seg_e = segment_bounds(shift.start_at, shift.split_minutes, shift.duration_minutes, seg_no)
-                        candidates_seg: list[tuple[tuple[int, int, int, int, str], EmployeeSpec, int, dict[date, int]]] = []
+                        candidates_seg: list[tuple[tuple[int, int, int, int, int, int, str], EmployeeSpec, int, dict[date, int]]] = []
                         for emp in snapshot.employees:
                             if other_emp is not None and emp.id == other_emp:
                                 continue  # BR06: two distinct employees for split-shift
                             ok, ot_m, ot_days = can_assign(emp, demand.shift_id, demand.position_id, [(seg_s, seg_e)])
                             if ok:
-                                candidates_seg.append((rank_key(emp, demand.shift_id, ot_m), emp, ot_m, ot_days))
+                                candidates_seg.append((rank_key(emp, demand.shift_id, demand.position_id, (seg_no,), ot_m), emp, ot_m, ot_days))
                         if not candidates_seg:
                             continue
                         candidates_seg.sort(key=lambda item: item[0])

@@ -5,8 +5,8 @@ from uuid import UUID
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from app.core.errors import BusinessRuleError, ConflictError, NotFoundError
-from app.core.time import VN_TZ, overlap_minutes, segment_bounds, split_interval_by_local_day, subtract_intervals, week_bounds_utc
+from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
+from app.core.time import VN_TZ, now_utc, overlap_minutes, segment_bounds, split_interval_by_local_day, subtract_intervals, week_bounds_utc, weekly_cutoff_schedule
 from app.models.hr import Employee, EmployeeCapability, Position, PositionCapability
 from app.models.identity import User
 from app.models.planning import (
@@ -15,20 +15,62 @@ from app.models.planning import (
     MonthlyWorkforcePlan, OvertimeRegistration,
 )
 from app.models.scheduling import Assignment, RuleVersion, ScheduleVersion
-from app.models.enums import LeaveStatus, OTLedgerStatus, ScheduleReadiness, ScheduleStatus, UserRole
+from app.models.enums import AuditScope, LeaveStatus, OTLedgerStatus, ScheduleReadiness, ScheduleStatus, UserRole
 from app.models.shifts import RotationConfig, ShiftInstance, ShiftTemplate, StaffingDemand, WorkPlan
 from app.models.requests import LeaveRequest
-from app.models.operations import OvertimeLedger
+from app.models.operations import AuditLog, OvertimeLedger
 from app.scheduling.plan_calendar import expand_operating_days
-from app.schemas.planning import AnnualPlanCreate, AnnualRuleCreate, AnnualStaffingRuleCreate, EmployeeModuleCreate, GenerateWeekFromMonthly, ModuleCreate, MonthlyDayPatch, MonthlyPlanCreate, MonthlyRequirementCreate, MonthlyRequirementPatch, MonthlyRebaseRequest, OvertimeRegistrationCreate, OvertimeRegistrationDecision
+from app.schemas.planning import (
+    AnnualPlanCreate, AnnualRuleCreate, AnnualStaffingRuleCreate, EmployeeModuleCreate,
+    GenerateWeekFromMonthly, ModuleCreate, MonthlyDayPatch, MonthlyPlanCreate,
+    MonthlyRequirementCreate, MonthlyRequirementPatch, MonthlyRebaseRequest,
+    OvertimeRegistrationCreate, OvertimeRegistrationDecision,
+    PlanPublishRequest, PlanSubmitReviewRequest,
+)
 
 
 class PlanningViewModel:
     def __init__(self, db: Session) -> None:
         self.db = db
 
-    def list_modules(self) -> list[Module]:
-        return list(self.db.scalars(select(Module).where(Module.is_active.is_(True)).order_by(Module.code)))
+    def _assert_module_scope(self, actor: User, module_id: UUID | None) -> None:
+        if actor.role == UserRole.MANAGER:
+            return
+        if actor.role == UserRole.SHIFT_LEAD:
+            if module_id is None:
+                raise ForbiddenError("SHIFT_LEAD chỉ được thao tác trên module được giao.")
+            mod = self.db.get(Module, module_id)
+            if mod is None or mod.shift_lead_user_id != actor.id:
+                raise ForbiddenError("Bạn không phải Trưởng ca phụ trách module này.")
+            return
+        raise ForbiddenError(f"Vai trò {actor.role.value} không có quyền thao tác kế hoạch module.")
+
+    def get_weekly_cutoff(self, week_start: date) -> dict:
+        if week_start.weekday() != 0:
+            raise BusinessRuleError("BR01", "week_start bắt buộc phải là ngày Thứ Hai.")
+        rule = self.db.scalar(select(RuleVersion).where(RuleVersion.is_active.is_(True)))
+        return weekly_cutoff_schedule(week_start, rule.extra_config if rule else None)
+
+    def assign_module_shift_lead(self, actor: User, module_id: UUID, shift_lead_user_id: UUID | None) -> Module:
+        if actor.role != UserRole.MANAGER:
+            raise ForbiddenError("Chỉ MANAGER mới được gán Trưởng ca phụ trách module.")
+        mod = self.db.get(Module, module_id)
+        if not mod:
+            raise NotFoundError("Module không tồn tại")
+        if shift_lead_user_id is not None:
+            lead = self.db.get(User, shift_lead_user_id)
+            if not lead or lead.role != UserRole.SHIFT_LEAD:
+                raise BusinessRuleError("ERR_INVALID_SHIFT_LEAD", "Người được gán phải có vai trò SHIFT_LEAD.")
+        mod.shift_lead_user_id = shift_lead_user_id
+        self.db.commit()
+        self.db.refresh(mod)
+        return mod
+
+    def list_modules(self, actor: User | None = None) -> list[Module]:
+        query = select(Module).where(Module.is_active.is_(True))
+        if actor is not None and actor.role == UserRole.SHIFT_LEAD:
+            query = query.where(Module.shift_lead_user_id == actor.id)
+        return list(self.db.scalars(query.order_by(Module.code)))
 
     def list_rotations(self) -> list[RotationConfig]:
         return list(self.db.scalars(select(RotationConfig).where(RotationConfig.is_active.is_(True)).order_by(RotationConfig.code)))
@@ -36,7 +78,11 @@ class PlanningViewModel:
     def create_module(self, payload: ModuleCreate) -> Module:
         if self.db.scalar(select(Module).where(Module.code == payload.code)):
             raise ConflictError("Module code already exists")
-        row = Module(code=payload.code.strip(), name=payload.name.strip())
+        row = Module(
+            code=payload.code.strip(),
+            name=payload.name.strip(),
+            shift_lead_user_id=getattr(payload, "shift_lead_user_id", None),
+        )
         self.db.add(row)
         self.db.commit()
         self.db.refresh(row)
@@ -145,6 +191,235 @@ class PlanningViewModel:
             })
             day += timedelta(days=1)
         return result
+
+    def submit_annual_review(self, actor: User, plan_id: UUID, payload: PlanSubmitReviewRequest) -> AnnualOperatingPlan:
+        plan = self.db.get(AnnualOperatingPlan, plan_id, with_for_update=True)
+        if not plan:
+            raise NotFoundError("Kế hoạch năm không tồn tại")
+        self._assert_module_scope(actor, plan.module_id)
+        if plan.status != "DRAFT":
+            raise BusinessRuleError("ERR_PLAN_STATE", "Chỉ kế hoạch năm ở trạng thái DRAFT mới được gửi duyệt.")
+        if plan.revision != payload.revision:
+            raise ConflictError("Kế hoạch năm đã thay đổi; vui lòng tải lại trước khi gửi duyệt.")
+        if not plan.working_weekdays:
+            raise BusinessRuleError("ERR_ANNUAL_NO_WORKDAYS", "Kế hoạch năm phải có ít nhất 1 ngày làm việc trong tuần.")
+        staffing_count = self.db.scalar(select(func.count(AnnualStaffingRule.id)).where(
+            AnnualStaffingRule.plan_id == plan.id,
+            AnnualStaffingRule.required_count > 0,
+        ))
+        if not staffing_count:
+            raise BusinessRuleError("ERR_ANNUAL_NO_STAFFING", "Cần ít nhất 1 quy tắc định biên (>0) trước khi gửi duyệt kế hoạch năm.")
+        before_state = {"status": plan.status, "revision": plan.revision}
+        plan.status = "REVIEW"
+        plan.review_note = payload.note
+        plan.revision += 1
+        self.db.add(AuditLog(
+            actor_user_id=actor.id,
+            audit_scope=AuditScope.SCHEDULING,
+            action="ANNUAL_PLAN_SUBMITTED_REVIEW",
+            entity_type="annual_operating_plan",
+            entity_id=plan.id,
+            before_state=before_state,
+            after_state={"status": plan.status, "revision": plan.revision, "note": payload.note},
+        ))
+        self.db.commit()
+        self.db.refresh(plan)
+        return plan
+
+    def publish_annual(self, actor: User, plan_id: UUID, payload: PlanPublishRequest) -> AnnualOperatingPlan:
+        if actor.role != UserRole.MANAGER:
+            raise ForbiddenError("Chỉ MANAGER mới có thẩm quyền công bố kế hoạch năm.")
+        plan = self.db.get(AnnualOperatingPlan, plan_id, with_for_update=True)
+        if not plan:
+            raise NotFoundError("Kế hoạch năm không tồn tại")
+        if plan.status not in {"DRAFT", "REVIEW"}:
+            raise BusinessRuleError("ERR_PLAN_STATE", f"Không thể công bố kế hoạch năm từ trạng thái {plan.status}.")
+        if plan.revision != payload.revision:
+            raise ConflictError("Kế hoạch năm đã thay đổi; vui lòng tải lại trước khi công bố.")
+        if not plan.working_weekdays:
+            raise BusinessRuleError("ERR_ANNUAL_NO_WORKDAYS", "Kế hoạch năm phải có ít nhất 1 ngày làm việc trong tuần.")
+        staffing_count = self.db.scalar(select(func.count(AnnualStaffingRule.id)).where(
+            AnnualStaffingRule.plan_id == plan.id,
+            AnnualStaffingRule.required_count > 0,
+        ))
+        if not staffing_count:
+            raise BusinessRuleError("ERR_ANNUAL_NO_STAFFING", "Cần ít nhất 1 quy tắc định biên (>0) trước khi công bố kế hoạch năm.")
+        eff_from = payload.effective_from or date(plan.plan_year, 1, 1)
+        eff_to = payload.effective_to or date(plan.plan_year, 12, 31)
+        if eff_to < eff_from or eff_from.year != plan.plan_year or eff_to.year != plan.plan_year:
+            raise BusinessRuleError("ERR_ANNUAL_EFFECTIVE", "Khoảng hiệu lực phải hợp lệ và nằm trong năm kế hoạch.")
+
+        # Supersede any previous ACTIVE plan in the same scope
+        prev_active = list(self.db.scalars(select(AnnualOperatingPlan).where(
+            AnnualOperatingPlan.plan_year == plan.plan_year,
+            AnnualOperatingPlan.module_id == plan.module_id,
+            AnnualOperatingPlan.team_id == plan.team_id,
+            AnnualOperatingPlan.status == "ACTIVE",
+            AnnualOperatingPlan.id != plan.id,
+        )))
+        for old in prev_active:
+            old.status = "SUPERSEDED"
+            old.revision += 1
+
+        now = now_utc()
+        before_state = {"status": plan.status, "revision": plan.revision}
+        plan.status = "ACTIVE"
+        plan.effective_from = eff_from
+        plan.effective_to = eff_to
+        plan.approved_by = actor.id
+        plan.approved_at = now
+        plan.published_by = actor.id
+        plan.published_at = now
+        plan.review_note = payload.note
+        plan.revision += 1
+
+        # Mark downstream weekly drafts tied to monthly plans of this annual plan STALE
+        monthly_ids = list(self.db.scalars(select(MonthlyWorkforcePlan.id).where(
+            MonthlyWorkforcePlan.annual_plan_id == plan.id
+        )))
+        if monthly_ids:
+            affected_weeks = list(self.db.scalars(select(ShiftInstance.week_start).where(
+                ShiftInstance.monthly_plan_id.in_(monthly_ids)
+            )))
+            if affected_weeks:
+                self.db.execute(update(ScheduleVersion).where(
+                    ScheduleVersion.week_start.in_(affected_weeks),
+                    ScheduleVersion.status.in_((ScheduleStatus.DRAFT, ScheduleStatus.REVIEW)),
+                ).values(readiness=ScheduleReadiness.STALE))
+
+        self.db.add(AuditLog(
+            actor_user_id=actor.id,
+            audit_scope=AuditScope.SCHEDULING,
+            action="ANNUAL_PLAN_PUBLISHED",
+            entity_type="annual_operating_plan",
+            entity_id=plan.id,
+            before_state=before_state,
+            after_state={
+                "status": plan.status,
+                "revision": plan.revision,
+                "effective_from": eff_from.isoformat(),
+                "effective_to": eff_to.isoformat(),
+                "superseded_ids": [str(o.id) for o in prev_active],
+            },
+        ))
+        self.db.commit()
+        self.db.refresh(plan)
+        return plan
+
+    def submit_monthly_review(self, actor: User, plan_id: UUID, payload: PlanSubmitReviewRequest) -> MonthlyWorkforcePlan:
+        plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
+        if not plan:
+            raise NotFoundError("Kế hoạch tháng không tồn tại")
+        annual = self.db.get(AnnualOperatingPlan, plan.annual_plan_id)
+        if not annual:
+            raise NotFoundError("Kế hoạch năm nguồn không tồn tại")
+        self._assert_module_scope(actor, annual.module_id)
+        if plan.status != "DRAFT":
+            raise BusinessRuleError("ERR_PLAN_STATE", "Chỉ kế hoạch tháng ở trạng thái DRAFT mới được gửi duyệt.")
+        if plan.revision != payload.revision:
+            raise ConflictError("Kế hoạch tháng đã thay đổi; vui lòng tải lại trước khi gửi duyệt.")
+        self._validate_monthly_pre_publish(plan, annual)
+        before_state = {"status": plan.status, "revision": plan.revision}
+        plan.status = "REVIEW"
+        plan.review_note = payload.note
+        plan.revision += 1
+        self.db.add(AuditLog(
+            actor_user_id=actor.id,
+            audit_scope=AuditScope.SCHEDULING,
+            action="MONTHLY_PLAN_SUBMITTED_REVIEW",
+            entity_type="monthly_workforce_plan",
+            entity_id=plan.id,
+            before_state=before_state,
+            after_state={"status": plan.status, "revision": plan.revision, "note": payload.note},
+        ))
+        self.db.commit()
+        self.db.refresh(plan)
+        return plan
+
+    def _validate_monthly_pre_publish(self, plan: MonthlyWorkforcePlan, annual: AnnualOperatingPlan) -> None:
+        if annual.status != "ACTIVE":
+            raise BusinessRuleError("ERR_ANNUAL_NOT_ACTIVE", "Kế hoạch năm nguồn phải được công bố (ACTIVE) trước khi duyệt/công bố kế hoạch tháng.")
+        if plan.source_annual_revision != annual.revision:
+            raise ConflictError("Kế hoạch tháng đang lệch phiên bản với kế hoạch năm; hãy đồng bộ (rebase) trước.")
+        expected_days = monthrange(plan.month_start.year, plan.month_start.month)[1]
+        days = list(self.db.scalars(select(MonthlyPlanDay).where(MonthlyPlanDay.plan_id == plan.id)))
+        if len(days) != expected_days:
+            raise BusinessRuleError("ERR_MONTH_DAYS", "Kế hoạch tháng chưa đủ tất cả các ngày trong tháng.")
+        working_dates = {d.work_date for d in days if d.is_working}
+        if not working_dates:
+            raise BusinessRuleError("ERR_MONTH_NO_WORKDAYS", "Kế hoạch tháng phải có ít nhất 1 ngày làm việc.")
+        reqs = list(self.db.scalars(select(MonthlyStaffingRequirement).where(
+            MonthlyStaffingRequirement.plan_id == plan.id,
+            MonthlyStaffingRequirement.required_count > 0,
+        )))
+        covered_dates = {r.work_date for r in reqs}
+        missing = sorted(working_dates - covered_dates)
+        if missing:
+            raise BusinessRuleError(
+                "ERR_NO_DEMAND",
+                f"Còn {len(missing)} ngày làm việc chưa có định biên (>0), ví dụ {missing[0].isoformat()}.",
+            )
+
+    def publish_monthly(self, actor: User, plan_id: UUID, payload: PlanPublishRequest) -> MonthlyWorkforcePlan:
+        if actor.role != UserRole.MANAGER:
+            raise ForbiddenError("Chỉ MANAGER mới có thẩm quyền công bố kế hoạch tháng.")
+        plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
+        if not plan:
+            raise NotFoundError("Kế hoạch tháng không tồn tại")
+        if plan.status not in {"DRAFT", "REVIEW"}:
+            raise BusinessRuleError("ERR_PLAN_STATE", f"Không thể công bố kế hoạch tháng từ trạng thái {plan.status}.")
+        if plan.revision != payload.revision:
+            raise ConflictError("Kế hoạch tháng đã thay đổi; vui lòng tải lại trước khi công bố.")
+        annual = self.db.get(AnnualOperatingPlan, plan.annual_plan_id)
+        if not annual:
+            raise NotFoundError("Kế hoạch năm nguồn không tồn tại")
+        self._validate_monthly_pre_publish(plan, annual)
+
+        month_end = date(plan.month_start.year, plan.month_start.month, monthrange(plan.month_start.year, plan.month_start.month)[1])
+        eff_from = payload.effective_from or plan.month_start
+        eff_to = payload.effective_to or month_end
+        if eff_to < eff_from or eff_from < plan.month_start or eff_to > month_end:
+            raise BusinessRuleError("ERR_MONTH_EFFECTIVE", "Khoảng hiệu lực phải nằm trong tháng kế hoạch.")
+
+        now = now_utc()
+        before_state = {"status": plan.status, "revision": plan.revision}
+        plan.status = "ACTIVE"
+        plan.effective_from = eff_from
+        plan.effective_to = eff_to
+        plan.approved_by = actor.id
+        plan.approved_at = now
+        plan.published_by = actor.id
+        plan.published_at = now
+        plan.review_note = payload.note
+        plan.revision += 1
+
+        # Mark downstream weekly DRAFT/REVIEW schedules as STALE (never overwrite PUBLISHED)
+        affected_weeks = list(self.db.scalars(select(ShiftInstance.week_start).where(
+            ShiftInstance.monthly_plan_id == plan.id
+        )))
+        if affected_weeks:
+            self.db.execute(update(ScheduleVersion).where(
+                ScheduleVersion.week_start.in_(affected_weeks),
+                ScheduleVersion.status.in_((ScheduleStatus.DRAFT, ScheduleStatus.REVIEW)),
+            ).values(readiness=ScheduleReadiness.STALE))
+
+        self.db.add(AuditLog(
+            actor_user_id=actor.id,
+            audit_scope=AuditScope.SCHEDULING,
+            action="MONTHLY_PLAN_PUBLISHED",
+            entity_type="monthly_workforce_plan",
+            entity_id=plan.id,
+            before_state=before_state,
+            after_state={
+                "status": plan.status,
+                "revision": plan.revision,
+                "effective_from": eff_from.isoformat(),
+                "effective_to": eff_to.isoformat(),
+            },
+        ))
+        self.db.commit()
+        self.db.refresh(plan)
+        return plan
 
     def create_monthly(self, actor: User, payload: MonthlyPlanCreate) -> MonthlyWorkforcePlan:
         annual = self.db.get(AnnualOperatingPlan, payload.annual_plan_id)
@@ -563,11 +838,9 @@ class PlanningViewModel:
             if year_total > rule.ot_yearly_limit_minutes:
                 raise BusinessRuleError("BR04", "Yearly overtime limit exceeded")
         config = rule.extra_config if rule else {}
-        cutoff_weekday = int(config.get("ot_registration_cutoff_weekday", 5))
-        if cutoff_weekday not in range(1, 8):
-            raise BusinessRuleError("ERR_OT_CUTOFF", "Ngày chốt OT cấu hình không hợp lệ")
-        cutoff_time = time.fromisoformat(config.get("ot_registration_cutoff_time", "00:00"))
-        cutoff = datetime.combine(week_start - timedelta(days=7 - cutoff_weekday + 1), cutoff_time, tzinfo=VN_TZ)
+        cutoff_info = weekly_cutoff_schedule(week_start, config)
+        cutoff = cutoff_info["employee_cutoff_exclusive"]
+        assert isinstance(cutoff, datetime)
         status = "EXCEPTION" if datetime.now(VN_TZ) >= cutoff else "PENDING"
         row = OvertimeRegistration(
             employee_id=employee.id, week_start=week_start,
@@ -594,6 +867,9 @@ class PlanningViewModel:
         row = self.db.get(OvertimeRegistration, registration_id, with_for_update=True)
         if not row:
             raise NotFoundError("Overtime registration not found")
+        shift = self.db.get(ShiftInstance, row.shift_id)
+        if shift is not None:
+            self._assert_module_scope(actor, shift.module_id)
         if row.status not in {"PENDING", "EXCEPTION"}:
             raise ConflictError("Overtime registration has already been decided")
         row.status = "APPROVED" if payload.approved else "REJECTED"

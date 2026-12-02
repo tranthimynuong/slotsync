@@ -86,6 +86,24 @@ export default function MonthlyPage() {
     finally { setBusy(false); }
   };
 
+  const submitMonthlyReview = async (plan: MonthlyPlan) => {
+    setBusy(true); setError("");
+    try {
+      await api.submitMonthlyReview(plan.id, plan.revision);
+      setPlans(await api.monthlyPlans(`${month}-01`));
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  const publishMonthly = async (plan: MonthlyPlan) => {
+    setBusy(true); setError("");
+    try {
+      await api.publishMonthlyPlan(plan.id, plan.revision);
+      setPlans(await api.monthlyPlans(`${month}-01`));
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
   const changeRequirement = async (item: MonthlyRequirement, count: number) => {
     if (!editing) return;
     setBusy(true); setError("");
@@ -159,7 +177,7 @@ export default function MonthlyPage() {
             const annual = annualPlans.find((row) => row.id === plan.annual_plan_id);
             const name = modules.find((m) => m.id === annual?.module_id)?.name ?? "Toàn nhà máy";
             const stale = annual?.revision !== plan.source_annual_revision;
-            return <tr key={plan.id}><th scope="row">{name}<small>{stale ? "Cần đồng bộ lịch năm" : plan.status}</small>{stale && <button type="button" className="btn btn--secondary btn--sm" style={{ marginTop: 6 }} disabled={busy} onClick={() => syncPlan(plan)}>Đồng bộ</button>}</th>{dateColumns.map((date) => {
+            return <tr key={plan.id}><th scope="row">{name}<small>{stale ? "Cần đồng bộ lịch năm" : `${plan.status} · Rev ${plan.revision}`}</small><div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6 }}>{stale && <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => syncPlan(plan)}>Đồng bộ</button>}{plan.status === "DRAFT" && !stale && <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => submitMonthlyReview(plan)}>Gửi duyệt</button>}{(plan.status === "DRAFT" || plan.status === "REVIEW") && !stale && <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => publishMonthly(plan)}>Công bố</button>}</div></th>{dateColumns.map((date) => {
               const day = days.find((d) => d.work_date === date);
               const items = requirements.filter((r) => r.work_date === date);
               const total = items.reduce((sum, r) => sum + r.required_count, 0);

@@ -1693,6 +1693,7 @@ export const api = {
     const merged: Record<Role, Set<string>> = {
       admin: new Set(),
       manager: new Set(),
+      shift_lead: new Set(),
       team_lead: new Set(),
       hr: new Set(),
       employee: new Set(),
@@ -1706,10 +1707,11 @@ export const api = {
     return {
       roles: [
         { key: "admin", label: "Quản trị viên", description: "Quản lý tài khoản, khóa/mở khóa, đặt lại mật khẩu và xem audit kỹ thuật", default_route: "/admin" },
-        { key: "manager", label: "Quản lý ca", description: "Cấu hình định biên, chạy tối ưu, duyệt nghỉ, gửi OT và công bố lịch", default_route: "/manager" },
-        { key: "team_lead", label: "Tổ trưởng", description: "Theo dõi quân số & lịch tổ được giao, gửi đề xuất điều chuyển hỗ trợ", default_route: "/manager" },
-        { key: "hr", label: "Nhân sự (HR)", description: "Quản lý hồ sơ nhân sự, kỹ năng, chứng nhận, work plan và quỹ OT đầu kỳ", default_route: "/manager/people" },
-        { key: "employee", label: "Nhân viên", description: "Tra cứu lịch công bố cá nhân, gửi nguyện vọng, đơn nghỉ và phản hồi OT", default_route: "/employee" },
+        { key: "manager", label: "Quản lý bộ phận", description: "Phê duyệt & công bố lịch Năm/Tháng/Tuần, duyệt nghỉ và quản trị quy tắc", default_route: "/manager" },
+        { key: "shift_lead", label: "Trưởng ca (Module)", description: "Sở hữu nhóm module, lập kế hoạch tháng, chạy tối ưu, duyệt đăng ký OT và gửi duyệt lịch tuần", default_route: "/manager" },
+        { key: "team_lead", label: "Tổ trưởng", description: "Theo dõi quân số & lịch tổ được giao, xác nhận hiện diện và gửi đề xuất điều chuyển", default_route: "/manager" },
+        { key: "hr", label: "Nhân sự (HR)", description: "Quản lý hồ sơ nhân sự, chứng nhận, điều khoản lương, đối soát bảng công và chốt lương tháng", default_route: "/manager/people" },
+        { key: "employee", label: "Nhân viên", description: "Tra cứu lịch cá nhân, gửi nguyện vọng/OT/nghỉ, xem chấm công và phiếu lương cá nhân", default_route: "/employee" },
       ],
       permissions: [
         {
@@ -1820,6 +1822,7 @@ export const api = {
       matrix: {
         admin: Array.from(merged.admin),
         manager: Array.from(merged.manager),
+        shift_lead: Array.from(merged.shift_lead),
         team_lead: Array.from(merged.team_lead),
         hr: Array.from(merged.hr),
         employee: Array.from(merged.employee),
@@ -1827,4 +1830,236 @@ export const api = {
     };
   },
 
+  // ---- Weekly Cutoff & Plan Publishing (v6.0) ----
+  weeklyCutoff: (weekStart: string) =>
+    rawRequest<WeeklyCutoff>("GET", `/planning/weekly-cutoff?week_start=${encodeURIComponent(weekStart)}`),
+
+  submitAnnualReview: (planId: string, revision: number, note?: string) =>
+    rawRequest<AnnualPlan>("POST", `/planning/annual/${planId}/submit-review`, { body: { revision, note } }),
+
+  publishAnnualPlan: (planId: string, revision: number, note?: string) =>
+    rawRequest<AnnualPlan>("POST", `/planning/annual/${planId}/publish`, { body: { revision, note } }),
+
+  submitMonthlyReview: (planId: string, revision: number, note?: string) =>
+    rawRequest<MonthlyPlan>("POST", `/planning/monthly/${planId}/submit-review`, { body: { revision, note } }),
+
+  publishMonthlyPlan: (planId: string, revision: number, note?: string) =>
+    rawRequest<MonthlyPlan>("POST", `/planning/monthly/${planId}/publish`, { body: { revision, note } }),
+
+  // ---- Attendance & Timesheets (v6.0 Live API) ----
+  listTimesheetPeriods: () => rawRequest<TimesheetPeriod[]>("GET", "/attendance/periods"),
+
+  createTimesheetPeriod: (period_month: string, note?: string) =>
+    rawRequest<TimesheetPeriod>("POST", "/attendance/periods", { body: { period_month, note } }),
+
+  reconcileTimesheetPeriod: (periodId: string) =>
+    rawRequest<TimesheetLine[]>("POST", `/attendance/periods/${periodId}/reconcile`),
+
+  listAttendanceEntries: (periodId: string) =>
+    rawRequest<AttendanceEntry[]>("GET", `/attendance/periods/${periodId}/entries`),
+
+  listTimesheetLines: (periodId: string) =>
+    rawRequest<TimesheetLine[]>("GET", `/attendance/periods/${periodId}/lines`),
+
+  createAttendanceEvent: (body: {
+    employee_id: string;
+    event_type: "CHECK_IN" | "CHECK_OUT";
+    occurred_at: string;
+    source?: string;
+    note?: string;
+  }) => rawRequest<{ id: string }>("POST", "/attendance/events", { body }),
+
+  confirmAttendanceEntry: (entryId: string) =>
+    rawRequest<AttendanceEntry>("POST", `/attendance/entries/${entryId}/confirm`),
+
+  listAttendanceAdjustments: () => rawRequest<AttendanceAdjustment[]>("GET", "/attendance/adjustments"),
+
+  createAttendanceAdjustment: (body: {
+    work_date: string;
+    requested_check_in?: string;
+    requested_check_out?: string;
+    reason: string;
+    entry_id?: string;
+  }) => rawRequest<AttendanceAdjustment>("POST", "/attendance/adjustments", { body }),
+
+  decideAttendanceAdjustment: (id: string, approved: boolean, note?: string) =>
+    rawRequest<AttendanceAdjustment>("POST", `/attendance/adjustments/${id}/decision`, { body: { approved, note } }),
+
+  lockTimesheetPeriod: (periodId: string, revision: number, note?: string) =>
+    rawRequest<TimesheetPeriod>("POST", `/attendance/periods/${periodId}/lock`, { body: { revision, note } }),
+
+  // ---- Payroll & Payslips (v6.0 Live API) ----
+  listPayrollPolicies: () => rawRequest<PayrollPolicy[]>("GET", "/payroll/policies"),
+
+  listPayrollPeriods: () => rawRequest<PayrollPeriod[]>("GET", "/payroll/periods"),
+
+  createPayrollPeriod: (body: { period_month: string; timesheet_period_id: string; note?: string }) =>
+    rawRequest<PayrollPeriod>("POST", "/payroll/periods", { body }),
+
+  calculatePayrollDraft: (periodId: string, runKind: "REGULAR" | "ADJUSTMENT" = "REGULAR") =>
+    rawRequest<PayrollRun>("POST", `/payroll/periods/${periodId}/calculate?run_kind=${runKind}`),
+
+  listPayrollRuns: (periodId: string) =>
+    rawRequest<PayrollRun[]>("GET", `/payroll/periods/${periodId}/runs`),
+
+  finalizePayrollRun: (runId: string, revision: number, note?: string) =>
+    rawRequest<PayrollRun>("POST", `/payroll/runs/${runId}/finalize`, { body: { revision, note } }),
+
+  markPayrollPaid: (periodId: string, revision: number, payment_reference: string) =>
+    rawRequest<PayrollPeriod>("POST", `/payroll/periods/${periodId}/mark-paid`, {
+      body: { revision, payment_reference },
+    }),
+
+  listPayslips: (runId?: string) =>
+    rawRequest<Payslip[]>("GET", runId ? `/payroll/payslips?run_id=${encodeURIComponent(runId)}` : "/payroll/payslips"),
 };
+
+export interface WeeklyCutoff {
+  week_start: string;
+  employee_cutoff_exclusive: string;
+  employee_cutoff_display: string;
+  leader_window_start: string;
+  leader_window_end: string;
+  manager_review_start: string;
+  manager_review_end: string;
+  publish_target_at: string;
+}
+
+export interface TimesheetPeriod {
+  id: string;
+  period_month: string;
+  status: "OPEN" | "REVIEW" | "LOCKED";
+  revision: number;
+  locked_at: string | null;
+  note: string | null;
+}
+
+export interface AttendanceEntry {
+  id: string;
+  period_id: string;
+  employee_id: string;
+  work_date: string;
+  check_in_at: string | null;
+  check_out_at: string | null;
+  scheduled_minutes: number;
+  break_minutes: number;
+  actual_worked_minutes: number;
+  regular_minutes: number;
+  night_minutes: number;
+  ot_weekday_minutes: number;
+  ot_weekend_minutes: number;
+  ot_holiday_minutes: number;
+  ot_night_weekday_minutes: number;
+  ot_night_weekend_minutes: number;
+  ot_night_holiday_minutes: number;
+  late_minutes: number;
+  early_leave_minutes: number;
+  anomaly_code: string | null;
+  anomaly_resolved: boolean;
+}
+
+export interface TimesheetLine {
+  id: string;
+  period_id: string;
+  employee_id: string;
+  standard_minutes: number;
+  actual_worked_minutes: number;
+  regular_minutes: number;
+  paid_leave_minutes: number;
+  unpaid_leave_minutes: number;
+  night_minutes: number;
+  ot_weekday_minutes: number;
+  ot_weekend_minutes: number;
+  ot_holiday_minutes: number;
+  ot_night_weekday_minutes: number;
+  ot_night_weekend_minutes: number;
+  ot_night_holiday_minutes: number;
+  late_minutes: number;
+  early_leave_minutes: number;
+  unresolved_anomalies: number;
+}
+
+export interface AttendanceAdjustment {
+  id: string;
+  entry_id: string | null;
+  employee_id: string;
+  work_date: string;
+  requested_check_in: string | null;
+  requested_check_out: string | null;
+  reason: string;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
+  review_note: string | null;
+  created_at: string;
+}
+
+export interface PayrollPolicy {
+  id: string;
+  code: string;
+  name: string;
+  effective_from: string;
+  ot_weekday_rate: string;
+  ot_weekend_rate: string;
+  ot_holiday_rate: string;
+  night_premium_rate: string;
+  personal_tax_deduction: string;
+  dependent_tax_deduction: string;
+  insurance_salary_cap: string;
+  is_active: boolean;
+}
+
+export interface PayrollPeriod {
+  id: string;
+  period_month: string;
+  timesheet_period_id: string;
+  policy_id: string;
+  status: "DRAFT" | "REVIEW" | "FINALIZED" | "PAID";
+  revision: number;
+  finalized_at: string | null;
+  paid_at: string | null;
+  payment_reference: string | null;
+}
+
+export interface PayrollRun {
+  id: string;
+  payroll_period_id: string;
+  run_no: number;
+  run_kind: "REGULAR" | "ADJUSTMENT";
+  status: string;
+  total_gross: string;
+  total_net: string;
+  total_employer_insurance: string;
+  created_at: string;
+}
+
+export interface PayslipLine {
+  id: string;
+  line_order: number;
+  category: string;
+  code: string;
+  label: string;
+  quantity: string;
+  unit: string;
+  rate: string;
+  amount: string;
+  is_taxable: boolean;
+  formula_note: string | null;
+}
+
+export interface Payslip {
+  id: string;
+  payroll_run_id: string;
+  payroll_period_id: string;
+  employee_id: string;
+  status: string;
+  base_salary_amount: string;
+  ot_amount: string;
+  night_premium_amount: string;
+  allowance_amount: string;
+  gross_income: string;
+  employee_insurance_total: string;
+  employer_insurance_total: string;
+  taxable_income: string;
+  pit_amount: string;
+  net_pay: string;
+  lines: PayslipLine[];
+}

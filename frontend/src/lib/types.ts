@@ -1,7 +1,7 @@
 // Kiểu dữ liệu theo hợp đồng API (THIET_KE_API.md). Frontend chỉ đọc/hiển thị,
 // mọi phán quyết ràng buộc (độ phủ, kỹ năng, nghỉ 12 giờ, làm thêm...) đến từ backend.
 
-export type Role = "admin" | "manager" | "team_lead" | "hr" | "employee";
+export type Role = "admin" | "manager" | "shift_lead" | "team_lead" | "hr" | "employee";
 export type ShiftType = "day" | "night";
 export type LeaveStatus = "pending" | "approved" | "rejected";
 export type ConsentStatus = "not_required" | "not_requested" | "pending" | "approved" | "rejected";

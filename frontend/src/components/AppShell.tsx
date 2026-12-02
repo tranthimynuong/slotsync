@@ -104,6 +104,8 @@ export function AppShell({
         { href: "/manager/requests", label: "Yêu cầu nhân sự", icon: <CalendarClock size={16} strokeWidth={1.75} />, permission: "leave.read" },
         { href: "/manager/incidents", label: "Sự cố trong ca", icon: <ShieldAlert size={16} strokeWidth={1.75} />, permission: "leave.read" },
         { href: "/manager/drafts", label: "Bản nháp & tối ưu", icon: <Layers size={16} strokeWidth={1.75} />, permission: "schedule.draft" },
+        { href: "/manager/attendance", label: "Chấm công & bảng công", icon: <CalendarCheck size={16} strokeWidth={1.75} />, permission: "attendance.read" },
+        { href: "/manager/payroll", label: "Bảng lương tháng", icon: <FileCheck2 size={16} strokeWidth={1.75} />, permission: "payroll.read" },
       ],
     },
     {
@@ -126,11 +128,13 @@ export function AppShell({
         { href: "/employee/leave", label: "Đơn nghỉ của tôi", icon: <CalendarClock size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
         {
           href: "/employee/overtime",
-          label: "Xác nhận làm thêm",
+          label: "Đăng ký tăng ca",
           icon: <FileCheck2 size={16} strokeWidth={1.75} />,
           badge: pendingConsents || undefined,
           permission: "employee.self_service",
         },
+        { href: "/employee/attendance", label: "Chấm công của tôi", icon: <CalendarCheck size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
+        { href: "/employee/payslips", label: "Phiếu lương của tôi", icon: <FileCheck2 size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
       ],
     },
     {

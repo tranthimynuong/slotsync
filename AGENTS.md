@@ -5,7 +5,7 @@ Mọi agent làm việc trong workspace `slotsync` bắt buộc tuân thủ các
 ## 1. Không tự ý sinh file tài liệu nghiệp vụ rời rạc
 - `kehoach.md` là **nguồn chân lý duy nhất (Single Source of Truth)** cho đặc tả nghiệp vụ, quy tắc `BR01–BR12`, RBAC 5 vai trò và thiết kế hệ thống.
 - **Tuyệt đối không tự tạo thêm** các file tài liệu nghiệp vụ / đặc tả / thiết kế rời rạc (như `THIET_KE_*.md`, `SPEC_*.md`, `NOTES_*.md`, báo cáo tạm...) trong thư mục dự án, trừ khi người dùng yêu cầu rõ ràng.
-- Khi cần cập nhật đặc tả hoặc thiết kế DB/API, chỉnh sửa trực tiếp vào `kehoach.md` hoặc file migration SQL chuẩn trong `supabase/migrations/`.
+- Khi cần cập nhật đặc tả hoặc thiết kế DB/API, chỉnh sửa trực tiếp vào `kehoach.md` hoặc file migration SQL chuẩn trong `backend/migrations/sql/`.
 
 ## 2. Không tạo file dữ liệu Mock / dữ liệu giả lập tạm thời
 - **Tuyệt đối không tạo** thư mục/file data mock tạm thời (như `frontend/src/lib/mock/`, `seed.ts`, `mockFetch`, chế độ `API_MODE=mock`, hoặc dữ liệu hardcode giả lập trong component UI).

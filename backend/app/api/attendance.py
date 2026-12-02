@@ -1,0 +1,130 @@
+from datetime import date
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, status
+
+from app.core.deps import CurrentUserDep, DbDep, require_roles
+from app.models.enums import UserRole
+from app.models.identity import User
+from app.schemas.attendance import (
+    AttendanceAdjustmentCreate,
+    AttendanceAdjustmentDecision,
+    AttendanceAdjustmentOut,
+    AttendanceEntryOut,
+    AttendanceEventCreate,
+    AttendanceEventOut,
+    EmploymentTermCreate,
+    EmploymentTermOut,
+    TimesheetLineOut,
+    TimesheetPeriodAction,
+    TimesheetPeriodCreate,
+    TimesheetPeriodOut,
+)
+from app.viewmodels.attendance_vm import AttendanceViewModel
+
+router = APIRouter(prefix="/attendance", tags=["Attendance & Timesheets"])
+
+HRDep = Annotated[User, Depends(require_roles(UserRole.HR))]
+AttendanceReadDep = Annotated[
+    User,
+    Depends(require_roles(UserRole.HR, UserRole.MANAGER, UserRole.SHIFT_LEAD, UserRole.TEAM_LEAD, UserRole.EMPLOYEE)),
+]
+OpsConfirmDep = Annotated[
+    User,
+    Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD, UserRole.TEAM_LEAD)),
+]
+AdjustReviewDep = Annotated[User, Depends(require_roles(UserRole.HR, UserRole.MANAGER))]
+
+
+@router.get("/employment-terms", response_model=list[EmploymentTermOut])
+def list_employment_terms(
+    actor: Annotated[User, Depends(require_roles(UserRole.HR, UserRole.EMPLOYEE))],
+    db: DbDep,
+    employee_id: Annotated[UUID | None, Query()] = None,
+):
+    return AttendanceViewModel(db).list_employment_terms(actor, employee_id)
+
+
+@router.post("/employment-terms", response_model=EmploymentTermOut, status_code=status.HTTP_201_CREATED)
+def create_employment_term(payload: EmploymentTermCreate, actor: HRDep, db: DbDep):
+    return AttendanceViewModel(db).create_employment_term(actor, payload)
+
+
+@router.get("/events", response_model=list[AttendanceEventOut])
+def list_attendance_events(
+    actor: AttendanceReadDep,
+    db: DbDep,
+    employee_id: Annotated[UUID | None, Query()] = None,
+    month: Annotated[date | None, Query()] = None,
+):
+    return AttendanceViewModel(db).list_events(actor, employee_id=employee_id, month=month)
+
+
+@router.post("/events", response_model=AttendanceEventOut, status_code=status.HTTP_201_CREATED)
+def create_attendance_event(payload: AttendanceEventCreate, actor: HRDep, db: DbDep):
+    return AttendanceViewModel(db).create_event(actor, payload)
+
+
+@router.get("/periods", response_model=list[TimesheetPeriodOut])
+def list_timesheet_periods(_actor: AttendanceReadDep, db: DbDep):
+    return AttendanceViewModel(db).list_periods()
+
+
+@router.post("/periods", response_model=TimesheetPeriodOut, status_code=status.HTTP_201_CREATED)
+def create_timesheet_period(payload: TimesheetPeriodCreate, actor: HRDep, db: DbDep):
+    return AttendanceViewModel(db).create_period(actor, payload)
+
+
+@router.post("/periods/{period_id}/reconcile", response_model=list[TimesheetLineOut])
+def reconcile_timesheet_period(period_id: UUID, actor: HRDep, db: DbDep):
+    return AttendanceViewModel(db).reconcile_period(actor, period_id)
+
+
+@router.get("/periods/{period_id}/entries", response_model=list[AttendanceEntryOut])
+def list_period_entries(period_id: UUID, actor: AttendanceReadDep, db: DbDep):
+    return AttendanceViewModel(db).list_entries(actor, period_id)
+
+
+@router.get("/periods/{period_id}/lines", response_model=list[TimesheetLineOut])
+def list_period_lines(period_id: UUID, actor: AttendanceReadDep, db: DbDep):
+    return AttendanceViewModel(db).list_lines(actor, period_id)
+
+
+@router.post("/entries/{entry_id}/confirm", response_model=AttendanceEntryOut)
+def confirm_attendance_entry(entry_id: UUID, actor: OpsConfirmDep, db: DbDep):
+    return AttendanceViewModel(db).confirm_entry(actor, entry_id)
+
+
+@router.get("/adjustments", response_model=list[AttendanceAdjustmentOut])
+def list_attendance_adjustments(actor: AttendanceReadDep, db: DbDep):
+    return AttendanceViewModel(db).list_adjustments(actor)
+
+
+@router.post("/adjustments", response_model=AttendanceAdjustmentOut, status_code=status.HTTP_201_CREATED)
+def create_attendance_adjustment(
+    payload: AttendanceAdjustmentCreate,
+    actor: Annotated[User, Depends(require_roles(UserRole.EMPLOYEE, UserRole.HR))],
+    db: DbDep,
+):
+    return AttendanceViewModel(db).create_adjustment(actor, payload)
+
+
+@router.post("/adjustments/{adjustment_id}/decision", response_model=AttendanceAdjustmentOut)
+def decide_attendance_adjustment(
+    adjustment_id: UUID,
+    payload: AttendanceAdjustmentDecision,
+    actor: AdjustReviewDep,
+    db: DbDep,
+):
+    return AttendanceViewModel(db).decide_adjustment(actor, adjustment_id, payload)
+
+
+@router.post("/periods/{period_id}/review", response_model=TimesheetPeriodOut)
+def submit_timesheet_review(period_id: UUID, payload: TimesheetPeriodAction, actor: HRDep, db: DbDep):
+    return AttendanceViewModel(db).submit_period_review(actor, period_id, payload)
+
+
+@router.post("/periods/{period_id}/lock", response_model=TimesheetPeriodOut)
+def lock_timesheet_period(period_id: UUID, payload: TimesheetPeriodAction, actor: HRDep, db: DbDep):
+    return AttendanceViewModel(db).lock_period(actor, period_id, payload)
