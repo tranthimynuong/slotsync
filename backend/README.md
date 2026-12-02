@@ -105,13 +105,29 @@ Lệnh trên khởi động 3 dịch vụ:
 - `backend`: FastAPI server tại `http://localhost:8000`
 - `worker`: Background optimization worker (`uv run python -m app.worker`)
 
-### Cách 2: Cài đặt trực tiếp với `uv`
+### Cách 2: Cài đặt trực tiếp (`uv` hoặc `pip`)
 
 Trong thư mục `backend/`:
+
+**Dùng `uv` (khuyên dùng — đồng bộ đúng phiên bản từ `uv.lock`):**
 
 ```bash
 uv sync
 ```
+
+**Hoặc dùng `pip` + `venv` với `requirements.txt`:**
+
+```bash
+python -m venv .venv
+# Windows (PowerShell):
+.\.venv\Scripts\Activate.ps1
+# macOS / Linux:
+# source .venv/bin/activate
+
+pip install -r requirements.txt
+```
+
+> Nếu cần chạy `pytest`, `ruff` hoặc `scripts/test_live_api.py` bằng `pip`, cài thêm: `pip install pytest httpx ruff`.
 
 #### Áp schema & migration vào PostgreSQL / Supabase
 

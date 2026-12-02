@@ -1,0 +1,21 @@
+# SlotSync Backend (v5.1.0) — Runtime Dependencies
+# Requires Python >= 3.11
+# Install: pip install -r requirements.txt
+
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.9.0
+pydantic-settings>=2.6.0
+email-validator>=2.2.0
+sqlalchemy>=2.0.36
+psycopg[binary]>=3.2.3
+alembic>=1.14.0
+argon2-cffi>=23.1.0
+pyjwt>=2.9.0
+ortools>=9.11.4210
+tzdata>=2024.2
+
+# Optional: Testing, E2E scripts & Linting
+# pytest>=8.3.3
+# httpx>=0.27.2
+# ruff>=0.7.4
