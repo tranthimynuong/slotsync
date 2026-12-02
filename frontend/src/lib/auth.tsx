@@ -73,7 +73,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const res = await api.login(email, password);
     setToken(res.access_token);
     setExpiredMessage(null);
-    const me = await api.me();
+    const me: Me = res.user ?? {
+      user_id: res.user_id,
+      role: res.role,
+      employee_id: res.employee_id,
+      email: res.email ?? email,
+      name: res.name,
+      permissions: res.permissions ?? [],
+    };
     setUser(me);
     return me;
   }, []);

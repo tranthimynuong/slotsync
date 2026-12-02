@@ -7,7 +7,6 @@ from pydantic import BaseModel
 from app.core.deps import ROLE_PERMISSIONS, CurrentUserDep, DbDep, RequestMetaDep, require_roles
 from app.models.enums import IncidentStatus, UserRole
 from app.models.identity import User
-from app.models.shifts import ShiftInstance
 from app.schemas.operations import (
     AuditLogOut,
     DashboardOut,
@@ -103,7 +102,7 @@ def list_transfer_proposals(actor: ProposalReadDep, db: DbDep) -> list[TransferP
     result = []
     for proposal in rows:
         item = TransferProposalOut.model_validate(proposal)
-        shift = db.get(ShiftInstance, proposal.target_shift_id)
+        shift = proposal.target_shift
         item.target_start_at = shift.start_at if shift else None
         result.append(item)
     return result

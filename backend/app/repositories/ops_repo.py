@@ -4,7 +4,7 @@ from hashlib import sha256
 from uuid import UUID
 
 from sqlalchemy import delete, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.core.errors import ConflictError
 from app.core.time import now_utc
@@ -145,7 +145,11 @@ class OperationsRepository:
         team_ids: list[UUID] | None = None,
         status: ProposalStatus | None = None,
     ) -> list[TransferProposal]:
-        stmt = select(TransferProposal).order_by(TransferProposal.created_at.desc())
+        stmt = (
+            select(TransferProposal)
+            .options(joinedload(TransferProposal.target_shift))
+            .order_by(TransferProposal.created_at.desc())
+        )
         if team_ids is not None:
             stmt = stmt.where(TransferProposal.team_id.in_(team_ids))
         if status is not None:

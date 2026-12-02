@@ -14,8 +14,10 @@ export interface LoginResponse {
   role: Role;
   user_id: string;
   employee_id: string | null;
+  email?: string;
   name: string;
   permissions?: string[];
+  user?: Me;
 }
 
 export interface Me {

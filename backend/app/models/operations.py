@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlalchemy import CHAR, Date, DateTime, Enum, ForeignKey, Integer, SmallInteger, String, Text
 from sqlalchemy.dialects.postgresql import INET, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import SCHEMA_NAME, Base, CreatedAtMixin, TimestampMixin, UUIDMixin
 from app.models.enums import (
@@ -168,6 +168,8 @@ class TransferProposal(Base, UUIDMixin, TimestampMixin):
     )
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    target_shift = relationship("ShiftInstance", foreign_keys=[target_shift_id])
 
 
 class Notification(Base, UUIDMixin, CreatedAtMixin):

@@ -2,7 +2,7 @@ from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy import delete, func, select, update
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, contains_eager, selectinload
 
 from app.models.enums import OptimizationStatus, ScheduleReadiness, ScheduleStatus, SolverOutcome
 from app.models.scheduling import (
@@ -48,8 +48,30 @@ class ScheduleRepository:
         *,
         week_start: date | None = None,
         status: ScheduleStatus | None = None,
+        include_counts: bool = True,
     ) -> list[ScheduleVersion]:
-        stmt = select(ScheduleVersion).options(selectinload(ScheduleVersion.assignments), selectinload(ScheduleVersion.shortages)).order_by(
+        if include_counts:
+            assign_count_sq = (
+                select(func.count(Assignment.id))
+                .where(Assignment.version_id == ScheduleVersion.id)
+                .correlate(ScheduleVersion)
+                .scalar_subquery()
+            )
+            shortage_count_sq = (
+                select(func.count(ScheduleShortage.id))
+                .where(ScheduleShortage.version_id == ScheduleVersion.id)
+                .correlate(ScheduleVersion)
+                .scalar_subquery()
+            )
+            stmt = select(
+                ScheduleVersion,
+                assign_count_sq.label("assignment_count"),
+                shortage_count_sq.label("shortage_count"),
+            )
+        else:
+            stmt = select(ScheduleVersion)
+
+        stmt = stmt.order_by(
             ScheduleVersion.week_start.desc(),
             ScheduleVersion.version_no.desc(),
         )
@@ -57,7 +79,16 @@ class ScheduleRepository:
             stmt = stmt.where(ScheduleVersion.week_start == week_start)
         if status is not None:
             stmt = stmt.where(ScheduleVersion.status == status)
-        return list(self.db.scalars(stmt).all())
+
+        if not include_counts:
+            return list(self.db.scalars(stmt).all())
+
+        results: list[ScheduleVersion] = []
+        for ver, a_cnt, s_cnt in self.db.execute(stmt).all():
+            ver._assignment_count = int(a_cnt or 0)
+            ver._shortage_count = int(s_cnt or 0)
+            results.append(ver)
+        return results
 
     def get_schedule_version(self, version_id: UUID, *, for_update: bool = False) -> ScheduleVersion | None:
         stmt = (
@@ -123,6 +154,7 @@ class ScheduleRepository:
         stmt = (
             select(Assignment)
             .join(ScheduleVersion, Assignment.version_id == ScheduleVersion.id)
+            .options(contains_eager(Assignment.version))
             .where(
                 ScheduleVersion.status == ScheduleStatus.PUBLISHED,
                 Assignment.start_at < window_end,

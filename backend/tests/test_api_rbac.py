@@ -78,3 +78,46 @@ def test_unauthenticated_request_returns_standard_401_envelope() -> None:
         assert resp.json()["error"]["code"] == "ERR_UNAUTHORIZED"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_get_current_user_cache_hit_and_invalidation() -> None:
+    from types import SimpleNamespace
+    from app.core.deps import invalidate_user_auth_cache
+    from app.core.security import create_access_token
+    from app.models.scheduling import ScheduleVersion
+
+    invalidate_user_auth_cache()
+    user_id = uuid4()
+    token = create_access_token(user_id=user_id, role=UserRole.MANAGER.value, token_version=1)
+    creds = SimpleNamespace(credentials=token)
+
+    class CountingDB:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get(self, model, pk):
+            self.calls += 1
+            return User(
+                id=pk,
+                email="mgr@slotsync.vn",
+                role=UserRole.MANAGER,
+                is_active=True,
+                token_version=1,
+            )
+
+    db = CountingDB()
+    u1 = get_current_user(db=db, credentials=creds)
+    u2 = get_current_user(db=db, credentials=creds)
+    assert db.calls == 1
+    assert u1.id == u2.id == user_id
+
+    invalidate_user_auth_cache(user_id)
+    get_current_user(db=db, credentials=creds)
+    assert db.calls == 2
+    invalidate_user_auth_cache()
+
+    ver = ScheduleVersion(week_start=None, version_no=1, rule_version_id=uuid4(), data_fingerprint="a" * 64)
+    ver._assignment_count = 7
+    ver._shortage_count = 2
+    assert ver.assignment_count == 7
+    assert ver.shortage_count == 2

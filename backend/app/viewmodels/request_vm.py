@@ -104,7 +104,7 @@ class RequestViewModel:
         published = self.sched_repo.list_published_assignments_in_window(
             window_start=min(lv.start_at for lv in leaves), window_end=max(lv.end_at for lv in leaves)
         )
-        drafts = self.sched_repo.list_schedule_versions(status=ScheduleStatus.DRAFT)
+        drafts = self.sched_repo.list_schedule_versions(status=ScheduleStatus.DRAFT, include_counts=False)
         readiness_labels = {
             ScheduleReadiness.STALE: "stale", ScheduleReadiness.INVALID: "short",
             ScheduleReadiness.WAITING_OT: "pending_consent", ScheduleReadiness.READY: "ready",

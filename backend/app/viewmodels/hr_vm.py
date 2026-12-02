@@ -68,7 +68,7 @@ class HRViewModel:
             teams = self.hr_repo.get_teams_by_lead(actor.id)
             return self.hr_repo.list_employees(team_ids=[t.id for t in teams], status=status)
         if actor.role == UserRole.EMPLOYEE:
-            emp = self.hr_repo.get_employee_by_user(actor.id)
+            emp = self.hr_repo.get_employee_by_user(actor.id, include_capabilities=True)
             return [emp] if emp else []
         return self.hr_repo.list_employees(status=status)
 

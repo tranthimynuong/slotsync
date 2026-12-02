@@ -63,12 +63,15 @@ class HRRepository:
         )
         return self.db.scalar(stmt)
 
-    def get_employee_by_user(self, user_id: UUID) -> Employee | None:
-        stmt = (
-            select(Employee)
-            .options(selectinload(Employee.capabilities))
-            .where(Employee.user_id == user_id)
-        )
+    def get_employee_by_user(
+        self,
+        user_id: UUID,
+        *,
+        include_capabilities: bool = False,
+    ) -> Employee | None:
+        stmt = select(Employee).where(Employee.user_id == user_id)
+        if include_capabilities:
+            stmt = stmt.options(selectinload(Employee.capabilities))
         return self.db.scalar(stmt)
 
     def add_employee(self, emp: Employee) -> Employee:

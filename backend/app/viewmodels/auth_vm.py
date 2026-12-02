@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.deps import ROLE_PERMISSIONS, RequestMeta
+from app.core.deps import ROLE_PERMISSIONS, RequestMeta, invalidate_user_auth_cache
 from app.core.errors import (
     BusinessRuleError,
     ConflictError,
@@ -126,6 +126,7 @@ class AuthViewModel:
         )
         self.id_repo.create_session(session)
         self.db.commit()
+        invalidate_user_auth_cache(user.id)
 
         access = create_access_token(
             user_id=user.id,
@@ -178,24 +179,30 @@ class AuthViewModel:
 
     def logout(self, user: User) -> None:
         now = now_utc()
-        user.token_version += 1
+        db_user = self.id_repo.get_user_by_id(user.id)
+        if db_user is not None:
+            db_user.token_version += 1
         self.id_repo.revoke_all_user_sessions(user.id, now)
         self.db.commit()
+        invalidate_user_auth_cache(user.id)
 
     def change_password(self, user: User, payload: PasswordChangeRequest, meta: RequestMeta) -> None:
-        if not verify_password(payload.current_password, user.password_hash):
+        db_user = self.id_repo.get_user_by_id(user.id)
+        if db_user is None:
+            raise UnauthorizedError("Tài khoản không tồn tại.")
+        if not verify_password(payload.current_password, db_user.password_hash):
             raise BusinessRuleError("ERR_INVALID_PASSWORD", "Mật khẩu hiện tại không đúng.")
         now = now_utc()
-        user.password_hash = hash_password(payload.new_password)
-        user.token_version += 1
-        self.id_repo.revoke_all_user_sessions(user.id, now)
+        db_user.password_hash = hash_password(payload.new_password)
+        db_user.token_version += 1
+        self.id_repo.revoke_all_user_sessions(db_user.id, now)
         self.ops_repo.add_audit_log(
             AuditLog(
-                actor_user_id=user.id,
+                actor_user_id=db_user.id,
                 audit_scope=AuditScope.AUTH_ADMIN,
                 action="USER_PASSWORD_CHANGED",
                 entity_type="user",
-                entity_id=user.id,
+                entity_id=db_user.id,
                 description="Người dùng tự đổi mật khẩu",
                 request_id=meta.request_id,
                 ip_address=meta.ip_address,
@@ -203,6 +210,7 @@ class AuthViewModel:
             )
         )
         self.db.commit()
+        invalidate_user_auth_cache(db_user.id)
 
     # ---- Admin User Management (FR14 & RBAC 5-role rules) ----
     def list_users(self, *, role: UserRole | None = None, is_active: bool | None = None) -> list[User]:
@@ -326,6 +334,7 @@ class AuthViewModel:
                     payload={"target_user_id": str(target.id), "actions": actions},
                 )
             self.db.commit()
+            invalidate_user_auth_cache(target.id)
         except IntegrityError as exc:
             self.db.rollback()
             self.ops_repo.notify_admins(

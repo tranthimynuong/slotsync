@@ -1,5 +1,6 @@
 from uuid import UUID
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.deps import RequestMeta
@@ -14,6 +15,7 @@ from app.models.enums import (
     ScheduleReadiness,
     UserRole,
 )
+from app.models.hr import Employee, Team
 from app.models.identity import User
 from app.models.operations import (
     AuditLog,
@@ -22,6 +24,7 @@ from app.models.operations import (
     OvertimeRequest,
     TransferProposal,
 )
+from app.models.requests import LeaveRequest
 from app.models.scheduling import RuleVersion
 from app.repositories.hr_repo import HRRepository
 from app.repositories.ops_repo import OperationsRepository
@@ -323,59 +326,107 @@ class OperationsViewModel:
     # ---- RBAC Matrix Persistence ----
     def get_dashboard(self, actor: User) -> DashboardOut:
         if actor.role == UserRole.MANAGER:
+            pending_leaves, pending_ot, open_incidents, pending_proposals = self.db.execute(
+                select(
+                    select(func.count(LeaveRequest.id))
+                    .where(LeaveRequest.status == LeaveStatus.PENDING)
+                    .scalar_subquery(),
+                    select(func.count(OvertimeRequest.id))
+                    .where(OvertimeRequest.status == OTRequestStatus.PENDING)
+                    .scalar_subquery(),
+                    select(func.count(Incident.id))
+                    .where(Incident.status == IncidentStatus.OPEN)
+                    .scalar_subquery(),
+                    select(func.count(TransferProposal.id))
+                    .where(TransferProposal.status == ProposalStatus.PENDING)
+                    .scalar_subquery(),
+                )
+            ).one()
             return DashboardOut(
                 role=actor.role.value,
                 metrics={
-                    "pending_leaves": len(self.req_repo.list_leave_requests(status=LeaveStatus.PENDING)),
-                    "pending_ot_requests": len(self.ops_repo.list_overtime_requests(status=OTRequestStatus.PENDING)),
-                    "open_incidents": len(self.ops_repo.list_incidents(status=IncidentStatus.OPEN)),
-                    "pending_proposals": len(self.ops_repo.list_transfer_proposals(status=ProposalStatus.PENDING)),
+                    "pending_leaves": int(pending_leaves or 0),
+                    "pending_ot_requests": int(pending_ot or 0),
+                    "open_incidents": int(open_incidents or 0),
+                    "pending_proposals": int(pending_proposals or 0),
                 },
             )
         if actor.role == UserRole.EMPLOYEE:
-            emp = self.hr_repo.get_employee_by_user(actor.id)
+            emp_id_sq = select(Employee.id).where(Employee.user_id == actor.id).scalar_subquery()
+            pending_ot, unread_notifications = self.db.execute(
+                select(
+                    select(func.count(OvertimeRequest.id))
+                    .where(
+                        OvertimeRequest.employee_id == emp_id_sq,
+                        OvertimeRequest.status == OTRequestStatus.PENDING,
+                    )
+                    .scalar_subquery(),
+                    select(func.count(Notification.id))
+                    .where(
+                        Notification.user_id == actor.id,
+                        Notification.read_at.is_(None),
+                    )
+                    .scalar_subquery(),
+                )
+            ).one()
             return DashboardOut(
                 role=actor.role.value,
                 metrics={
-                    "pending_ot_requests": len(
-                        self.ops_repo.list_overtime_requests(
-                            employee_id=emp.id,
-                            status=OTRequestStatus.PENDING,
-                        )
-                    )
-                    if emp
-                    else 0,
-                    "unread_notifications": sum(
-                        1 for n in self.ops_repo.list_notifications(actor.id) if n.read_at is None
-                    ),
+                    "pending_ot_requests": int(pending_ot or 0),
+                    "unread_notifications": int(unread_notifications or 0),
                 },
             )
         if actor.role == UserRole.TEAM_LEAD:
-            team_ids = [t.id for t in self.hr_repo.get_teams_by_lead(actor.id)]
+            team_ids_sq = select(Team.id).where(Team.lead_user_id == actor.id)
+            managed_teams, team_employees, pending_proposals = self.db.execute(
+                select(
+                    select(func.count(Team.id))
+                    .where(Team.lead_user_id == actor.id)
+                    .scalar_subquery(),
+                    select(func.count(Employee.id))
+                    .where(Employee.team_id.in_(team_ids_sq))
+                    .scalar_subquery(),
+                    select(func.count(TransferProposal.id))
+                    .where(
+                        TransferProposal.team_id.in_(team_ids_sq),
+                        TransferProposal.status == ProposalStatus.PENDING,
+                    )
+                    .scalar_subquery(),
+                )
+            ).one()
             return DashboardOut(
                 role=actor.role.value,
                 metrics={
-                    "managed_team_count": len(team_ids),
-                    "team_employees": len(self.hr_repo.list_employees(team_ids=team_ids)),
-                    "pending_proposals": len(
-                        self.ops_repo.list_transfer_proposals(
-                            team_ids=team_ids,
-                            status=ProposalStatus.PENDING,
-                        )
-                    ),
+                    "managed_team_count": int(managed_teams or 0),
+                    "team_employees": int(team_employees or 0),
+                    "pending_proposals": int(pending_proposals or 0),
                 },
             )
         if actor.role == UserRole.HR:
+            total_employees, total_teams = self.db.execute(
+                select(
+                    select(func.count(Employee.id)).scalar_subquery(),
+                    select(func.count(Team.id)).scalar_subquery(),
+                )
+            ).one()
             return DashboardOut(
                 role=actor.role.value,
                 metrics={
-                    "total_employees": len(self.hr_repo.list_employees()),
-                    "total_teams": len(self.hr_repo.list_teams()),
+                    "total_employees": int(total_employees or 0),
+                    "total_teams": int(total_teams or 0),
                 },
             )
+        recent_auth_events = self.db.scalar(
+            select(func.count()).select_from(
+                select(AuditLog.id)
+                .where(AuditLog.audit_scope == AuditScope.AUTH_ADMIN)
+                .limit(50)
+                .subquery()
+            )
+        )
         return DashboardOut(
             role=actor.role.value,
             metrics={
-                "recent_auth_events": len(self.ops_repo.list_audit_logs(scopes=[AuditScope.AUTH_ADMIN], limit=50)),
+                "recent_auth_events": int(recent_auth_events or 0),
             },
         )

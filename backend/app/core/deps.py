@@ -1,4 +1,7 @@
 from dataclasses import dataclass
+from datetime import datetime
+import threading
+import time
 from typing import Annotated
 from uuid import UUID
 
@@ -51,6 +54,53 @@ def get_request_meta(
 RequestMetaDep = Annotated[RequestMeta, Depends(get_request_meta)]
 
 
+_USER_AUTH_CACHE_TTL_SECONDS = 15.0
+_USER_AUTH_CACHE_MAX_SIZE = 1024
+
+
+@dataclass(frozen=True)
+class _CachedUserAuth:
+    id: UUID
+    email: str
+    username: str | None
+    role: UserRole
+    is_active: bool
+    locked_at: datetime | None
+    lock_reason: str | None
+    token_version: int
+    last_login_at: datetime | None
+    created_at: datetime
+    expires_at: float
+
+
+_user_auth_cache: dict[UUID, _CachedUserAuth] = {}
+_user_auth_cache_lock = threading.Lock()
+
+
+def invalidate_user_auth_cache(user_id: UUID | None = None) -> None:
+    """Clear cached auth state for a user (or all users) after security mutations."""
+    with _user_auth_cache_lock:
+        if user_id is None:
+            _user_auth_cache.clear()
+        else:
+            _user_auth_cache.pop(user_id, None)
+
+
+def _user_from_cache_entry(entry: _CachedUserAuth) -> User:
+    return User(
+        id=entry.id,
+        email=entry.email,
+        username=entry.username,
+        role=entry.role,
+        is_active=entry.is_active,
+        locked_at=entry.locked_at,
+        lock_reason=entry.lock_reason,
+        token_version=entry.token_version,
+        last_login_at=entry.last_login_at,
+        created_at=entry.created_at,
+    )
+
+
 def get_current_user(
     db: DbDep,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)] = None,
@@ -65,6 +115,20 @@ def get_current_user(
     except (KeyError, ValueError, TypeError) as exc:
         raise UnauthorizedError("Payload token không hợp lệ.") from exc
 
+    now_mono = time.monotonic()
+    with _user_auth_cache_lock:
+        cached = _user_auth_cache.get(user_id)
+        if cached is not None and cached.expires_at <= now_mono:
+            _user_auth_cache.pop(user_id, None)
+            cached = None
+
+    if cached is not None:
+        if not cached.is_active or cached.locked_at is not None:
+            raise UnauthorizedError("Tài khoản đang bị khóa hoặc đã vô hiệu hóa.")
+        if cached.token_version != token_version:
+            raise UnauthorizedError("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
+        return _user_from_cache_entry(cached)
+
     user = db.get(User, user_id)
     if user is None:
         raise UnauthorizedError("Tài khoản không tồn tại.")
@@ -72,6 +136,28 @@ def get_current_user(
         raise UnauthorizedError("Tài khoản đang bị khóa hoặc đã vô hiệu hóa.")
     if user.token_version != token_version:
         raise UnauthorizedError("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
+
+    entry = _CachedUserAuth(
+        id=user.id,
+        email=user.email,
+        username=user.username,
+        role=user.role,
+        is_active=user.is_active,
+        locked_at=user.locked_at,
+        lock_reason=user.lock_reason,
+        token_version=user.token_version,
+        last_login_at=user.last_login_at,
+        created_at=user.created_at,
+        expires_at=now_mono + _USER_AUTH_CACHE_TTL_SECONDS,
+    )
+    with _user_auth_cache_lock:
+        if len(_user_auth_cache) >= _USER_AUTH_CACHE_MAX_SIZE:
+            expired_ids = [uid for uid, item in _user_auth_cache.items() if item.expires_at <= now_mono]
+            for uid in expired_ids:
+                _user_auth_cache.pop(uid, None)
+            if len(_user_auth_cache) >= _USER_AUTH_CACHE_MAX_SIZE:
+                _user_auth_cache.pop(next(iter(_user_auth_cache)))
+        _user_auth_cache[user_id] = entry
     return user
 
 

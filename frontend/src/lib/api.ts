@@ -59,6 +59,23 @@ export function setToken(token: string | null) {
   if (typeof window === "undefined") return;
   if (token) localStorage.setItem(TOKEN_KEY, token);
   else localStorage.removeItem(TOKEN_KEY);
+  clearGetCache();
+}
+
+const REFERENCE_CACHE_TTL_MS = 3000;
+const REFERENCE_CACHE_PATHS = new Set([
+  "/positions",
+  "/capabilities",
+  "/shift-templates",
+  "/teams",
+  "/rule-versions",
+]);
+const inFlightGets = new Map<string, Promise<unknown>>();
+const referenceGetCache = new Map<string, { expiresAt: number; data: unknown }>();
+
+function clearGetCache() {
+  inFlightGets.clear();
+  referenceGetCache.clear();
 }
 
 type UnauthListener = (message: string) => void;
@@ -80,30 +97,64 @@ async function rawRequest<T>(
   opts: { body?: unknown; idempotencyKey?: string; skipAuthEvent?: boolean } = {},
 ): Promise<T> {
   const token = getToken();
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+  const isGet = method === "GET";
+  const cacheKey = `${token ?? ""}::${path}`;
 
-  const res = await fetch(`${API_BASE}/api/v1${path}`, {
-    method,
-    headers,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
-  const status = res.status;
-  const data: unknown = status === 204 ? null : await res.json().catch(() => null);
-
-  if (status >= 400) {
-    const errBody = data as ApiErrorBody | null;
-    const code = errBody?.error?.code ?? "UNKNOWN_ERROR";
-    const message = errBody?.error?.message ?? `Yêu cầu thất bại (HTTP ${status})`;
-    const details = errBody?.error?.details ?? {};
-    if (status === 401 && !opts.skipAuthEvent && path !== "/auth/login") {
-      setToken(null);
-      unauthListeners.forEach((fn) => fn(message));
+  if (!isGet) {
+    clearGetCache();
+  } else {
+    if (REFERENCE_CACHE_PATHS.has(path)) {
+      const hit = referenceGetCache.get(cacheKey);
+      if (hit && hit.expiresAt > Date.now()) {
+        return hit.data as T;
+      }
+      referenceGetCache.delete(cacheKey);
     }
-    throw new ApiError(status, code, message, details);
+    const existing = inFlightGets.get(cacheKey);
+    if (existing) {
+      return existing as Promise<T>;
+    }
   }
-  return data as T;
+
+  const exec = async (): Promise<T> => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+
+    const res = await fetch(`${API_BASE}/api/v1${path}`, {
+      method,
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+    const status = res.status;
+    const data: unknown = status === 204 ? null : await res.json().catch(() => null);
+
+    if (status >= 400) {
+      const errBody = data as ApiErrorBody | null;
+      const code = errBody?.error?.code ?? "UNKNOWN_ERROR";
+      const message = errBody?.error?.message ?? `Yêu cầu thất bại (HTTP ${status})`;
+      const details = errBody?.error?.details ?? {};
+      if (status === 401 && !opts.skipAuthEvent && path !== "/auth/login") {
+        setToken(null);
+        unauthListeners.forEach((fn) => fn(message));
+      }
+      throw new ApiError(status, code, message, details);
+    }
+    if (isGet && REFERENCE_CACHE_PATHS.has(path)) {
+      referenceGetCache.set(cacheKey, { expiresAt: Date.now() + REFERENCE_CACHE_TTL_MS, data });
+    }
+    return data as T;
+  };
+
+  if (!isGet) {
+    return exec();
+  }
+
+  const promise = exec().finally(() => {
+    inFlightGets.delete(cacheKey);
+  });
+  inFlightGets.set(cacheKey, promise);
+  return promise;
 }
 
 // ============================================================================
@@ -595,8 +646,10 @@ export const api = {
       role: me.role,
       user_id: me.user_id,
       employee_id: me.employee_id,
+      email: me.email,
       name: me.name,
       permissions: me.permissions,
+      user: me,
     };
   },
 

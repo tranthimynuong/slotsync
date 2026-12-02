@@ -13,6 +13,7 @@ from sqlalchemy import (
     SmallInteger,
     Text,
     func,
+    inspect as sa_inspect,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -138,11 +139,17 @@ class ScheduleVersion(Base, UUIDMixin, TimestampMixin):
 
     @property
     def assignment_count(self) -> int:
-        return len(self.assignments)
+        if "assignments" in sa_inspect(self).dict:
+            return len(self.assignments)
+        cached = getattr(self, "_assignment_count", None)
+        return cached if cached is not None else len(self.assignments)
 
     @property
     def shortage_count(self) -> int:
-        return len(self.shortages)
+        if "shortages" in sa_inspect(self).dict:
+            return len(self.shortages)
+        cached = getattr(self, "_shortage_count", None)
+        return cached if cached is not None else len(self.shortages)
 
 
 class Assignment(Base, UUIDMixin, TimestampMixin):
