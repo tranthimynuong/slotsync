@@ -71,7 +71,7 @@ def get_current_user(
     if not user.is_active or user.locked_at is not None:
         raise UnauthorizedError("Tài khoản đang bị khóa hoặc đã vô hiệu hóa.")
     if user.token_version != token_version:
-        raise UnauthorizedError("Phiên đăng nhập đã bị thu hồi. Vui lòng đăng nhập lại.")
+        raise UnauthorizedError("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
     return user
 
 
