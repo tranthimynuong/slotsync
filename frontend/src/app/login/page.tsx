@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, ArrowRight, CalendarClock, Check, ChevronDown, Eye, EyeOff, Factory, Lock, Mail, ShieldCheck, Users, Wrench } from "lucide-react";
+import { AlertCircle, ArrowRight, CalendarClock, Check, ChevronDown, Eye, EyeOff, Factory, Layers, Lock, Mail, ShieldCheck, Users, Wrench } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { ApiError } from "@/lib/api";
 import { defaultRouteForUser } from "@/lib/rbac";
@@ -12,9 +12,10 @@ import styles from "./login.module.css";
 const DEMO_PASSWORD = "SlotSync@2027";
 const DEMO_USERS = [
   { email: "admin@slotsync.vn", role: "Quản trị viên", icon: ShieldCheck },
-  { email: "quanly@slotsync.vn", role: "Quản lý ca", icon: CalendarClock },
+  { email: "quanly@slotsync.vn", role: "Quản lý bộ phận", icon: CalendarClock },
+  { email: "truongca@slotsync.vn", role: "Trưởng ca (Module)", icon: Layers },
   { email: "totruong@slotsync.vn", role: "Tổ trưởng", icon: Factory },
-  { email: "hr@slotsync.vn", role: "Nhân sự", icon: Users },
+  { email: "hr@slotsync.vn", role: "Nhân sự (HR)", icon: Users },
   { email: "khoa@slotsync.vn", role: "Nhân viên", icon: Wrench },
 ];
 
