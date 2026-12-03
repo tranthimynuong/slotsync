@@ -14,7 +14,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title=settings.app_name,
-        version="5.1.0",
+        version="6.0.0",
         docs_url="/docs",
         redoc_url="/redoc",
     )
@@ -34,14 +34,14 @@ def create_app() -> FastAPI:
     def root() -> dict[str, str]:
         return {
             "service": settings.app_name,
-            "version": "5.1.0",
+            "version": "6.0.0",
             "docs": "/docs",
             "health": "/health",
         }
 
     @app.get("/health", tags=["Health"])
     def health() -> dict[str, str]:
-        return {"status": "ok", "version": "5.1.0"}
+        return {"status": "ok", "version": "6.0.0"}
 
     @app.get("/ready", tags=["Health"])
     def ready() -> JSONResponse:
