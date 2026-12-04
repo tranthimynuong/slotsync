@@ -3,6 +3,7 @@ from app.models.payroll import (
     AttendanceAdjustment,
     AttendanceEntry,
     AttendanceEvent,
+    AttendanceGeofence,
     CompensationTerm,
     EmploymentTerm,
     PayrollPeriod,

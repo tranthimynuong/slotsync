@@ -18,6 +18,7 @@ class RequestRepository:
         *,
         week_start: date | None = None,
         employee_id: UUID | None = None,
+        employee_ids: list[UUID] | None = None,
     ) -> list[Preference]:
         stmt = select(Preference)
         if week_start is not None:
@@ -26,6 +27,10 @@ class RequestRepository:
             )
         if employee_id is not None:
             stmt = stmt.where(Preference.employee_id == employee_id)
+        if employee_ids is not None:
+            if not employee_ids:
+                return []
+            stmt = stmt.where(Preference.employee_id.in_(employee_ids))
         return list(self.db.scalars(stmt).all())
 
     def get_preference(self, employee_id: UUID, shift_id: UUID) -> Preference | None:
@@ -44,6 +49,7 @@ class RequestRepository:
         self,
         *,
         employee_id: UUID | None = None,
+        employee_ids: list[UUID] | None = None,
         status: LeaveStatus | None = None,
         overlap_start: datetime | None = None,
         overlap_end: datetime | None = None,
@@ -51,6 +57,10 @@ class RequestRepository:
         stmt = select(LeaveRequest).order_by(LeaveRequest.created_at.desc())
         if employee_id is not None:
             stmt = stmt.where(LeaveRequest.employee_id == employee_id)
+        if employee_ids is not None:
+            if not employee_ids:
+                return []
+            stmt = stmt.where(LeaveRequest.employee_id.in_(employee_ids))
         if status is not None:
             stmt = stmt.where(LeaveRequest.status == status)
         if overlap_start is not None and overlap_end is not None:

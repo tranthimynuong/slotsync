@@ -60,6 +60,10 @@ class RequestViewModel:
         if actor.role == UserRole.EMPLOYEE:
             emp = self._require_employee_for_user(actor)
             return self.req_repo.list_preferences(week_start=week_start, employee_id=emp.id)
+        if actor.role == UserRole.TEAM_LEAD:
+            team_ids = [t.id for t in self.hr_repo.get_teams_by_lead(actor.id)]
+            emp_ids = [e.id for e in self.hr_repo.list_employees(team_ids=team_ids)]
+            return self.req_repo.list_preferences(week_start=week_start, employee_ids=emp_ids)
         return self.req_repo.list_preferences(week_start=week_start)
 
     def upsert_preferences(self, actor: User, payload: PreferencesUpsertRequest) -> list[Preference]:
@@ -102,6 +106,10 @@ class RequestViewModel:
         if actor.role == UserRole.EMPLOYEE:
             emp = self._require_employee_for_user(actor)
             return self.req_repo.list_leave_requests(employee_id=emp.id, status=status)
+        if actor.role == UserRole.TEAM_LEAD:
+            team_ids = [t.id for t in self.hr_repo.get_teams_by_lead(actor.id)]
+            emp_ids = [e.id for e in self.hr_repo.list_employees(team_ids=team_ids)]
+            return self.req_repo.list_leave_requests(employee_ids=emp_ids, status=status)
         return self.req_repo.list_leave_requests(status=status)
 
     def list_leave_details(self, actor: User, status: LeaveStatus | None = None) -> list[LeaveRequestOut]:

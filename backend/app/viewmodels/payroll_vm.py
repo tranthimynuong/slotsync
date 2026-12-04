@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
-from app.core.time import now_utc
+from app.core.time import now_utc, to_vn
 from app.models.enums import AuditScope, UserRole
 from app.models.hr import Employee
 from app.models.identity import User
@@ -30,12 +30,46 @@ from app.scheduling.payroll_engine import (
     TimesheetInput,
     calculate_payslip,
 )
-from app.schemas.payroll import CompensationTermCreate, PayrollPeriodCreate, PayrollRunAction
+from app.schemas.payroll import CompensationTermCreate, EmployeeAccrualOut, PayrollPeriodCreate, PayrollRunAction
 
 
 class PayrollViewModel:
     def __init__(self, db: Session) -> None:
         self.db = db
+
+    def my_accrual(self, actor: User) -> EmployeeAccrualOut:
+        emp = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
+        today = to_vn(now_utc()).date()
+        month = today.replace(day=1)
+        unavailable = "Chưa có bảng công đối soát trong tháng; HR cần cập nhật trước khi ước tính."
+        if not emp:
+            return EmployeeAccrualOut(month=month, timesheet_status=None, standard_minutes=None,
+                recorded_minutes=None, paid_leave_minutes=None, night_minutes=None, overtime_minutes=None,
+                unresolved_anomalies=None, base_accrued_vnd=None, estimate_note=unavailable)
+        period = self.db.scalar(select(TimesheetPeriod).where(TimesheetPeriod.period_month == month))
+        line = self.db.scalar(select(TimesheetLine).where(TimesheetLine.period_id == period.id,
+            TimesheetLine.employee_id == emp.id)) if period else None
+        if not line:
+            return EmployeeAccrualOut(month=month, timesheet_status=period.status if period else None,
+                standard_minutes=None, recorded_minutes=None, paid_leave_minutes=None,
+                night_minutes=None, overtime_minutes=None, unresolved_anomalies=None,
+                base_accrued_vnd=None, estimate_note=unavailable)
+        overtime = sum((line.ot_weekday_minutes, line.ot_weekend_minutes, line.ot_holiday_minutes,
+                        line.ot_night_weekday_minutes, line.ot_night_weekend_minutes, line.ot_night_holiday_minutes))
+        terms = list(self.db.scalars(select(CompensationTerm).where(CompensationTerm.employee_id == emp.id,
+            CompensationTerm.effective_from <= today,
+            (CompensationTerm.effective_to.is_(None) | (CompensationTerm.effective_to >= month)))))
+        stable_term = terms[0] if len(terms) == 1 and terms[0].effective_from <= month else None
+        valid = bool(stable_term and line.standard_minutes > 0 and line.unresolved_anomalies == 0)
+        accrued = (stable_term.base_monthly_salary * Decimal(min(line.standard_minutes,
+            line.regular_minutes + line.paid_leave_minutes)) / Decimal(line.standard_minutes)).quantize(Decimal("1")) if valid and stable_term else None
+        return EmployeeAccrualOut(month=month, timesheet_status=period.status,
+            standard_minutes=line.standard_minutes, recorded_minutes=line.actual_worked_minutes,
+            paid_leave_minutes=line.paid_leave_minutes, night_minutes=line.night_minutes,
+            overtime_minutes=overtime, unresolved_anomalies=line.unresolved_anomalies,
+            base_accrued_vnd=accrued,
+            estimate_note=("Chỉ là lương cơ bản theo công HR đã đối soát; chưa gồm OT, phụ cấp, bảo hiểm và thuế."
+                if accrued is not None else "Chưa thể ước tính: thiếu mức lương ổn định, giờ chuẩn hoặc còn ngoại lệ công."))
 
     def _require_hr(self, actor: User) -> None:
         if actor.role != UserRole.HR:

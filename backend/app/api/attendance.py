@@ -14,8 +14,11 @@ from app.schemas.attendance import (
     AttendanceEntryOut,
     AttendanceEventCreate,
     AttendanceEventOut,
+    EmployeePunch,
     EmploymentTermCreate,
     EmploymentTermOut,
+    GeofenceConfig,
+    GeofenceOut,
     TimesheetLineOut,
     TimesheetPeriodAction,
     TimesheetPeriodCreate,
@@ -35,6 +38,21 @@ OpsConfirmDep = Annotated[
     Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD, UserRole.TEAM_LEAD)),
 ]
 AdjustReviewDep = Annotated[User, Depends(require_roles(UserRole.HR, UserRole.MANAGER))]
+
+
+@router.get("/geofence", response_model=GeofenceOut | None)
+def get_attendance_geofence(actor: Annotated[User, Depends(require_roles(UserRole.HR, UserRole.EMPLOYEE))], db: DbDep):
+    return AttendanceViewModel(db).get_geofence(actor)
+
+
+@router.put("/geofence", response_model=GeofenceOut)
+def configure_attendance_geofence(payload: GeofenceConfig, actor: HRDep, db: DbDep):
+    return AttendanceViewModel(db).configure_geofence(actor, payload)
+
+
+@router.post("/me/punch", response_model=AttendanceEventOut, status_code=status.HTTP_201_CREATED)
+def employee_attendance_punch(payload: EmployeePunch, actor: Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))], db: DbDep):
+    return AttendanceViewModel(db).punch(actor, payload)
 
 
 @router.get("/employment-terms", response_model=list[EmploymentTermOut])

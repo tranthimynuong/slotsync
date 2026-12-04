@@ -35,6 +35,19 @@ class CompensationTermOut(CompensationTermCreate):
     created_at: datetime
 
 
+class EmployeeAccrualOut(BaseModel):
+    month: date
+    timesheet_status: str | None
+    standard_minutes: int | None
+    recorded_minutes: int | None
+    paid_leave_minutes: int | None
+    night_minutes: int | None
+    overtime_minutes: int | None
+    unresolved_anomalies: int | None
+    base_accrued_vnd: Decimal | None
+    estimate_note: str
+
+
 class PayrollPolicyOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID

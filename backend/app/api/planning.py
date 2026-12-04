@@ -57,7 +57,7 @@ def assign_employee_module(payload: EmployeeModuleCreate, _actor: Manager, db: D
 
 
 @router.get("/annual", response_model=list[AnnualPlanOut])
-def list_annual(_actor: Reader, db: DbDep, year: Annotated[int | None, Query(ge=1900, le=2100)] = None):
+def list_annual(_actor: Manager, db: DbDep, year: Annotated[int | None, Query(ge=1900, le=2100)] = None):
     return PlanningViewModel(db).list_annual(year)
 
 
@@ -76,13 +76,18 @@ def add_annual_staffing_rule(plan_id: UUID, payload: AnnualStaffingRuleCreate, _
     return PlanningViewModel(db).add_staffing_rule(plan_id, payload)
 
 
+@router.get("/annual/{plan_id}/staffing-rules", response_model=list[AnnualStaffingRuleOut])
+def list_annual_staffing_rules(plan_id: UUID, _actor: Manager, db: DbDep):
+    return PlanningViewModel(db).list_annual_staffing_rules(plan_id)
+
+
 @router.get("/annual/{plan_id}/days", response_model=list[OperatingDayOut])
-def annual_days(plan_id: UUID, start: date, end: date, _actor: Reader, db: DbDep):
+def annual_days(plan_id: UUID, start: date, end: date, _actor: Manager, db: DbDep):
     return PlanningViewModel(db).annual_days(plan_id, start, end)
 
 
 @router.post("/annual/{plan_id}/submit-review", response_model=AnnualPlanOut)
-def submit_annual_review(plan_id: UUID, payload: PlanSubmitReviewRequest, actor: Planner, db: DbDep):
+def submit_annual_review(plan_id: UUID, payload: PlanSubmitReviewRequest, actor: Manager, db: DbDep):
     return PlanningViewModel(db).submit_annual_review(actor, plan_id, payload)
 
 
@@ -92,8 +97,8 @@ def publish_annual(plan_id: UUID, payload: PlanPublishRequest, actor: Manager, d
 
 
 @router.get("/monthly", response_model=list[MonthlyPlanOut])
-def list_monthly(_actor: Reader, db: DbDep, month_start: date | None = None):
-    return PlanningViewModel(db).list_monthly(month_start)
+def list_monthly(actor: Planner, db: DbDep, month_start: date | None = None):
+    return PlanningViewModel(db).list_monthly(actor, month_start)
 
 
 @router.post("/monthly", response_model=MonthlyPlanOut, status_code=status.HTTP_201_CREATED)
@@ -102,8 +107,8 @@ def create_monthly(payload: MonthlyPlanCreate, actor: Planner, db: DbDep):
 
 
 @router.post("/monthly/{plan_id}/rebase", response_model=MonthlyPlanOut)
-def rebase_monthly(plan_id: UUID, payload: MonthlyRebaseRequest, _actor: Planner, db: DbDep):
-    return PlanningViewModel(db).rebase_monthly(plan_id, payload)
+def rebase_monthly(plan_id: UUID, payload: MonthlyRebaseRequest, actor: Planner, db: DbDep):
+    return PlanningViewModel(db).rebase_monthly(actor, plan_id, payload)
 
 
 @router.post("/monthly/{plan_id}/submit-review", response_model=MonthlyPlanOut)
@@ -117,28 +122,28 @@ def publish_monthly(plan_id: UUID, payload: PlanPublishRequest, actor: Manager, 
 
 
 @router.get("/monthly/{plan_id}/days", response_model=list[MonthlyDayOut])
-def monthly_days(plan_id: UUID, _actor: Reader, db: DbDep):
-    return PlanningViewModel(db).monthly_days(plan_id)
+def monthly_days(plan_id: UUID, actor: Planner, db: DbDep):
+    return PlanningViewModel(db).monthly_days(actor, plan_id)
 
 
 @router.get("/monthly/{plan_id}/requirements", response_model=list[MonthlyRequirementOut])
-def monthly_requirements(plan_id: UUID, _actor: Reader, db: DbDep):
-    return PlanningViewModel(db).monthly_requirements(plan_id)
+def monthly_requirements(plan_id: UUID, actor: Planner, db: DbDep):
+    return PlanningViewModel(db).monthly_requirements(actor, plan_id)
 
 
 @router.post("/monthly/{plan_id}/requirements", response_model=MonthlyRequirementOut, status_code=status.HTTP_201_CREATED)
-def add_monthly_requirement(plan_id: UUID, payload: MonthlyRequirementCreate, _actor: Planner, db: DbDep):
-    return PlanningViewModel(db).add_monthly_requirement(plan_id, payload)
+def add_monthly_requirement(plan_id: UUID, payload: MonthlyRequirementCreate, actor: Planner, db: DbDep):
+    return PlanningViewModel(db).add_monthly_requirement(actor, plan_id, payload)
 
 
 @router.patch("/monthly/{plan_id}/requirements/{item_id}", response_model=MonthlyRequirementOut)
-def patch_monthly_requirement(plan_id: UUID, item_id: UUID, payload: MonthlyRequirementPatch, _actor: Planner, db: DbDep):
-    return PlanningViewModel(db).patch_monthly_requirement(plan_id, item_id, payload)
+def patch_monthly_requirement(plan_id: UUID, item_id: UUID, payload: MonthlyRequirementPatch, actor: Planner, db: DbDep):
+    return PlanningViewModel(db).patch_monthly_requirement(actor, plan_id, item_id, payload)
 
 
 @router.patch("/monthly/{plan_id}/days/{day_id}", response_model=MonthlyDayOut)
-def patch_monthly_day(plan_id: UUID, day_id: UUID, payload: MonthlyDayPatch, _actor: Planner, db: DbDep):
-    return PlanningViewModel(db).patch_monthly_day(plan_id, day_id, payload)
+def patch_monthly_day(plan_id: UUID, day_id: UUID, payload: MonthlyDayPatch, actor: Planner, db: DbDep):
+    return PlanningViewModel(db).patch_monthly_day(actor, plan_id, day_id, payload)
 
 
 @router.post("/weekly/generate", response_model=GeneratedWeekOut)

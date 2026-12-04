@@ -26,11 +26,33 @@ from app.viewmodels.ops_vm import OperationsViewModel
 router = APIRouter(tags=["OT, Incidents, Rules & System"])
 
 ManagerDep = Annotated[User, Depends(require_roles(UserRole.MANAGER))]
+PlannerDep = Annotated[User, Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD))]
 EmployeeDep = Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))]
 TeamLeadDep = Annotated[User, Depends(require_roles(UserRole.TEAM_LEAD))]
-OTReadDep = Annotated[User, Depends(require_roles(UserRole.EMPLOYEE, UserRole.MANAGER, UserRole.HR))]
-ProposalReadDep = Annotated[User, Depends(require_roles(UserRole.TEAM_LEAD, UserRole.MANAGER))]
-RuleReadDep = Annotated[User, Depends(require_roles(UserRole.MANAGER, UserRole.HR))]
+OTReadDep = Annotated[
+    User,
+    Depends(
+        require_roles(
+            UserRole.EMPLOYEE,
+            UserRole.MANAGER,
+            UserRole.SHIFT_LEAD,
+            UserRole.TEAM_LEAD,
+            UserRole.HR,
+        )
+    ),
+]
+IncidentReadDep = Annotated[
+    User,
+    Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD)),
+]
+ProposalReadDep = Annotated[
+    User,
+    Depends(require_roles(UserRole.TEAM_LEAD, UserRole.MANAGER)),
+]
+RuleReadDep = Annotated[
+    User,
+    Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD, UserRole.HR)),
+]
 AuditReadDep = Annotated[User, Depends(require_roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.HR))]
 AdminDep = Annotated[User, Depends(require_roles(UserRole.ADMIN))]
 
@@ -65,7 +87,7 @@ def respond_overtime_request(
 
 @router.get("/incidents")
 def list_incidents(
-    _manager: ManagerDep,
+    _actor: IncidentReadDep,
     db: DbDep,
     status_filter: Annotated[IncidentStatus | None, Query(alias="status")] = None,
 ) -> list[IncidentOut]:
@@ -76,11 +98,11 @@ def list_incidents(
 @router.post("/incidents", status_code=status.HTTP_201_CREATED)
 def create_incident(
     payload: IncidentCreate,
-    manager: ManagerDep,
+    actor: PlannerDep,
     db: DbDep,
     meta: RequestMetaDep,
 ) -> IncidentOut:
-    inc = OperationsViewModel(db).create_incident(manager, payload, meta)
+    inc = OperationsViewModel(db).create_incident(actor, payload, meta)
     return IncidentOut.model_validate(inc)
 
 
@@ -88,11 +110,11 @@ def create_incident(
 def resolve_incident(
     incident_id: UUID,
     payload: IncidentResolveRequest,
-    manager: ManagerDep,
+    actor: PlannerDep,
     db: DbDep,
     meta: RequestMetaDep,
 ) -> IncidentOut:
-    inc = OperationsViewModel(db).resolve_incident(manager, incident_id, payload, meta)
+    inc = OperationsViewModel(db).resolve_incident(actor, incident_id, payload, meta)
     return IncidentOut.model_validate(inc)
 
 

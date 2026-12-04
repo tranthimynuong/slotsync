@@ -308,6 +308,7 @@ export interface MyAssignment {
   assignment: Assignment;
   shift: Shift;
   position: Position;
+  module_name?: string | null;
 }
 
 export interface MySchedule {

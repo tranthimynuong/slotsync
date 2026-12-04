@@ -21,7 +21,15 @@ router = APIRouter(tags=["Shifts & Demands"])
 ManagerDep = Annotated[User, Depends(require_roles(UserRole.MANAGER))]
 ShiftReadDep = Annotated[
     User,
-    Depends(require_roles(UserRole.MANAGER, UserRole.TEAM_LEAD, UserRole.HR, UserRole.EMPLOYEE)),
+    Depends(
+        require_roles(
+            UserRole.MANAGER,
+            UserRole.SHIFT_LEAD,
+            UserRole.TEAM_LEAD,
+            UserRole.HR,
+            UserRole.EMPLOYEE,
+        )
+    ),
 ]
 
 

@@ -9,6 +9,7 @@ from app.models.identity import User
 from app.schemas.payroll import (
     CompensationTermCreate,
     CompensationTermOut,
+    EmployeeAccrualOut,
     PayrollPeriodCreate,
     PayrollPeriodOut,
     PayrollPolicyOut,
@@ -22,6 +23,11 @@ router = APIRouter(prefix="/payroll", tags=["Payroll & Payslips"])
 
 HRDep = Annotated[User, Depends(require_roles(UserRole.HR))]
 PayslipReadDep = Annotated[User, Depends(require_roles(UserRole.HR, UserRole.EMPLOYEE))]
+
+
+@router.get("/me/accrual", response_model=EmployeeAccrualOut)
+def my_payroll_accrual(actor: Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))], db: DbDep):
+    return PayrollViewModel(db).my_accrual(actor)
 
 
 @router.get("/compensation-terms", response_model=list[CompensationTermOut])

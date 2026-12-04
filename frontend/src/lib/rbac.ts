@@ -49,16 +49,20 @@ export function defaultRouteForUser(user: Me | null): string {
 
 export function requiredPermissionForPath(pathname: string): string | null {
   if (pathname === "/admin" || pathname.startsWith("/admin/")) return "admin.users";
-  if (pathname === "/manager") return "schedule.read";
+  if (pathname === "/manager") return "attendance.confirm";
+  if (pathname.startsWith("/manager/annual")) return "planning.annual";
+  if (pathname.startsWith("/manager/monthly")) return "planning.monthly";
+  if (pathname.startsWith("/manager/scheduling")) return "schedule.read";
   if (pathname.startsWith("/manager/schedule")) return "schedule.read";
   if (pathname.startsWith("/manager/setup")) return "shifts.manage";
   if (pathname.startsWith("/manager/people")) return "hr.read";
   if (pathname.startsWith("/manager/leave")) return "leave.read";
-  if (pathname.startsWith("/manager/incidents")) return "leave.read";
+  if (pathname.startsWith("/manager/requests")) return "leave.read";
+  if (pathname.startsWith("/manager/incidents")) return "incidents.manage";
   if (pathname.startsWith("/manager/drafts")) return "schedule.draft";
   if (pathname.startsWith("/manager/rotation")) return "hr.read";
   if (pathname.startsWith("/manager/versions")) return "schedule.read";
-  if (pathname.startsWith("/manager/solver-history")) return "schedule.read";
+  if (pathname.startsWith("/manager/solver-history")) return "schedule.draft";
   if (pathname.startsWith("/manager/attendance")) return "attendance.read";
   if (pathname.startsWith("/manager/payroll")) return "payroll.read";
   if (pathname.startsWith("/manager/notifications")) return null;

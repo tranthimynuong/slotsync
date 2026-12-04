@@ -1,9 +1,10 @@
 from calendar import monthrange
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
+from math import asin, cos, radians, sin, sqrt
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -17,6 +18,7 @@ from app.models.payroll import (
     AttendanceAdjustment,
     AttendanceEntry,
     AttendanceEvent,
+    AttendanceGeofence,
     EmploymentTerm,
     TimesheetLine,
     TimesheetPeriod,
@@ -29,7 +31,9 @@ from app.schemas.attendance import (
     AttendanceAdjustmentCreate,
     AttendanceAdjustmentDecision,
     AttendanceEventCreate,
+    EmployeePunch,
     EmploymentTermCreate,
+    GeofenceConfig,
     TimesheetPeriodAction,
     TimesheetPeriodCreate,
 )
@@ -38,6 +42,79 @@ from app.schemas.attendance import (
 class AttendanceViewModel:
     def __init__(self, db: Session) -> None:
         self.db = db
+
+    def get_geofence(self, actor: User) -> AttendanceGeofence | None:
+        return self.db.scalar(select(AttendanceGeofence).where(AttendanceGeofence.is_active.is_(True)))
+
+    def configure_geofence(self, actor: User, payload: GeofenceConfig) -> AttendanceGeofence:
+        if actor.role != UserRole.HR:
+            raise ForbiddenError()
+        self.db.execute(text("SELECT pg_advisory_xact_lock(70124)"))
+        current = self.get_geofence(actor)
+        if current:
+            current.is_active = False
+            self.db.flush()
+        row = AttendanceGeofence(**payload.model_dump(), is_active=True, created_by=actor.id)
+        self.db.add(row)
+        self.db.flush()
+        self.db.add(AuditLog(actor_user_id=actor.id, audit_scope=AuditScope.ATTENDANCE,
+                             action="ATTENDANCE_GEOFENCE_CONFIGURED", entity_type="attendance_geofence",
+                             entity_id=row.id, after_state={"name": row.name, "radius_m": row.radius_m}))
+        self.db.commit()
+        self.db.refresh(row)
+        return row
+
+    def punch(self, actor: User, payload: EmployeePunch) -> AttendanceEvent:
+        emp = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
+        if not emp or emp.status != EmployeeStatus.ACTIVE:
+            raise ForbiddenError("Tài khoản chưa liên kết nhân viên đang làm việc.")
+        fence = self.get_geofence(actor)
+        if not fence:
+            raise BusinessRuleError("ERR_GEOFENCE_NOT_CONFIGURED", "HR chưa cấu hình khuôn viên chấm công.")
+        if payload.accuracy_m > fence.max_accuracy_m:
+            raise BusinessRuleError("ERR_LOCATION_ACCURACY", "Vị trí chưa đủ chính xác. Hãy bật vị trí chính xác và thử lại.")
+        lat1, lon1, lat2, lon2 = map(radians, (payload.latitude, payload.longitude, fence.latitude, fence.longitude))
+        hav = sin((lat2 - lat1) / 2) ** 2 + cos(lat1) * cos(lat2) * sin((lon2 - lon1) / 2) ** 2
+        distance_m = 2 * 6371000 * asin(min(1, sqrt(hav)))
+        if distance_m + payload.accuracy_m > fence.radius_m:
+            raise BusinessRuleError("ERR_OUTSIDE_GEOFENCE", "Bạn cần ở trong khuôn viên công xưởng để chấm công.")
+        now = now_utc()
+        self.db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:employee_key))"), {"employee_key": str(emp.id)})
+        from app.models.shifts import ShiftInstance
+        shift = self.db.scalar(
+            select(ShiftInstance).join(Assignment, Assignment.shift_id == ShiftInstance.id)
+            .join(ScheduleVersion, Assignment.version_id == ScheduleVersion.id)
+            .where(Assignment.employee_id == emp.id, ScheduleVersion.status == ScheduleStatus.PUBLISHED,
+                   ShiftInstance.start_at <= now + (timedelta(minutes=90) if payload.event_type == "CHECK_IN" else timedelta()),
+                   ShiftInstance.end_at >= now - (timedelta(hours=3) if payload.event_type == "CHECK_OUT" else timedelta()))
+            .order_by(ShiftInstance.start_at.desc()).limit(1)
+        )
+        if not shift:
+            raise BusinessRuleError("ERR_NO_SCHEDULED_SHIFT", "Không có ca đã công bố gần thời điểm này. Liên hệ HR nếu lịch chưa đúng.")
+        last = self.db.scalar(select(AttendanceEvent).where(
+            AttendanceEvent.employee_id == emp.id,
+            AttendanceEvent.occurred_at >= shift.start_at - timedelta(minutes=90),
+            AttendanceEvent.occurred_at <= shift.end_at + timedelta(hours=3),
+            AttendanceEvent.source == "EMPLOYEE_GEOFENCE",
+        ).order_by(AttendanceEvent.occurred_at.desc()).limit(1))
+        if payload.event_type == "CHECK_IN" and last and last.event_type == "CHECK_IN":
+            raise ConflictError("Bạn đã check-in ca này. Chỉ có thể check-out tiếp theo.")
+        if payload.event_type == "CHECK_IN" and last and last.event_type == "CHECK_OUT":
+            raise ConflictError("Ca này đã check-out. Vui lòng gửi giải trình nếu cần sửa công.")
+        if payload.event_type == "CHECK_OUT" and (not last or last.event_type != "CHECK_IN"):
+            raise BusinessRuleError("ERR_CHECK_IN_REQUIRED", "Cần check-in trước khi check-out.")
+        row = AttendanceEvent(employee_id=emp.id, event_type=payload.event_type, occurred_at=now,
+                              source="EMPLOYEE_GEOFENCE", created_by=actor.id,
+                              raw_payload={"accuracy_m": payload.accuracy_m, "distance_m": round(distance_m),
+                                           "geofence_id": str(fence.id), "shift_id": str(shift.id)})
+        self.db.add(row)
+        self.db.flush()
+        self.db.add(AuditLog(actor_user_id=actor.id, audit_scope=AuditScope.ATTENDANCE,
+                             action="EMPLOYEE_" + payload.event_type, entity_type="attendance_event",
+                             entity_id=row.id, after_state={"employee_id": str(emp.id), "shift_id": str(shift.id)}))
+        self.db.commit()
+        self.db.refresh(row)
+        return row
 
     # ---- Employment Terms (HR) ----
     def list_employment_terms(self, actor: User, employee_id: UUID | None = None) -> list[EmploymentTerm]:
@@ -81,6 +158,8 @@ class AttendanceViewModel:
     def create_event(self, actor: User, payload: AttendanceEventCreate) -> AttendanceEvent:
         if actor.role != UserRole.HR:
             raise ForbiddenError("Chỉ HR mới được ghi nhận/import sự kiện chấm công gốc.")
+        if payload.source == "EMPLOYEE_GEOFENCE":
+            raise BusinessRuleError("ERR_INVALID_SOURCE", "Nguồn check-in này chỉ do hệ thống ghi nhận từ tài khoản nhân viên.")
         if not self.db.get(Employee, payload.employee_id):
             raise NotFoundError("Không tìm thấy nhân viên.")
         row = AttendanceEvent(**payload.model_dump(), created_by=actor.id)
@@ -227,6 +306,8 @@ class AttendanceViewModel:
             return EmploymentTermRule()
 
         result_lines: list[TimesheetLine] = []
+        current_time = now_utc()
+        is_open_current_month = period.status == "OPEN" and m_first <= to_vn(current_time).date() <= m_last
         for emp in employees:
             emp_events = list(events_by_emp.get(emp.id, []))
             used_event_ids: set[UUID] = set()
@@ -237,6 +318,9 @@ class AttendanceViewModel:
             for sid, asgns in emp_shifts:
                 s_start = min(a.start_at for a in asgns)
                 s_end = max(a.end_at for a in asgns)
+                if is_open_current_month and s_end > current_time:
+                    # A future or ongoing shift is not an absence in a live month.
+                    continue
                 work_day = to_vn(s_start).date()
                 if work_day < m_first or work_day > m_last:
                     # Still include if shift spills into this month

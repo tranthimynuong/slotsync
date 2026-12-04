@@ -39,7 +39,7 @@ DiffReadDep = Annotated[
 
 @router.get("/optimization-runs")
 def list_optimization_runs(
-    _actor: ScheduleReadDep,
+    _actor: PlannerDep,
     db: DbDep,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ) -> list[OptimizationRunOut]:
@@ -155,11 +155,11 @@ def publish_schedules_batch(
 @router.delete("/schedules/{version_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_draft_schedule(
     version_id: UUID,
-    manager: ManagerDep,
+    planner: PlannerDep,
     db: DbDep,
     meta: RequestMetaDep,
 ) -> None:
-    ScheduleViewModel(db).delete_draft(manager, version_id, meta)
+    ScheduleViewModel(db).delete_draft(planner, version_id, meta)
 
 
 @router.get("/schedules/{version_id}/candidates")
@@ -169,7 +169,7 @@ def list_schedule_candidates(
     position_id: Annotated[UUID, Query()],
     start_at: Annotated[datetime, Query()],
     end_at: Annotated[datetime, Query()],
-    _manager: ManagerDep,
+    _planner: PlannerDep,
     db: DbDep,
     exclude: Annotated[str | None, Query()] = None,
 ) -> list[CandidateOut]:
@@ -196,9 +196,9 @@ def list_schedule_candidates(
 @router.post("/schedules/{version_id}/overtime-requests")
 def dispatch_schedule_overtime_requests(
     version_id: UUID,
-    manager: ManagerDep,
+    planner: PlannerDep,
     db: DbDep,
     meta: RequestMetaDep,
 ) -> list[OvertimeRequestOut]:
-    _ver, ot_reqs = ScheduleViewModel(db).request_overtime_consents(manager, version_id, meta)
+    _ver, ot_reqs = ScheduleViewModel(db).request_overtime_consents(planner, version_id, meta)
     return [OvertimeRequestOut.model_validate(r) for r in ot_reqs]

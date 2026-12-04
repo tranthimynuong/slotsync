@@ -302,10 +302,14 @@ class HRViewModel:
         for emp in active_emps:
             emps_by_team.setdefault(emp.team_id, []).append(emp)
 
-        shifts_by_key = {
-            (sh.start_at.astimezone(VN_TZ).date(), sh.template.shift_type.value): sh
-            for sh in self.shift_repo.list_shifts_for_week(payload.week_start)
-        }
+        shifts_by_key = {}
+        ambiguous_shift_keys = set()
+        for sh in self.shift_repo.list_shifts_for_week(payload.week_start):
+            key = (sh.start_at.astimezone(VN_TZ).date(), sh.template.shift_type.value)
+            if key in shifts_by_key:
+                ambiguous_shift_keys.add(key)
+            else:
+                shifts_by_key[key] = sh
 
         created: list[WorkPlan] = []
         for offset in range(7):
@@ -317,7 +321,9 @@ class HRViewModel:
                     continue
                 start_dt = datetime.combine(day, start_clock, tzinfo=VN_TZ)
                 end_dt = start_dt + timedelta(hours=12)
-                shift_obj = shifts_by_key.get((day, shift_kind))
+                shift_key = (day, shift_kind)
+                # A cycle work plan reserves a time window, not an arbitrary module.
+                shift_obj = None if shift_key in ambiguous_shift_keys else shifts_by_key.get(shift_key)
                 for emp in emps_by_team.get(team.id, []):
                     wp = WorkPlan(
                         employee_id=emp.id,

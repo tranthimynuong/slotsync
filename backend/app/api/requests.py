@@ -20,7 +20,17 @@ router = APIRouter(tags=["Preferences & Leave"])
 
 EmployeeDep = Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))]
 ManagerDep = Annotated[User, Depends(require_roles(UserRole.MANAGER))]
-EmpOrManagerDep = Annotated[User, Depends(require_roles(UserRole.EMPLOYEE, UserRole.MANAGER))]
+EmpOrManagerDep = Annotated[
+    User,
+    Depends(
+        require_roles(
+            UserRole.EMPLOYEE,
+            UserRole.MANAGER,
+            UserRole.SHIFT_LEAD,
+            UserRole.TEAM_LEAD,
+        )
+    ),
+]
 
 
 @router.get("/preferences")

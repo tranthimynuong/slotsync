@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { hasPermission } from "@/lib/rbac";
 import type {
   Assignment,
   Candidate,
@@ -51,7 +52,7 @@ const SOLVER_BADGE: Record<string, { label: string; tone: "neutral" | "accent" |
 export default function DraftDetailPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
-  const { toast } = useAuth();
+  const { user, toast } = useAuth();
 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [shifts, setShifts] = useState<Shift[]>([]);
@@ -336,15 +337,17 @@ export default function DraftDetailPage() {
           <button type="button" className="btn btn--secondary btn--sm" disabled={busy || optimizing} onClick={handleValidate}>
             <ShieldCheck size={14} /> Kiểm tra bản nháp
           </button>
-          <button
-            type="button"
-            className="btn btn--primary btn--sm"
-            disabled={busy || optimizing}
-            onClick={handlePublish}
-          >
-            <CheckCircle2 size={15} />
-            {draft.leave_request_id ? "Duyệt nghỉ và công bố" : "Công bố lịch"}
-          </button>
+          {hasPermission(user, "schedule.publish") && (
+            <button
+              type="button"
+              className="btn btn--primary btn--sm"
+              disabled={busy || optimizing}
+              onClick={handlePublish}
+            >
+              <CheckCircle2 size={15} />
+              {draft.leave_request_id ? "Duyệt nghỉ và công bố" : "Công bố lịch"}
+            </button>
+          )}
         </div>
       </div>
 

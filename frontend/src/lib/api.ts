@@ -276,6 +276,7 @@ interface V5Assignment {
   end_at: string;
   overtime_minutes: number;
   is_locked: boolean;
+  module_name?: string | null;
 }
 
 interface V5Shortage {
@@ -542,6 +543,18 @@ export interface OperatingDay {
   work_date: string;
   is_working: boolean;
   source_rule_id: string | null;
+  rule_kind?: string | null;
+  note?: string | null;
+}
+
+export interface AnnualStaffingRule {
+  id: string;
+  plan_id: string;
+  start_date: string;
+  end_date: string;
+  shift_template_id: string;
+  position_id: string;
+  required_count: number;
 }
 
 export interface MonthlyPlan {
@@ -600,6 +613,8 @@ export const api = {
     rawRequest<AnnualPlan>("POST", "/planning/annual", { body }),
   annualDays: (id: string, start: string, end: string) =>
     rawRequest<OperatingDay[]>("GET", `/planning/annual/${id}/days?start=${start}&end=${end}`),
+  annualStaffingRules: (id: string) =>
+    rawRequest<AnnualStaffingRule[]>("GET", `/planning/annual/${id}/staffing-rules`),
   addAnnualRule: (id: string, body: { start_date: string; end_date: string; kind: string; is_working?: boolean; rotation_config_id?: string; shift_template_id?: string | null; note?: string }) =>
     rawRequest<unknown>("POST", `/planning/annual/${id}/rules`, { body }),
   rotations: () => rawRequest<{ id: string; code: string; name: string; cycle_days: number; anchor_date: string }[]>("GET", "/planning/rotations"),
@@ -1370,6 +1385,7 @@ export const api = {
       version_id: asgns[0]?.version_id ?? null,
       assignments: asgns.map((a) => ({
         assignment: mapAssignment(a),
+        module_name: a.module_name,
         shift: shiftMap.get(a.shift_id) ?? {
           id: a.shift_id,
           code: "SHIFT",
@@ -1388,8 +1404,18 @@ export const api = {
   },
 
   myUpcoming: async () => {
-    const res = await api.mySchedule("2027-01-04");
-    return { items: res.assignments };
+    const today = new Date();
+    const monday = new Date(today);
+    monday.setDate(today.getDate() - ((today.getDay() + 6) % 7));
+    const weeks = [0, 7, 14].map((offset) => {
+      const day = new Date(monday);
+      day.setDate(monday.getDate() + offset);
+      return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+    });
+    const results = await Promise.all(weeks.map((week) => api.mySchedule(week)));
+    return { items: results.flatMap((r) => r.assignments)
+      .filter((item) => Date.parse(item.assignment.ends_at) > Date.now())
+      .sort((a, b) => Date.parse(a.assignment.starts_at) - Date.parse(b.assignment.starts_at)).slice(0, 8) };
   },
 
   myShifts: async (weekStart: string): Promise<{ week_start: string; items: (MyShift & { open: boolean })[] }> => {
@@ -1869,6 +1895,13 @@ export const api = {
     note?: string;
   }) => rawRequest<{ id: string }>("POST", "/attendance/events", { body }),
 
+  attendanceGeofence: () => rawRequest<AttendanceGeofence | null>("GET", "/attendance/geofence"),
+  configureAttendanceGeofence: (body: Omit<AttendanceGeofence, "id" | "is_active">) =>
+    rawRequest<AttendanceGeofence>("PUT", "/attendance/geofence", { body }),
+  myAttendanceEvents: () => rawRequest<AttendancePunchEvent[]>("GET", "/attendance/events"),
+  attendancePunch: (body: { event_type: "CHECK_IN" | "CHECK_OUT"; latitude: number; longitude: number; accuracy_m: number }) =>
+    rawRequest<AttendancePunchEvent>("POST", "/attendance/me/punch", { body }),
+
   confirmAttendanceEntry: (entryId: string) =>
     rawRequest<AttendanceEntry>("POST", `/attendance/entries/${entryId}/confirm`),
 
@@ -1912,7 +1945,21 @@ export const api = {
 
   listPayslips: (runId?: string) =>
     rawRequest<Payslip[]>("GET", runId ? `/payroll/payslips?run_id=${encodeURIComponent(runId)}` : "/payroll/payslips"),
+  myAccrual: () => rawRequest<EmployeeAccrual>("GET", "/payroll/me/accrual"),
 };
+
+export interface EmployeeAccrual {
+  month: string;
+  timesheet_status: string | null;
+  standard_minutes: number | null;
+  recorded_minutes: number | null;
+  paid_leave_minutes: number | null;
+  night_minutes: number | null;
+  overtime_minutes: number | null;
+  unresolved_anomalies: number | null;
+  base_accrued_vnd: string | null;
+  estimate_note: string;
+}
 
 export interface WeeklyCutoff {
   week_start: string;
@@ -1932,6 +1979,23 @@ export interface TimesheetPeriod {
   revision: number;
   locked_at: string | null;
   note: string | null;
+}
+
+export interface AttendanceGeofence {
+  id: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  radius_m: number;
+  max_accuracy_m: number;
+  is_active: boolean;
+}
+
+export interface AttendancePunchEvent {
+  id: string;
+  event_type: "CHECK_IN" | "CHECK_OUT";
+  occurred_at: string;
+  source: string;
 }
 
 export interface AttendanceEntry {

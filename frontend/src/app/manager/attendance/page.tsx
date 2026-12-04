@@ -6,6 +6,7 @@ import {
   api,
   type AttendanceAdjustment,
   type AttendanceEntry,
+  type AttendanceGeofence,
   type TimesheetLine,
   type TimesheetPeriod,
 } from "@/lib/api";
@@ -33,6 +34,8 @@ export default function ManagerAttendancePage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [geofence, setGeofence] = useState<AttendanceGeofence | null>(null);
+  const [site, setSite] = useState({ name: "", latitude: "", longitude: "", radius_m: "150", max_accuracy_m: "50" });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -46,6 +49,11 @@ export default function ManagerAttendancePage() {
       setPeriods(ps);
       setAdjustments(adjs);
       setEmployees(emps.items);
+      if (isHR) {
+        const geo = await api.attendanceGeofence();
+        setGeofence(geo);
+        if (geo) setSite({ name: geo.name, latitude: String(geo.latitude), longitude: String(geo.longitude), radius_m: String(geo.radius_m), max_accuracy_m: String(geo.max_accuracy_m) });
+      }
       const pid = selectedId || ps[0]?.id || "";
       setSelectedId(pid);
       if (pid) {
@@ -61,7 +69,36 @@ export default function ManagerAttendancePage() {
     } finally {
       setLoading(false);
     }
-  }, [selectedId]);
+  }, [selectedId, isHR]);
+
+  const saveGeofence = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const row = await api.configureAttendanceGeofence({
+        name: site.name.trim(), latitude: Number(site.latitude), longitude: Number(site.longitude),
+        radius_m: Number(site.radius_m), max_accuracy_m: Number(site.max_accuracy_m),
+      });
+      setGeofence(row);
+      toast("Đã cập nhật khuôn viên chấm công.", "success");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const useCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      toast("Trình duyệt không hỗ trợ định vị.", "error");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (position) => setSite((prev) => ({ ...prev, latitude: String(position.coords.latitude), longitude: String(position.coords.longitude) })),
+      () => toast("Không lấy được vị trí. Hãy bật GPS hoặc nhập tọa độ thủ công.", "error"),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+    );
+  };
 
   useEffect(() => {
     load();
@@ -170,6 +207,19 @@ export default function ManagerAttendancePage() {
           </button>
         </div>
       </div>
+
+      {isHR && <section className="panel" aria-label="Cấu hình khuôn viên chấm công">
+        <div className="panel-head"><div><h2 className="panel-title">Khuôn viên chấm công</h2><p className="panel-sub">{geofence ? `Đang áp dụng: ${geofence.name}` : "Chưa cấu hình. Nhân viên chưa thể check-in."} Nhập tâm khuôn viên và bán kính theo mét.</p></div></div>
+        <form className="panel-body geofence-form" onSubmit={saveGeofence}>
+          <label>Tên xưởng<input className="input" required value={site.name} onChange={(e) => setSite({ ...site, name: e.target.value })} /></label>
+          <label>Vĩ độ<input className="input" type="number" step="any" min="-90" max="90" required value={site.latitude} onChange={(e) => setSite({ ...site, latitude: e.target.value })} /></label>
+          <label>Kinh độ<input className="input" type="number" step="any" min="-180" max="180" required value={site.longitude} onChange={(e) => setSite({ ...site, longitude: e.target.value })} /></label>
+          <label>Bán kính (m)<input className="input" type="number" min="30" max="2000" required value={site.radius_m} onChange={(e) => setSite({ ...site, radius_m: e.target.value })} /></label>
+          <label>Sai số GPS tối đa (m)<input className="input" type="number" min="10" max="500" required value={site.max_accuracy_m} onChange={(e) => setSite({ ...site, max_accuracy_m: e.target.value })} /></label>
+          <button type="button" className="btn btn--secondary" onClick={useCurrentLocation}>Lấy vị trí hiện tại</button>
+          <button type="submit" className="btn btn--primary" disabled={busy}>Lưu khuôn viên</button>
+        </form>
+      </section>}
 
       {selectedPeriod && isHR && (
         <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap", alignItems: "center" }}>

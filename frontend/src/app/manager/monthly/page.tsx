@@ -2,19 +2,46 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { api, type AnnualPlan, type MonthlyDay, type MonthlyPlan, type MonthlyRequirement } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import { hasPermission } from "@/lib/rbac";
 import { Drawer, EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/ui";
 import type { Position, ShiftTemplate } from "@/lib/types";
 
 type ModuleRow = { id: string; name: string };
 type PlanData = { plan: MonthlyPlan; days: MonthlyDay[]; requirements: MonthlyRequirement[] };
 
-export default function MonthlyPage() {
-  const [month, setMonth] = useState(() => { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`; });
+export function MonthlyWorkspace({
+  initialMonth,
+  initialModuleId,
+}: {
+  initialMonth?: string;
+  initialModuleId?: string;
+} = {}) {
+  const { user } = useAuth();
+  const canReadAnnual = hasPermission(user, "planning.annual");
+  const canPublishMonthly = hasPermission(user, "planning.publish");
+  const [month, setMonth] = useState(() => {
+    if (initialMonth && /^\d{4}-\d{2}$/.test(initialMonth)) return initialMonth;
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  });
   const [modules, setModules] = useState<ModuleRow[]>([]);
   const [annualPlans, setAnnualPlans] = useState<AnnualPlan[]>([]);
   const [plans, setPlans] = useState<MonthlyPlan[]>([]);
   const [data, setData] = useState<PlanData[]>([]);
-  const [moduleFilter, setModuleFilter] = useState("");
+  const [moduleFilter, setModuleFilter] = useState(initialModuleId ?? "");
+
+  useEffect(() => {
+    if (initialMonth && /^\d{4}-\d{2}$/.test(initialMonth)) {
+      setMonth(initialMonth);
+    }
+  }, [initialMonth]);
+
+  useEffect(() => {
+    if (initialModuleId !== undefined) {
+      setModuleFilter(initialModuleId);
+    }
+  }, [initialModuleId]);
   const [annualId, setAnnualId] = useState("");
   const [templates, setTemplates] = useState<ShiftTemplate[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
@@ -31,7 +58,11 @@ export default function MonthlyPage() {
   useEffect(() => {
     let active = true;
     setLoading(true);
-    Promise.all([api.modules(), api.annualPlans(), api.monthlyPlans(`${month}-01`)])
+    Promise.all([
+      api.modules(),
+      canReadAnnual ? api.annualPlans() : Promise.resolve([] as AnnualPlan[]),
+      api.monthlyPlans(`${month}-01`),
+    ])
       .then(([m, a, p]) => { if (active) { setModules(m); setAnnualPlans(a); setPlans(p); } })
       .catch((e) => active && setError((e as Error).message))
       .finally(() => active && setLoading(false));
@@ -177,7 +208,7 @@ export default function MonthlyPage() {
             const annual = annualPlans.find((row) => row.id === plan.annual_plan_id);
             const name = modules.find((m) => m.id === annual?.module_id)?.name ?? "Toàn nhà máy";
             const stale = annual?.revision !== plan.source_annual_revision;
-            return <tr key={plan.id}><th scope="row">{name}<small>{stale ? "Cần đồng bộ lịch năm" : `${plan.status} · Rev ${plan.revision}`}</small><div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6 }}>{stale && <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => syncPlan(plan)}>Đồng bộ</button>}{plan.status === "DRAFT" && !stale && <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => submitMonthlyReview(plan)}>Gửi duyệt</button>}{(plan.status === "DRAFT" || plan.status === "REVIEW") && !stale && <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => publishMonthly(plan)}>Công bố</button>}</div></th>{dateColumns.map((date) => {
+            return <tr key={plan.id}><th scope="row">{name}<small>{stale ? "Cần đồng bộ lịch năm" : `${plan.status} · Rev ${plan.revision}`}</small><div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6 }}>{stale && <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => syncPlan(plan)}>Đồng bộ</button>}{plan.status === "DRAFT" && !stale && <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => submitMonthlyReview(plan)}>Gửi duyệt</button>}{canPublishMonthly && (plan.status === "DRAFT" || plan.status === "REVIEW") && !stale && <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => publishMonthly(plan)}>Công bố</button>}</div></th>{dateColumns.map((date) => {
               const day = days.find((d) => d.work_date === date);
               const items = requirements.filter((r) => r.work_date === date);
               const total = items.reduce((sum, r) => sum + r.required_count, 0);
@@ -270,4 +301,8 @@ function RequirementEditor({ item, label, busy, onSave }: { item: MonthlyRequire
       </div>
     </div>
   );
+}
+
+export default function MonthlyPage() {
+  return <MonthlyWorkspace />;
 }

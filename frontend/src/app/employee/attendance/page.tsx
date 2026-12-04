@@ -1,11 +1,13 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { RefreshCw, Send } from "lucide-react";
+import { MapPin, RefreshCw, Send } from "lucide-react";
 import {
   api,
   type AttendanceAdjustment,
   type AttendanceEntry,
+  type AttendancePunchEvent,
+  type AttendanceGeofence,
   type TimesheetLine,
   type TimesheetPeriod,
 } from "@/lib/api";
@@ -25,12 +27,19 @@ export default function EmployeeAttendancePage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fence, setFence] = useState<AttendanceGeofence | null>(null);
+  const [punches, setPunches] = useState<AttendancePunchEvent[]>([]);
+  const [punchBusy, setPunchBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [ps, adjs] = await Promise.all([api.listTimesheetPeriods(), api.listAttendanceAdjustments()]);
+      const [ps, adjs, geo, events] = await Promise.all([
+        api.listTimesheetPeriods(), api.listAttendanceAdjustments(), api.attendanceGeofence(), api.myAttendanceEvents(),
+      ]);
+      setFence(geo);
+      setPunches(events.filter((event) => event.source === "EMPLOYEE_GEOFENCE"));
       setPeriods(ps);
       setAdjustments(adjs);
       const pid = selectedPeriod || ps[0]?.id || "";
@@ -72,6 +81,32 @@ export default function EmployeeAttendancePage() {
 
   const myLine = lines[0];
 
+  const punch = (event_type: "CHECK_IN" | "CHECK_OUT") => {
+    if (!fence) return;
+    if (!navigator.geolocation) {
+      toast("Thiết bị không hỗ trợ định vị. Vui lòng liên hệ HR.", "error");
+      return;
+    }
+    setPunchBusy(true);
+    navigator.geolocation.getCurrentPosition(async (position) => {
+      try {
+        const event = await api.attendancePunch({
+          event_type, latitude: position.coords.latitude, longitude: position.coords.longitude,
+          accuracy_m: position.coords.accuracy,
+        });
+        setPunches((prev) => [event, ...prev]);
+        toast(event_type === "CHECK_IN" ? "Đã check-in tại xưởng." : "Đã check-out tại xưởng.", "success");
+      } catch (e) {
+        toast((e as Error).message, "error");
+      } finally {
+        setPunchBusy(false);
+      }
+    }, (error) => {
+      setPunchBusy(false);
+      toast(error.code === 1 ? "Hãy cấp quyền vị trí chính xác để chấm công." : "Không lấy được vị trí. Hãy bật GPS và thử lại.", "error");
+    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  };
+
   return (
     <>
       <div className="page-head">
@@ -100,6 +135,18 @@ export default function EmployeeAttendancePage() {
       </div>
 
       {error && <ErrorPanel message={error} onRetry={load} />}
+
+      <section className="panel employee-punch" aria-label="Chấm công tại khuôn viên">
+        <div className="panel-body">
+          <div className="employee-punch__heading"><MapPin size={20} /><div><h2>Chấm công tại xưởng</h2><p>{fence ? `Khu vực: ${fence.name}. Bật vị trí chính xác trước khi bấm.` : "HR chưa thiết lập khuôn viên chấm công."}</p></div></div>
+          <div className="employee-punch__actions">
+            <button className="btn btn--primary" type="button" disabled={!fence || punchBusy} onClick={() => punch("CHECK_IN")}>Check-in vào ca</button>
+            <button className="btn btn--secondary" type="button" disabled={!fence || punchBusy} onClick={() => punch("CHECK_OUT")}>Check-out ra ca</button>
+          </div>
+          {punches[0] && <p className="employee-punch__last">Lần gần nhất: {punches[0].event_type === "CHECK_IN" ? "Vào ca" : "Ra ca"} · {fmtDateTime(punches[0].occurred_at)}</p>}
+          <p className="employee-punch__note">Chỉ ghi nhận trong khuôn viên và gần ca đã công bố. Trên điện thoại, trang cần chạy qua HTTPS để xin quyền vị trí. Thiếu chấm công, hãy gửi giải trình bên dưới.</p>
+        </div>
+      </section>
 
       {myLine && (
         <div className="kpi-grid" style={{ marginBottom: 16 }}>

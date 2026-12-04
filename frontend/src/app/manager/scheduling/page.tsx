@@ -1,29 +1,55 @@
 "use client";
 
-import { useState } from "react";
-import AnnualPage from "@/app/manager/annual/page";
-import MonthlyPage from "@/app/manager/monthly/page";
+import { useEffect, useMemo, useState } from "react";
+import { AnnualWorkspace } from "@/app/manager/annual/page";
+import { MonthlyWorkspace } from "@/app/manager/monthly/page";
 import WeeklyPage from "@/app/manager/schedule/page";
 import { Segmented } from "@/components/ui";
+import { useAuth } from "@/lib/auth";
+import { hasPermission } from "@/lib/rbac";
 
 type View = "year" | "month" | "week";
 
 export default function SchedulingCenterPage() {
-  const [view, setView] = useState<View>("year");
+  const { user } = useAuth();
+  const options = useMemo(() => {
+    const items: Array<{ value: View; label: string }> = [];
+    if (hasPermission(user, "planning.annual")) items.push({ value: "year", label: "Năm" });
+    if (hasPermission(user, "planning.monthly")) items.push({ value: "month", label: "Tháng" });
+    if (hasPermission(user, "schedule.read")) items.push({ value: "week", label: "Tuần" });
+    return items;
+  }, [user]);
+
+  const [view, setView] = useState<View>(() => options[0]?.value ?? "week");
+  const [monthlyTarget, setMonthlyTarget] = useState<{ month: string; moduleId?: string } | null>(null);
+
+  useEffect(() => {
+    if (options.length > 0 && !options.some((opt) => opt.value === view)) {
+      setView(options[0].value);
+    }
+  }, [options, view]);
+
+  const handleOpenMonth = (month: string, moduleId?: string) => {
+    setMonthlyTarget({ month, moduleId });
+    if (options.some((opt) => opt.value === "month")) {
+      setView("month");
+    }
+  };
+
   return (
     <>
-      <nav aria-label="Chế độ xem lịch" style={{ display: "flex", alignItems: "center" }}>
-        <Segmented
-          value={view}
-          onChange={setView}
-          options={[
-            { value: "year", label: "Năm" },
-            { value: "month", label: "Tháng" },
-            { value: "week", label: "Tuần" },
-          ]}
-        />
-      </nav>
-      {view === "year" ? <AnnualPage /> : view === "month" ? <MonthlyPage /> : <WeeklyPage />}
+      {options.length > 1 && (
+        <nav aria-label="Chế độ xem lịch" style={{ display: "flex", alignItems: "center" }}>
+          <Segmented value={view} onChange={setView} options={options} />
+        </nav>
+      )}
+      {view === "year" ? (
+        <AnnualWorkspace onOpenMonth={options.some((opt) => opt.value === "month") ? handleOpenMonth : undefined} />
+      ) : view === "month" ? (
+        <MonthlyWorkspace initialMonth={monthlyTarget?.month} initialModuleId={monthlyTarget?.moduleId} />
+      ) : (
+        <WeeklyPage />
+      )}
     </>
   );
 }

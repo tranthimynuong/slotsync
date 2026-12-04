@@ -203,8 +203,15 @@ class RuleValidator:
             emp = emp_map[emp_id]
             ordered = sorted(asgn_list, key=lambda a: (a.start_at, a.end_at))
 
-            # Merge contiguous segments of the same shift into continuous sessions (BR03 exception)
-            sessions: list[tuple[datetime, datetime]] = list(emp.boundary_assignments)
+            # Merge contiguous segments of the same shift into continuous sessions (BR03 exception).
+            # Boundary assignments from adjacent published weeks also arrive as 6h segments and must
+            # be merged into continuous sessions before checking 12h rest against this week's shifts.
+            sessions: list[tuple[datetime, datetime, bool]] = []
+            for b_s, b_e in sorted(emp.boundary_assignments, key=lambda x: (x[0], x[1])):
+                if sessions and b_s <= sessions[-1][1]:
+                    sessions[-1] = (sessions[-1][0], max(sessions[-1][1], b_e), False)
+                else:
+                    sessions.append((b_s, b_e, False))
             i = 0
             while i < len(ordered):
                 cur = ordered[i]
@@ -228,13 +235,15 @@ class RuleValidator:
                         i += 1
                     else:
                         break
-                sessions.append((sess_start, sess_end))
+                sessions.append((sess_start, sess_end, True))
                 i += 1
 
             sessions.sort(key=lambda x: (x[0], x[1]))
             for idx in range(len(sessions) - 1):
-                prev_end = sessions[idx][1]
-                next_start = sessions[idx + 1][0]
+                _, prev_end, prev_current = sessions[idx]
+                next_start, _, next_current = sessions[idx + 1]
+                if not prev_current and not next_current:
+                    continue
                 if next_start - prev_end < min_rest:
                     violations.append(
                         RuleViolation(

@@ -51,7 +51,7 @@ class AttendanceEventCreate(BaseModel):
     def validate_type(self):
         if self.event_type not in {"CHECK_IN", "CHECK_OUT"}:
             raise ValueError("event_type must be CHECK_IN or CHECK_OUT")
-        if self.source not in {"HR_MANUAL", "IMPORT_CSV", "DEVICE", "ADJUSTMENT"}:
+        if self.source not in {"HR_MANUAL", "IMPORT_CSV", "DEVICE", "ADJUSTMENT", "EMPLOYEE_GEOFENCE"}:
             raise ValueError("Invalid attendance event source")
         return self
 
@@ -60,6 +60,33 @@ class AttendanceEventOut(AttendanceEventCreate):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     created_at: datetime
+
+
+class GeofenceConfig(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    radius_m: int = Field(ge=30, le=2000)
+    max_accuracy_m: int = Field(default=100, ge=10, le=500)
+
+
+class GeofenceOut(GeofenceConfig):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    is_active: bool
+
+
+class EmployeePunch(BaseModel):
+    event_type: str
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy_m: float = Field(ge=0, le=5000)
+
+    @model_validator(mode="after")
+    def validate_type(self):
+        if self.event_type not in {"CHECK_IN", "CHECK_OUT"}:
+            raise ValueError("event_type must be CHECK_IN or CHECK_OUT")
+        return self
 
 
 class TimesheetPeriodCreate(BaseModel):

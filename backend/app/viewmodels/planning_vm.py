@@ -168,6 +168,13 @@ class PlanningViewModel:
         self.db.refresh(row)
         return row
 
+    def list_annual_staffing_rules(self, plan_id: UUID) -> list[AnnualStaffingRule]:
+        if self.db.get(AnnualOperatingPlan, plan_id) is None:
+            raise NotFoundError("Annual plan not found")
+        return list(self.db.scalars(select(AnnualStaffingRule).where(
+            AnnualStaffingRule.plan_id == plan_id,
+        ).order_by(AnnualStaffingRule.start_date, AnnualStaffingRule.shift_template_id)))
+
     def annual_days(self, plan_id: UUID, start: date, end: date) -> list[dict]:
         plan = self.db.get(AnnualOperatingPlan, plan_id)
         if not plan:
@@ -188,6 +195,8 @@ class PlanningViewModel:
                 "work_date": day,
                 "is_working": rule.is_working if rule else day in base_working_days,
                 "source_rule_id": rule.id if rule else None,
+                "rule_kind": rule.kind if rule else None,
+                "note": rule.note if rule else None,
             })
             day += timedelta(days=1)
         return result
@@ -441,7 +450,16 @@ class PlanningViewModel:
         )
         self.db.add(row)
         self.db.flush()
-        self.db.add_all(MonthlyPlanDay(plan_id=row.id, **day) for day in days)
+        self.db.add_all(
+            MonthlyPlanDay(
+                plan_id=row.id,
+                work_date=day["work_date"],
+                is_working=day["is_working"],
+                source_rule_id=day["source_rule_id"],
+                note=day["note"],
+            )
+            for day in days
+        )
         staffing_rules = list(self.db.scalars(select(AnnualStaffingRule).where(
             AnnualStaffingRule.plan_id == annual.id,
             AnnualStaffingRule.start_date <= last,
@@ -461,29 +479,43 @@ class PlanningViewModel:
         self.db.refresh(row)
         return row
 
-    def list_monthly(self, month_start: date | None = None) -> list[MonthlyWorkforcePlan]:
+    def list_monthly(self, actor: User, month_start: date | None = None) -> list[MonthlyWorkforcePlan]:
         query = select(MonthlyWorkforcePlan)
+        if actor.role == UserRole.SHIFT_LEAD:
+            owned_mod_ids = list(self.db.scalars(select(Module.id).where(Module.shift_lead_user_id == actor.id)))
+            if not owned_mod_ids:
+                return []
+            query = query.join(AnnualOperatingPlan, MonthlyWorkforcePlan.annual_plan_id == AnnualOperatingPlan.id).where(
+                AnnualOperatingPlan.module_id.in_(owned_mod_ids)
+            )
+        elif actor.role != UserRole.MANAGER:
+            raise ForbiddenError(f"Vai trò {actor.role.value} không có quyền xem kế hoạch tháng.")
         if month_start:
             query = query.where(MonthlyWorkforcePlan.month_start == month_start)
         return list(self.db.scalars(query.order_by(MonthlyWorkforcePlan.month_start.desc())))
 
-    def monthly_days(self, plan_id: UUID) -> list[MonthlyPlanDay]:
-        if not self.db.get(MonthlyWorkforcePlan, plan_id):
+    def monthly_days(self, actor: User, plan_id: UUID) -> list[MonthlyPlanDay]:
+        plan = self.db.get(MonthlyWorkforcePlan, plan_id)
+        if not plan:
             raise NotFoundError("Kế hoạch tháng không tồn tại")
+        self._assert_module_scope(actor, self.db.get(AnnualOperatingPlan, plan.annual_plan_id).module_id)
         return list(self.db.scalars(select(MonthlyPlanDay).where(MonthlyPlanDay.plan_id == plan_id).order_by(MonthlyPlanDay.work_date)))
 
-    def monthly_requirements(self, plan_id: UUID) -> list[MonthlyStaffingRequirement]:
-        if not self.db.get(MonthlyWorkforcePlan, plan_id):
+    def monthly_requirements(self, actor: User, plan_id: UUID) -> list[MonthlyStaffingRequirement]:
+        plan = self.db.get(MonthlyWorkforcePlan, plan_id)
+        if not plan:
             raise NotFoundError("Monthly plan not found")
+        self._assert_module_scope(actor, self.db.get(AnnualOperatingPlan, plan.annual_plan_id).module_id)
         return list(self.db.scalars(select(MonthlyStaffingRequirement).where(
             MonthlyStaffingRequirement.plan_id == plan_id,
         ).order_by(MonthlyStaffingRequirement.work_date)))
 
-    def patch_monthly_requirement(self, plan_id: UUID, item_id: UUID, payload: MonthlyRequirementPatch) -> MonthlyStaffingRequirement:
+    def patch_monthly_requirement(self, actor: User, plan_id: UUID, item_id: UUID, payload: MonthlyRequirementPatch) -> MonthlyStaffingRequirement:
         plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
         item = self.db.get(MonthlyStaffingRequirement, item_id)
         if not plan or not item or item.plan_id != plan_id:
             raise NotFoundError("Monthly requirement not found")
+        self._assert_module_scope(actor, self.db.get(AnnualOperatingPlan, plan.annual_plan_id).module_id)
         if plan.status in {"ACTIVE", "ARCHIVED"}:
             raise BusinessRuleError("ERR_PLAN_LOCKED", "Monthly plan is locked")
         if plan.revision != payload.revision:
@@ -495,10 +527,11 @@ class PlanningViewModel:
         self.db.refresh(item)
         return item
 
-    def add_monthly_requirement(self, plan_id: UUID, payload: MonthlyRequirementCreate) -> MonthlyStaffingRequirement:
+    def add_monthly_requirement(self, actor: User, plan_id: UUID, payload: MonthlyRequirementCreate) -> MonthlyStaffingRequirement:
         plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
         if not plan:
             raise NotFoundError("Monthly plan not found")
+        self._assert_module_scope(actor, self.db.get(AnnualOperatingPlan, plan.annual_plan_id).module_id)
         if plan.status in {"ACTIVE", "ARCHIVED"}:
             raise BusinessRuleError("ERR_PLAN_LOCKED", "Monthly plan is locked")
         if plan.revision != payload.revision:
@@ -525,11 +558,12 @@ class PlanningViewModel:
         self.db.refresh(row)
         return row
 
-    def patch_monthly_day(self, plan_id: UUID, day_id: UUID, payload: MonthlyDayPatch) -> MonthlyPlanDay:
+    def patch_monthly_day(self, actor: User, plan_id: UUID, day_id: UUID, payload: MonthlyDayPatch) -> MonthlyPlanDay:
         plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
         day = self.db.get(MonthlyPlanDay, day_id)
         if not plan or not day or day.plan_id != plan_id:
             raise NotFoundError("Ngày kế hoạch không tồn tại")
+        self._assert_module_scope(actor, self.db.get(AnnualOperatingPlan, plan.annual_plan_id).module_id)
         if plan.status in {"ACTIVE", "ARCHIVED"}:
             raise BusinessRuleError("ERR_PLAN_LOCKED", "Kế hoạch đã khóa")
         if plan.revision != payload.revision:
@@ -550,10 +584,11 @@ class PlanningViewModel:
         self.db.refresh(day)
         return day
 
-    def rebase_monthly(self, plan_id: UUID, payload: MonthlyRebaseRequest) -> MonthlyWorkforcePlan:
+    def rebase_monthly(self, actor: User, plan_id: UUID, payload: MonthlyRebaseRequest) -> MonthlyWorkforcePlan:
         plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
         if not plan:
             raise NotFoundError("Monthly plan not found")
+        self._assert_module_scope(actor, self.db.get(AnnualOperatingPlan, plan.annual_plan_id).module_id)
         if plan.status == "ARCHIVED":
             raise BusinessRuleError("ERR_PLAN_LOCKED", "Archived plan cannot be rebased")
         if plan.revision != payload.revision:

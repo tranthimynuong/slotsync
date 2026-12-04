@@ -60,7 +60,12 @@ class OperationsViewModel:
             if emp is None:
                 return []
             return self.ops_repo.list_overtime_requests(version_id=version_id, employee_id=emp.id)
-        return self.ops_repo.list_overtime_requests(version_id=version_id)
+        rows = self.ops_repo.list_overtime_requests(version_id=version_id)
+        if actor.role == UserRole.TEAM_LEAD:
+            team_ids = [t.id for t in self.hr_repo.get_teams_by_lead(actor.id)]
+            allowed_emp_ids = {e.id for e in self.hr_repo.list_employees(team_ids=team_ids)}
+            return [r for r in rows if r.employee_id in allowed_emp_ids]
+        return rows
 
     def respond_overtime(
         self,
@@ -325,7 +330,7 @@ class OperationsViewModel:
 
     # ---- RBAC Matrix Persistence ----
     def get_dashboard(self, actor: User) -> DashboardOut:
-        if actor.role == UserRole.MANAGER:
+        if actor.role in (UserRole.MANAGER, UserRole.SHIFT_LEAD):
             pending_leaves, pending_ot, open_incidents, pending_proposals = self.db.execute(
                 select(
                     select(func.count(LeaveRequest.id))

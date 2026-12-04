@@ -153,6 +153,8 @@ class OperatingDayOut(BaseModel):
     work_date: date
     is_working: bool
     source_rule_id: UUID | None = None
+    rule_kind: str | None = None
+    note: str | None = None
 
 
 class MonthlyPlanCreate(BaseModel):
