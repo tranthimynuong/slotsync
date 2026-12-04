@@ -15,7 +15,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    sql_path = Path(__file__).resolve().parents[3] / "supabase" / "migrations" / "20261128000200_hierarchical_planning.sql"
+    sql_path = Path(__file__).resolve().parents[1] / "sql" / "20261128000200_hierarchical_planning.sql"
     op.execute(sql_path.read_text(encoding="utf-8"))
 
 

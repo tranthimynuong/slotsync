@@ -117,6 +117,7 @@ class SchedulingSnapshot:
     shifts: tuple[ShiftSpec, ...]
     demands: tuple[DemandSpec, ...]
     preferences: dict[tuple[UUID, UUID], PreferenceType] = field(default_factory=dict)
+    approved_ot_registrations: tuple[tuple[UUID, UUID, UUID, int], ...] = ()
     source_plan_revisions: tuple[tuple[str, int, int], ...] = ()
     base_assignments: tuple[AssignmentSpec, ...] = ()
     mode: OptimizationMode = OptimizationMode.INITIAL

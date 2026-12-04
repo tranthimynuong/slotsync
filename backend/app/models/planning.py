@@ -12,6 +12,9 @@ class Module(Base, UUIDMixin, CreatedAtMixin):
     __tablename__ = "modules"
     code: Mapped[str] = mapped_column(Text, nullable=False)
     name: Mapped[str] = mapped_column(Text, nullable=False)
+    shift_lead_user_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
@@ -31,6 +34,13 @@ class AnnualOperatingPlan(Base, UUIDMixin, TimestampMixin):
     working_weekdays: Mapped[list[int]] = mapped_column(ARRAY(SmallInteger), nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="DRAFT")
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    effective_from: Mapped[date | None] = mapped_column(Date)
+    effective_to: Mapped[date | None] = mapped_column(Date)
+    published_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id"))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approved_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_note: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id"))
 
 
@@ -64,6 +74,13 @@ class MonthlyWorkforcePlan(Base, UUIDMixin, TimestampMixin):
     source_annual_revision: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="DRAFT")
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    effective_from: Mapped[date | None] = mapped_column(Date)
+    effective_to: Mapped[date | None] = mapped_column(Date)
+    published_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id"))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approved_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_note: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id"))
 
 

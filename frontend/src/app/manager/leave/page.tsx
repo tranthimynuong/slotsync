@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { AlertTriangle, ArrowRight, Check, Sparkles, X } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { hasPermission } from "@/lib/rbac";
 import type { Employee, LeaveRequest, Position } from "@/lib/types";
 import { fmtDateTime, fmtRange, weekLabel } from "@/lib/time";
 import { Badge, EmptyPanel, ErrorPanel, LoadingPanel, Segmented } from "@/components/ui";
@@ -22,7 +23,9 @@ const DRAFT_STATUS_LABELS: Record<string, { text: string; tone: "neutral" | "acc
 function LeaveContent() {
   const router = useRouter();
   const params = useSearchParams();
-  const { toast } = useAuth();
+  const { user, toast } = useAuth();
+  const canDecideLeave = hasPermission(user, "leave.decide");
+  const canDraft = hasPermission(user, "schedule.draft");
 
   const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "approved" | "rejected">("pending");
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
@@ -275,7 +278,7 @@ function LeaveContent() {
                                 <Badge tone={meta.tone}>{meta.text}</Badge>
                               </div>
                             </div>
-                            {w.draft_id && (
+                            {canDraft && w.draft_id && (
                               <Link href={`/manager/drafts/${w.draft_id}`} className="btn btn--secondary btn--sm">
                                 Mở bản nháp <ArrowRight size={14} />
                               </Link>
@@ -288,7 +291,7 @@ function LeaveContent() {
                 )}
 
                 {/* Hành động */}
-                {selected.status === "pending" && (
+                {canDecideLeave && selected.status === "pending" && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: 6, borderTop: "1px solid var(--hairline)" }}>
                     {selected.affected.length === 0 ? (
                       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>

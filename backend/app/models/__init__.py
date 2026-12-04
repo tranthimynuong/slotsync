@@ -1,4 +1,19 @@
 from app.models.base import Base
+from app.models.payroll import (
+    AttendanceAdjustment,
+    AttendanceEntry,
+    AttendanceEvent,
+    AttendanceGeofence,
+    CompensationTerm,
+    EmploymentTerm,
+    PayrollPeriod,
+    PayrollPolicy,
+    PayrollRun,
+    Payslip,
+    PayslipLine,
+    TimesheetLine,
+    TimesheetPeriod,
+)
 from app.models.planning import AnnualOperatingPlan, AnnualPlanRule, AnnualStaffingRule, EmployeeModule, Module, MonthlyPlanDay, MonthlyStaffingRequirement, MonthlyWorkforcePlan, OvertimeRegistration
 from app.models.hr import (
     Capability,

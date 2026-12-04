@@ -249,13 +249,17 @@ class ScheduleViewModel:
         )
 
         pref_map = {(p.employee_id, p.shift_id): p.preference_type for p in prefs}
+        approved_ot_keys: list[tuple[UUID, UUID, UUID, int]] = []
         shift_ids = {s.id for s in shifts}
         if shift_ids:
-            approved_ot = self.db.scalars(select(OvertimeRegistration).where(
+            approved_ot = list(self.db.scalars(select(OvertimeRegistration).where(
                 OvertimeRegistration.shift_id.in_(shift_ids),
                 OvertimeRegistration.status == "APPROVED",
-            ))
+            )))
             for registration in approved_ot:
+                approved_ot_keys.append(
+                    (registration.employee_id, registration.shift_id, registration.position_id, int(registration.segment_no))
+                )
                 pref_map.setdefault((registration.employee_id, registration.shift_id), PreferenceType.PREFER)
         plan_ids = {s.monthly_plan_id for s in shifts if s.monthly_plan_id is not None}
         source_plan_revisions: list[tuple[str, int, int]] = []
@@ -278,6 +282,7 @@ class ScheduleViewModel:
             shifts=shift_specs,
             demands=demand_specs,
             preferences=pref_map,
+            approved_ot_registrations=tuple(sorted(set(approved_ot_keys), key=lambda k: tuple(map(str, k)))),
             source_plan_revisions=tuple(sorted(source_plan_revisions)),
             base_assignments=tuple(base_asgn_specs),
             mode=mode,

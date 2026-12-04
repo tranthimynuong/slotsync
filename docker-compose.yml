@@ -10,7 +10,9 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./supabase/migrations/20261128000100_slotsync_v5.sql:/docker-entrypoint-initdb.d/01_slotsync.sql:ro
+      - ./backend/migrations/sql/20261128000100_slotsync_v5.sql:/docker-entrypoint-initdb.d/01_slotsync.sql:ro
+      - ./backend/migrations/sql/20261128000200_hierarchical_planning.sql:/docker-entrypoint-initdb.d/02_hierarchical_planning.sql:ro
+      - ./backend/migrations/sql/20261129000100_monthly_rebase.sql:/docker-entrypoint-initdb.d/03_monthly_rebase.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d slotsync"]
       interval: 5s

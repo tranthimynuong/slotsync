@@ -30,11 +30,27 @@ router = APIRouter(tags=["HR & Master Data"])
 HRDep = Annotated[User, Depends(require_roles(UserRole.HR))]
 HRReadDep = Annotated[
     User,
-    Depends(require_roles(UserRole.HR, UserRole.MANAGER, UserRole.TEAM_LEAD, UserRole.EMPLOYEE)),
+    Depends(
+        require_roles(
+            UserRole.HR,
+            UserRole.MANAGER,
+            UserRole.SHIFT_LEAD,
+            UserRole.TEAM_LEAD,
+            UserRole.EMPLOYEE,
+        )
+    ),
 ]
 WorkPlanReadDep = Annotated[
     User,
-    Depends(require_roles(UserRole.HR, UserRole.MANAGER, UserRole.EMPLOYEE)),
+    Depends(
+        require_roles(
+            UserRole.HR,
+            UserRole.MANAGER,
+            UserRole.SHIFT_LEAD,
+            UserRole.TEAM_LEAD,
+            UserRole.EMPLOYEE,
+        )
+    ),
 ]
 
 

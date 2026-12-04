@@ -7,24 +7,78 @@ from uuid import UUID
 
 from fastapi import Depends, Header, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.errors import ForbiddenError, UnauthorizedError
 from app.core.security import decode_access_token
 from app.models.enums import UserRole
+from app.models.hr import Employee
 from app.models.identity import User
 
 _bearer = HTTPBearer(auto_error=False)
 
-# UI capability labels mirror the fixed five-role API policy. They never replace
+# UI capability labels mirror the fixed six-role API policy. They never replace
 # endpoint role checks or data-scope validation.
 ROLE_PERMISSIONS: dict[UserRole, tuple[str, ...]] = {
     UserRole.ADMIN: ("admin.users", "admin.rbac", "audit.read"),
-    UserRole.MANAGER: ("audit.read", "hr.read", "shifts.read", "shifts.manage", "schedule.read", "schedule.draft", "schedule.publish", "leave.read", "leave.decide"),
-    UserRole.TEAM_LEAD: ("hr.read", "shifts.read", "schedule.read"),
-    UserRole.HR: ("hr.read", "hr.manage", "shifts.read", "schedule.read", "audit.read"),
-    UserRole.EMPLOYEE: ("employee.self_service",),
+    UserRole.MANAGER: (
+        "audit.read",
+        "hr.read",
+        "shifts.read",
+        "shifts.manage",
+        "planning.annual",
+        "planning.monthly",
+        "planning.publish",
+        "schedule.read",
+        "schedule.draft",
+        "schedule.review",
+        "schedule.publish",
+        "leave.read",
+        "leave.decide",
+        "overtime.decide",
+        "transfer.read",
+        "transfer.decide",
+        "incidents.manage",
+        "attendance.read",
+        "attendance.confirm",
+    ),
+    UserRole.SHIFT_LEAD: (
+        "hr.read",
+        "shifts.read",
+        "planning.monthly",
+        "schedule.read",
+        "schedule.draft",
+        "schedule.review",
+        "leave.read",
+        "overtime.decide",
+        "incidents.manage",
+        "attendance.read",
+        "attendance.confirm",
+    ),
+    UserRole.TEAM_LEAD: (
+        "hr.read",
+        "shifts.read",
+        "schedule.read",
+        "leave.read",
+        "transfer.read",
+        "transfer.propose",
+        "attendance.read",
+        "attendance.confirm",
+    ),
+    UserRole.HR: (
+        "hr.read",
+        "hr.manage",
+        "shifts.read",
+        "schedule.read",
+        "audit.read",
+        "attendance.read",
+        "attendance.manage",
+        "payroll.read",
+        "payroll.manage",
+    ),
+    UserRole.EMPLOYEE: ("employee.self_service", "attendance.self", "payroll.self"),
 }
 
 DbDep = Annotated[Session, Depends(get_db)]
@@ -101,6 +155,25 @@ def _user_from_cache_entry(entry: _CachedUserAuth) -> User:
     )
 
 
+def apply_rls_context(db: Session, user: User) -> None:
+    """Bind transaction-local PostgreSQL RLS context variables (defense-in-depth)."""
+    if db is None or not hasattr(db, "execute"):
+        return
+    emp_id = db.scalar(select(Employee.id).where(Employee.user_id == user.id))
+    db.execute(
+        text(
+            "SELECT set_config('app.current_user_id', :uid, true), "
+            "set_config('app.current_role', :role, true), "
+            "set_config('app.current_employee_id', :emp_id, true)"
+        ),
+        {
+            "uid": str(user.id),
+            "role": user.role.value,
+            "emp_id": str(emp_id) if emp_id else "",
+        },
+    )
+
+
 def get_current_user(
     db: DbDep,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)] = None,
@@ -127,7 +200,9 @@ def get_current_user(
             raise UnauthorizedError("Tài khoản đang bị khóa hoặc đã vô hiệu hóa.")
         if cached.token_version != token_version:
             raise UnauthorizedError("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
-        return _user_from_cache_entry(cached)
+        cached_user = _user_from_cache_entry(cached)
+        apply_rls_context(db, cached_user)
+        return cached_user
 
     user = db.get(User, user_id)
     if user is None:
@@ -158,6 +233,7 @@ def get_current_user(
             if len(_user_auth_cache) >= _USER_AUTH_CACHE_MAX_SIZE:
                 _user_auth_cache.pop(next(iter(_user_auth_cache)))
         _user_auth_cache[user_id] = entry
+    apply_rls_context(db, user)
     return user
 
 

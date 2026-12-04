@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Activity, ArrowRight, Calendar, ClipboardList, Moon, PanelRightOpen, Pause, Play, RefreshCw, Sun, Users, Wrench, X } from "lucide-react";
 import { api, type DashboardData } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import { hasPermission } from "@/lib/rbac";
 import type { Employee, Position, ScheduleWeek, Shift, Team } from "@/lib/types";
 import { fmtDateTime, fmtHourRange, weekStartOf } from "@/lib/time";
 import { Badge, ErrorPanel, LoadingPanel, WeekNavigator } from "@/components/ui";
@@ -12,6 +14,8 @@ import { FactoryMap, type Zone } from "./FactoryMap";
 
 
 export default function ManagerOverviewPage() {
+  const { user } = useAuth();
+  const canDraft = hasPermission(user, "schedule.draft");
   const [weekStart, setWeekStart] = useState(() => weekStartOf(new Date()));
   const [data, setData] = useState<DashboardData | null>(null);
   const [week, setWeek] = useState<ScheduleWeek | null>(null);
@@ -84,7 +88,7 @@ export default function ManagerOverviewPage() {
           <h3>Nhân viên được phân công{teamFilter ? ` · ${teamName(teamFilter)}` : ""}</h3>
           <div className={styles.people}>{visiblePeople.length ? visiblePeople.map(e => <div key={e.id} className={styles.person}><span>{e.name.slice(0, 1)}</span><div><b>{e.name}</b><small>{e.code} · {teamName(zone?.teamByEmployee.get(e.id) ?? e.team_id)}</small></div></div>) : <p className={styles.subtitle}>Chưa có phân công {teamFilter ? `của ${teamName(teamFilter)} ` : ""}trong đoạn ca này.</p>}</div>
           <Link className="btn btn--primary" href={`/manager/schedule?week=${weekStart}`}>Mở lịch phân công <ArrowRight size={16} /></Link>
-          <Link className="btn btn--secondary" href="/manager/drafts">Quản lý bản nháp</Link>
+          {canDraft && <Link className="btn btn--secondary" href="/manager/drafts">Quản lý bản nháp</Link>}
         </aside> : <button type="button" className={styles.reopenDetail} onClick={() => setDetailOpen(true)} aria-label="Mở bảng chi tiết khu vực"><PanelRightOpen size={15} /><span>Chi tiết khu vực</span>{zone && <em className={styles.reopenZone}>{zone.position.name}</em>}</button>}
       </section>
       <section className="panel"><div className="panel-head"><div><h2 className="panel-title">Các tổ sản xuất</h2><p className={styles.subtitle}>Tổ gốc của nhân viên · luân phiên giữa các ca và vị trí. Chọn tổ để lọc danh sách trên sơ đồ.</p></div>{teamFilter && <button type="button" className="btn btn--secondary btn--sm" onClick={() => setTeamFilter("")}>Tất cả tổ</button>}</div><div className={styles.teamGrid}>{teams.map(team => { const total = employees.filter(e => e.active && e.team_id === team.id).length; const scheduled = zones.reduce((n, z) => n + (z.teamCounts.get(team.id) ?? 0), 0); return <button key={team.id} type="button" aria-pressed={teamFilter === team.id} className={`${styles.teamCard} ${teamFilter === team.id ? styles.teamSelected : ""}`} onClick={() => { setTeamFilter(old => old === team.id ? "" : team.id); setDetailOpen(true); }}><span className={styles.teamIcon}><Users size={18} /></span><span><b>{team.name}</b><small>{total} thành viên</small></span><strong>{week.current_version ? scheduled : "–"}<small>phân công</small></strong></button>; })}</div></section>

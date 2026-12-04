@@ -43,6 +43,10 @@ def serialize_snapshot(snapshot: SchedulingSnapshot) -> dict[str, Any]:
         {"employee_id": employee_id, "shift_id": shift_id, "preference_type": kind}
         for (employee_id, shift_id), kind in sorted(snapshot.preferences.items(), key=lambda p: tuple(map(str, p[0])))
     ]
+    payload["approved_ot_registrations"] = sorted(
+        payload.get("approved_ot_registrations", []),
+        key=lambda item: tuple(map(str, item)),
+    )
     return _canonical(payload)
 
 
@@ -53,6 +57,10 @@ def deserialize_snapshot(payload: dict[str, Any]) -> SchedulingSnapshot:
         (UUID(item["employee_id"]), UUID(item["shift_id"])): item["preference_type"]
         for item in payload.get("preferences", [])
     }
+    data["approved_ot_registrations"] = tuple(
+        (UUID(item[0]), UUID(item[1]), UUID(item[2]), int(item[3]))
+        for item in payload.get("approved_ot_registrations", [])
+    )
     return TypeAdapter(SchedulingSnapshot).validate_python(data)
 
 

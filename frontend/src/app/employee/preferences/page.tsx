@@ -4,7 +4,7 @@ import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Check, Moon, Sun } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, type WeeklyCutoff } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { MyShift } from "@/lib/types";
 import { addDays, fmtRange, weekStartOf } from "@/lib/time";
@@ -15,6 +15,7 @@ function PreferencesContent() {
   const { toast } = useAuth();
   const [weekStart, setWeekStart] = useState(() => params.get("week") || addDays(weekStartOf(new Date()), 7));
   const [items, setItems] = useState<(MyShift & { open: boolean })[]>([]);
+  const [cutoff, setCutoff] = useState<WeeklyCutoff | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -23,8 +24,12 @@ function PreferencesContent() {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.myShifts(weekStart);
+      const [res, cut] = await Promise.all([
+        api.myShifts(weekStart),
+        api.weeklyCutoff(weekStart).catch(() => null),
+      ]);
       setItems(res.items);
+      setCutoff(cut);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -83,6 +88,9 @@ function PreferencesContent() {
           <div className="panel-head">
             <div>
               <h2 className="panel-title">Danh sách ca trong tuần ({items.length})</h2>
+              <p className="panel-sub">
+                Hạn chốt sửa nguyện vọng: <strong>{cutoff?.employee_cutoff_display ?? "23:59 Thứ Năm (giờ VN)"}</strong> (đồng bộ với hạn đăng ký OT & nghỉ phép; lịch công bố chiều Thứ Sáu).
+              </p>
             </div>
             <Badge tone="accent">Đã chọn {selectedCount} ca</Badge>
           </div>

@@ -26,19 +26,20 @@ from app.viewmodels.schedule_vm import ScheduleViewModel
 router = APIRouter(tags=["Optimization & Schedules"])
 
 ManagerDep = Annotated[User, Depends(require_roles(UserRole.MANAGER))]
+PlannerDep = Annotated[User, Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD))]
 ScheduleReadDep = Annotated[
     User,
-    Depends(require_roles(UserRole.MANAGER, UserRole.HR, UserRole.TEAM_LEAD)),
+    Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD, UserRole.HR, UserRole.TEAM_LEAD)),
 ]
 DiffReadDep = Annotated[
     User,
-    Depends(require_roles(UserRole.MANAGER, UserRole.TEAM_LEAD)),
+    Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD, UserRole.TEAM_LEAD)),
 ]
 
 
 @router.get("/optimization-runs")
 def list_optimization_runs(
-    _actor: ScheduleReadDep,
+    _actor: PlannerDep,
     db: DbDep,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ) -> list[OptimizationRunOut]:
@@ -49,16 +50,16 @@ def list_optimization_runs(
 @router.post("/optimization-runs", status_code=status.HTTP_202_ACCEPTED)
 def create_optimization_run(
     payload: OptimizationRunCreate,
-    manager: ManagerDep,
+    planner: PlannerDep,
     db: DbDep,
     meta: RequestMetaDep,
 ) -> OptimizationRunOut:
-    run = ScheduleViewModel(db).create_optimization_run(manager, payload, meta)
+    run = ScheduleViewModel(db).create_optimization_run(planner, payload, meta)
     return OptimizationRunOut.model_validate(run)
 
 
 @router.get("/optimization-runs/{run_id}")
-def get_optimization_run(run_id: UUID, _manager: ManagerDep, db: DbDep) -> OptimizationRunOut:
+def get_optimization_run(run_id: UUID, _planner: PlannerDep, db: DbDep) -> OptimizationRunOut:
     run = ScheduleViewModel(db).sched_repo.get_optimization_run(run_id)
     if run is None:
         raise NotFoundError("Không tìm thấy job tối ưu.")
@@ -99,17 +100,17 @@ def diff_schedules(
 def patch_schedule_assignments(
     version_id: UUID,
     payload: AssignmentPatchRequest,
-    manager: ManagerDep,
+    planner: PlannerDep,
     db: DbDep,
     meta: RequestMetaDep,
 ) -> ScheduleValidationOut:
-    return ScheduleViewModel(db).patch_assignments(manager, version_id, payload, meta)
+    return ScheduleViewModel(db).patch_assignments(planner, version_id, payload, meta)
 
 
 @router.post("/schedules/{version_id}/validate")
 def validate_schedule(
     version_id: UUID,
-    _manager: ManagerDep,
+    _planner: PlannerDep,
     db: DbDep,
 ) -> ScheduleValidationOut:
     return ScheduleViewModel(db).validate_schedule(version_id)
@@ -119,11 +120,11 @@ def validate_schedule(
 def submit_schedule_review(
     version_id: UUID,
     payload: SchedulePublishRequest,
-    manager: ManagerDep,
+    planner: PlannerDep,
     db: DbDep,
     meta: RequestMetaDep,
 ) -> ScheduleVersionSummaryOut:
-    ver = ScheduleViewModel(db).submit_review(manager, version_id, payload, meta)
+    ver = ScheduleViewModel(db).submit_review(planner, version_id, payload, meta)
     return ScheduleVersionSummaryOut.model_validate(ver)
 
 
@@ -154,11 +155,11 @@ def publish_schedules_batch(
 @router.delete("/schedules/{version_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_draft_schedule(
     version_id: UUID,
-    manager: ManagerDep,
+    planner: PlannerDep,
     db: DbDep,
     meta: RequestMetaDep,
 ) -> None:
-    ScheduleViewModel(db).delete_draft(manager, version_id, meta)
+    ScheduleViewModel(db).delete_draft(planner, version_id, meta)
 
 
 @router.get("/schedules/{version_id}/candidates")
@@ -168,7 +169,7 @@ def list_schedule_candidates(
     position_id: Annotated[UUID, Query()],
     start_at: Annotated[datetime, Query()],
     end_at: Annotated[datetime, Query()],
-    _manager: ManagerDep,
+    _planner: PlannerDep,
     db: DbDep,
     exclude: Annotated[str | None, Query()] = None,
 ) -> list[CandidateOut]:
@@ -195,9 +196,9 @@ def list_schedule_candidates(
 @router.post("/schedules/{version_id}/overtime-requests")
 def dispatch_schedule_overtime_requests(
     version_id: UUID,
-    manager: ManagerDep,
+    planner: PlannerDep,
     db: DbDep,
     meta: RequestMetaDep,
 ) -> list[OvertimeRequestOut]:
-    _ver, ot_reqs = ScheduleViewModel(db).request_overtime_consents(manager, version_id, meta)
+    _ver, ot_reqs = ScheduleViewModel(db).request_overtime_consents(planner, version_id, meta)
     return [OvertimeRequestOut.model_validate(r) for r in ot_reqs]

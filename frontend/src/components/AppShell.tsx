@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Bell,
   Building2,
@@ -24,8 +24,9 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { DEMO_ACCOUNTS, DEMO_PASSWORD, type DemoAccount } from "@/lib/demoAccounts";
 import { defaultRouteForUser, hasAnyPermission, hasPermission, ROLE_LABELS } from "@/lib/rbac";
 import { BrandLogo } from "@/components/BrandLogo";
 
@@ -50,11 +51,33 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  const { user, logout } = useAuth();
+  const router = useRouter();
+  const { user, login, logout, toast } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [unread, setUnread] = useState(0);
   const [pendingConsents, setPendingConsents] = useState(0);
+  const [switchingEmail, setSwitchingEmail] = useState<string | null>(null);
+
+  async function handleQuickSwitch(account: DemoAccount) {
+    if (switchingEmail || user?.email?.toLowerCase() === account.email.toLowerCase()) return;
+    setSwitchingEmail(account.email);
+    try {
+      const me = await login(account.email, DEMO_PASSWORD);
+      toast(`Đã chuyển sang ${account.shortLabel} (${me.name})`, "success");
+      const target = defaultRouteForUser(me);
+      if (target !== pathname) {
+        router.replace(target);
+      } else {
+        router.refresh();
+      }
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : "Không thể chuyển tài khoản demo.";
+      toast(msg, "error");
+    } finally {
+      setSwitchingEmail(null);
+    }
+  }
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 8);
@@ -97,13 +120,15 @@ export function AppShell({
     {
       label: "Điều hành ca",
       items: [
-        { href: "/manager", label: "Tổng quan", icon: <LayoutDashboard size={16} strokeWidth={1.75} />, permission: "schedule.read" },
+        { href: "/manager", label: "Tổng quan", icon: <LayoutDashboard size={16} strokeWidth={1.75} />, permission: "attendance.confirm" },
         { href: "/manager/scheduling", label: "Lịch", icon: <Calendar size={16} strokeWidth={1.75} />, permission: "schedule.read" },
         { href: "/manager/setup", label: "Ca & định biên", icon: <Sliders size={16} strokeWidth={1.75} />, permission: "shifts.manage" },
         { href: "/manager/people", label: "Nhân sự & tổ", icon: <Users size={16} strokeWidth={1.75} />, permission: "hr.read" },
         { href: "/manager/requests", label: "Yêu cầu nhân sự", icon: <CalendarClock size={16} strokeWidth={1.75} />, permission: "leave.read" },
-        { href: "/manager/incidents", label: "Sự cố trong ca", icon: <ShieldAlert size={16} strokeWidth={1.75} />, permission: "leave.read" },
+        { href: "/manager/incidents", label: "Sự cố trong ca", icon: <ShieldAlert size={16} strokeWidth={1.75} />, permission: "incidents.manage" },
         { href: "/manager/drafts", label: "Bản nháp & tối ưu", icon: <Layers size={16} strokeWidth={1.75} />, permission: "schedule.draft" },
+        { href: "/manager/attendance", label: "Chấm công & bảng công", icon: <CalendarCheck size={16} strokeWidth={1.75} />, permission: "attendance.read" },
+        { href: "/manager/payroll", label: "Bảng lương tháng", icon: <FileCheck2 size={16} strokeWidth={1.75} />, permission: "payroll.read" },
       ],
     },
     {
@@ -112,7 +137,7 @@ export function AppShell({
         { href: role === "admin" ? "/admin/notifications" : "/manager/notifications", label: "Thông báo & Nhật ký", icon: <Bell size={16} strokeWidth={1.75} />, badge: unread || undefined },
         { href: "/manager/rotation", label: "Chu kỳ xoay ca", icon: <RefreshCw size={16} strokeWidth={1.75} />, permission: "hr.read" },
         { href: "/manager/versions", label: "Phiên bản lịch", icon: <GitBranch size={16} strokeWidth={1.75} />, permission: "schedule.read" },
-        { href: "/manager/solver-history", label: "Lịch sử tối ưu", icon: <History size={16} strokeWidth={1.75} />, permission: "schedule.read" },
+        { href: "/manager/solver-history", label: "Lịch sử tối ưu", icon: <History size={16} strokeWidth={1.75} />, permission: "schedule.draft" },
       ],
     },
   ];
@@ -126,11 +151,13 @@ export function AppShell({
         { href: "/employee/leave", label: "Đơn nghỉ của tôi", icon: <CalendarClock size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
         {
           href: "/employee/overtime",
-          label: "Xác nhận làm thêm",
+          label: "Đăng ký tăng ca",
           icon: <FileCheck2 size={16} strokeWidth={1.75} />,
           badge: pendingConsents || undefined,
           permission: "employee.self_service",
         },
+        { href: "/employee/attendance", label: "Chấm công của tôi", icon: <CalendarCheck size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
+        { href: "/employee/payslips", label: "Phiếu lương của tôi", icon: <FileCheck2 size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
       ],
     },
     {
@@ -290,7 +317,7 @@ export function AppShell({
 
       <div className="app-main">
         <header className={`app-topbar glass-nav ${scrolled ? "scrolled" : ""}`}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
             <button
               type="button"
               className="btn btn--secondary btn--sm mobile-only"
@@ -299,17 +326,57 @@ export function AppShell({
             >
               <Menu size={17} />
             </button>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--text-2)" }}>
+            <div className="topbar-status">
               <span className="status-dot" style={{ background: "var(--ok-bright)" }} />
-              <span>Hệ thống ca 24/7</span>
-              <span style={{ color: "var(--faint)" }}>/</span>
-              <span style={{ color: "var(--text)", fontWeight: 500 }}>
-                {roleLabel}
-              </span>
+              <span className="topbar-status__system">Hệ thống ca 24/7</span>
+              <span className="topbar-status__sep" style={{ color: "var(--faint)" }}>/</span>
+              <span className="topbar-status__role">{roleLabel}</span>
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div className="demo-bar" role="group" aria-label="Chuyển nhanh tài khoản demo">
+            <span className="demo-bar__tag">Demo</span>
+            <div className="demo-bar__pills">
+              {DEMO_ACCOUNTS.map((acc) => {
+                const active = user?.email?.toLowerCase() === acc.email.toLowerCase();
+                const loadingThis = switchingEmail === acc.email;
+                return (
+                  <button
+                    key={acc.email}
+                    type="button"
+                    className={`demo-bar__btn${active ? " active" : ""}`}
+                    disabled={Boolean(switchingEmail) || active}
+                    onClick={() => handleQuickSwitch(acc)}
+                    title={`Chuyển nhanh sang ${acc.shortLabel} (${acc.email})`}
+                    aria-current={active ? "true" : undefined}
+                  >
+                    {loadingThis ? "…" : acc.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+            <select
+              className="demo-bar__select"
+              aria-label="Chuyển nhanh tài khoản demo"
+              value={DEMO_ACCOUNTS.find((a) => a.email.toLowerCase() === user?.email?.toLowerCase())?.email ?? ""}
+              disabled={Boolean(switchingEmail)}
+              onChange={(e) => {
+                const target = DEMO_ACCOUNTS.find((a) => a.email === e.target.value);
+                if (target) handleQuickSwitch(target);
+              }}
+            >
+              <option value="" disabled>
+                Chuyển demo…
+              </option>
+              {DEMO_ACCOUNTS.map((acc) => (
+                <option key={acc.email} value={acc.email}>
+                  {acc.shortLabel} ({acc.code})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
             <Link
               href={notifHref}
               className="btn btn--secondary btn--sm"
@@ -334,15 +401,126 @@ export function AppShell({
               )}
             </Link>
             {hasPermission(user, "schedule.draft") && (
-              <Link href="/manager/drafts" className="btn btn--primary btn--sm hide-sm">
+              <Link href="/manager/drafts" className="btn btn--primary btn--sm topbar-draft-cta">
                 Bản nháp & tối ưu <ChevronRight size={14} />
               </Link>
             )}
           </div>
         </header>
 
-        <main className="app-content">{children}</main>
+        <main className="app-content" key={user?.user_id ?? "anon"}>{children}</main>
       </div>
+
+      <style jsx>{`
+        .topbar-status {
+          display: flex;
+          align-items: center;
+          gap: 7px;
+          font-size: 13px;
+          color: var(--text-2);
+          min-width: 0;
+          white-space: nowrap;
+        }
+        .topbar-status__role {
+          color: var(--text);
+          font-weight: 600;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .demo-bar {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 3px 4px 3px 9px;
+          border-radius: var(--r-pill);
+          background: var(--surface);
+          border: 1px solid var(--hairline-strong);
+          box-shadow: var(--sh-card);
+          max-width: 100%;
+          min-width: 0;
+        }
+        .demo-bar__tag {
+          font-size: 10.5px;
+          font-weight: 700;
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          color: var(--primary);
+          flex-shrink: 0;
+        }
+        .demo-bar__pills {
+          display: inline-flex;
+          align-items: center;
+          gap: 2px;
+        }
+        .demo-bar__btn {
+          border: none;
+          background: transparent;
+          color: var(--text-2);
+          font-size: 12px;
+          font-weight: 600;
+          padding: 4px 9px;
+          border-radius: var(--r-pill);
+          cursor: pointer;
+          white-space: nowrap;
+          transition: background-color 140ms ease, color 140ms ease, transform 100ms ease-out;
+        }
+        .demo-bar__btn:hover:not(:disabled) {
+          background: var(--hover);
+          color: var(--primary);
+        }
+        .demo-bar__btn:active:not(:disabled) {
+          transform: scale(0.96);
+        }
+        .demo-bar__btn.active {
+          background: var(--primary);
+          color: #ffffff;
+          cursor: default;
+        }
+        .demo-bar__btn:disabled:not(.active) {
+          opacity: 0.5;
+          cursor: wait;
+        }
+        .demo-bar__select {
+          display: none;
+          border: none;
+          background: transparent;
+          color: var(--text);
+          font-size: 12px;
+          font-weight: 600;
+          padding: 4px 6px 4px 2px;
+          outline: none;
+          cursor: pointer;
+          max-width: 145px;
+        }
+        @media (max-width: 1380px) {
+          .topbar-status__system,
+          .topbar-status__sep {
+            display: none;
+          }
+          .topbar-draft-cta {
+            display: none;
+          }
+        }
+        @media (max-width: 1120px) {
+          .demo-bar__pills {
+            display: none;
+          }
+          .demo-bar__select {
+            display: inline-block;
+          }
+          .demo-bar {
+            padding: 3px 8px;
+          }
+        }
+        @media (max-width: 640px) {
+          .topbar-status {
+            display: none;
+          }
+          .demo-bar__select {
+            max-width: 130px;
+          }
+        }
+      `}</style>
     </div>
   );
 }

@@ -108,3 +108,51 @@ def segment_bounds(shift_start: datetime, split_minutes: int, duration_minutes: 
     if segment_no == 2:
         return shift_start + timedelta(minutes=split_minutes), shift_start + timedelta(minutes=duration_minutes)
     raise ValueError(f"Invalid segment_no: {segment_no}")
+
+
+def weekly_cutoff_schedule(week_start: date, extra_config: dict | None = None) -> dict[str, datetime | str]:
+    """BR12: Unified Vietnam-timezone weekly governance cutoff schedule for week `week_start` (Monday).
+
+    Default timeline (all in Asia/Ho_Chi_Minh):
+    - Employee request deadline (preferences, OT registrations, planned leave):
+      Thursday 23:59 (exclusive cutoff = Friday 00:00 of W-1).
+    - Leader (SHIFT_LEAD / TEAM_LEAD) processing window: Friday 00:00 -> 12:00.
+    - Manager review window: Friday 12:00 -> 16:00.
+    - Weekly schedule publish target: Friday 17:00.
+    """
+    cfg = extra_config or {}
+    cutoff_weekday = int(cfg.get("weekly_cutoff_weekday", cfg.get("ot_registration_cutoff_weekday", 5)))
+    if cutoff_weekday not in range(1, 8):
+        cutoff_weekday = 5
+    cutoff_time_str = str(cfg.get("weekly_cutoff_time", cfg.get("ot_registration_cutoff_time", "00:00")))
+    cutoff_time = time.fromisoformat(cutoff_time_str)
+
+    # ISO weekday 5 = Friday of previous week (week_start - 3 days)
+    cutoff_date = week_start - timedelta(days=7 - cutoff_weekday + 1)
+    cutoff_exclusive = datetime.combine(cutoff_date, cutoff_time, tzinfo=VN_TZ)
+    display_dt = cutoff_exclusive - timedelta(minutes=1)
+    weekday_names_vi = {
+        0: "Thứ Hai",
+        1: "Thứ Ba",
+        2: "Thứ Tư",
+        3: "Thứ Năm",
+        4: "Thứ Sáu",
+        5: "Thứ Bảy",
+        6: "Chủ Nhật",
+    }
+    display_label = (
+        f"{display_dt.strftime('%H:%M')} {weekday_names_vi[display_dt.weekday()]}, "
+        f"{display_dt.strftime('%d/%m/%Y')} (giờ VN)"
+    )
+
+    friday_date = week_start - timedelta(days=3)
+    return {
+        "week_start": week_start.isoformat(),
+        "employee_cutoff_exclusive": cutoff_exclusive,
+        "employee_cutoff_display": display_label,
+        "leader_window_start": cutoff_exclusive,
+        "leader_window_end": datetime.combine(friday_date, time(12, 0), tzinfo=VN_TZ),
+        "manager_review_start": datetime.combine(friday_date, time(12, 0), tzinfo=VN_TZ),
+        "manager_review_end": datetime.combine(friday_date, time(16, 0), tzinfo=VN_TZ),
+        "publish_target_at": datetime.combine(friday_date, time(17, 0), tzinfo=VN_TZ),
+    }

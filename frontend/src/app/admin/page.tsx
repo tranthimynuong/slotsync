@@ -199,8 +199,9 @@ function AdminConsoleContent() {
   const roleScopeTag: Record<Role, string> = {
     admin: "Toàn hệ thống",
     manager: "Toàn bộ phận",
+    shift_lead: "Module phụ trách",
     team_lead: "Tổ được giao",
-    hr: "Hồ sơ nhân sự",
+    hr: "Nhân sự / Công / Lương",
     employee: "Cá nhân",
   };
 
@@ -210,6 +211,7 @@ function AdminConsoleContent() {
       if (role === "manager") return "Log lịch";
       if (role === "hr") return "Log nhân sự";
     }
+    if (role === "shift_lead") return "Theo module";
     if (role === "team_lead") return "Theo tổ";
     if (role === "employee") return "Cá nhân";
     if (permKey.endsWith(".read")) return "Chỉ xem";
