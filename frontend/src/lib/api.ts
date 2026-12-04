@@ -37,6 +37,7 @@ import type {
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "http://127.0.0.1:8000";
 const TOKEN_KEY = "slotsync-token";
+const REFRESH_TOKEN_KEY = "slotsync-refresh-token";
 
 export class ApiError extends Error {
   constructor(
@@ -59,23 +60,72 @@ export function setToken(token: string | null) {
   if (typeof window === "undefined") return;
   if (token) localStorage.setItem(TOKEN_KEY, token);
   else localStorage.removeItem(TOKEN_KEY);
-  clearGetCache();
 }
 
-const REFERENCE_CACHE_TTL_MS = 3000;
-const REFERENCE_CACHE_PATHS = new Set([
-  "/positions",
-  "/capabilities",
-  "/shift-templates",
-  "/teams",
-  "/rule-versions",
-]);
-const inFlightGets = new Map<string, Promise<unknown>>();
-const referenceGetCache = new Map<string, { expiresAt: number; data: unknown }>();
+export function getRefreshToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem(REFRESH_TOKEN_KEY);
+}
 
-function clearGetCache() {
-  inFlightGets.clear();
-  referenceGetCache.clear();
+export function setRefreshToken(token: string | null) {
+  if (typeof window === "undefined") return;
+  if (token) localStorage.setItem(REFRESH_TOKEN_KEY, token);
+  else localStorage.removeItem(REFRESH_TOKEN_KEY);
+}
+
+export function clearTokens() {
+  setToken(null);
+  setRefreshToken(null);
+}
+
+export function isTokenExpired(token: string, skewSeconds = 30): boolean {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return true;
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded)) as { exp?: number };
+    if (typeof payload.exp !== "number") return true;
+    return payload.exp * 1000 <= Date.now() + skewSeconds * 1000;
+  } catch {
+    return true;
+  }
+}
+
+let refreshInFlight: Promise<string | null> | null = null;
+
+async function refreshAccessToken(): Promise<string | null> {
+  if (refreshInFlight) return refreshInFlight;
+  const rt = getRefreshToken();
+  if (!rt) return null;
+
+  refreshInFlight = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: rt }),
+      });
+      if (!res.ok) {
+        clearTokens();
+        return null;
+      }
+      const data = (await res.json()) as V5TokenResponse;
+      if (!data?.access_token) {
+        clearTokens();
+        return null;
+      }
+      setToken(data.access_token);
+      if (data.refresh_token) setRefreshToken(data.refresh_token);
+      return data.access_token;
+    } catch {
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
 }
 
 type UnauthListener = (message: string) => void;
@@ -94,67 +144,45 @@ export function makeIdempotencyKey(prefix = "idem"): string {
 async function rawRequest<T>(
   method: string,
   path: string,
-  opts: { body?: unknown; idempotencyKey?: string; skipAuthEvent?: boolean } = {},
+  opts: { body?: unknown; idempotencyKey?: string; skipAuthEvent?: boolean; _retried?: boolean } = {},
 ): Promise<T> {
-  const token = getToken();
-  const isGet = method === "GET";
-  const cacheKey = `${token ?? ""}::${path}`;
-
-  if (!isGet) {
-    clearGetCache();
-  } else {
-    if (REFERENCE_CACHE_PATHS.has(path)) {
-      const hit = referenceGetCache.get(cacheKey);
-      if (hit && hit.expiresAt > Date.now()) {
-        return hit.data as T;
-      }
-      referenceGetCache.delete(cacheKey);
-    }
-    const existing = inFlightGets.get(cacheKey);
-    if (existing) {
-      return existing as Promise<T>;
-    }
+  const isAuthEndpoint = path === "/auth/login" || path === "/auth/refresh";
+  let token = getToken();
+  if (!isAuthEndpoint && (!token || isTokenExpired(token)) && getRefreshToken()) {
+    token = await refreshAccessToken();
   }
 
-  const exec = async (): Promise<T> => {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
 
-    const res = await fetch(`${API_BASE}/api/v1${path}`, {
-      method,
-      headers,
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    });
-    const status = res.status;
-    const data: unknown = status === 204 ? null : await res.json().catch(() => null);
-
-    if (status >= 400) {
-      const errBody = data as ApiErrorBody | null;
-      const code = errBody?.error?.code ?? "UNKNOWN_ERROR";
-      const message = errBody?.error?.message ?? `Yêu cầu thất bại (HTTP ${status})`;
-      const details = errBody?.error?.details ?? {};
-      if (status === 401 && !opts.skipAuthEvent && path !== "/auth/login") {
-        setToken(null);
-        unauthListeners.forEach((fn) => fn(message));
-      }
-      throw new ApiError(status, code, message, details);
-    }
-    if (isGet && REFERENCE_CACHE_PATHS.has(path)) {
-      referenceGetCache.set(cacheKey, { expiresAt: Date.now() + REFERENCE_CACHE_TTL_MS, data });
-    }
-    return data as T;
-  };
-
-  if (!isGet) {
-    return exec();
-  }
-
-  const promise = exec().finally(() => {
-    inFlightGets.delete(cacheKey);
+  const res = await fetch(`${API_BASE}/api/v1${path}`, {
+    method,
+    headers,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
-  inFlightGets.set(cacheKey, promise);
-  return promise;
+  const status = res.status;
+  const data: unknown = status === 204 ? null : await res.json().catch(() => null);
+
+  if (status === 401 && !isAuthEndpoint && !opts._retried && getRefreshToken()) {
+    const newToken = await refreshAccessToken();
+    if (newToken) {
+      return rawRequest<T>(method, path, { ...opts, _retried: true });
+    }
+  }
+
+  if (status >= 400) {
+    const errBody = data as ApiErrorBody | null;
+    const code = errBody?.error?.code ?? "UNKNOWN_ERROR";
+    const message = errBody?.error?.message ?? `Yêu cầu thất bại (HTTP ${status})`;
+    const details = errBody?.error?.details ?? {};
+    if (status === 401 && !opts.skipAuthEvent && !isAuthEndpoint) {
+      clearTokens();
+      unauthListeners.forEach((fn) => fn(message));
+    }
+    throw new ApiError(status, code, message, details);
+  }
+  return data as T;
 }
 
 // ============================================================================
@@ -641,6 +669,7 @@ export const api = {
     const me = mapMe(res.user);
     return {
       access_token: res.access_token,
+      refresh_token: res.refresh_token,
       token_type: "bearer",
       expires_in: 3600,
       role: me.role,
@@ -653,8 +682,8 @@ export const api = {
     };
   },
 
-  me: async (): Promise<Me> => {
-    const u = await rawRequest<V5Me>("GET", "/me");
+  me: async (opts?: { skipAuthEvent?: boolean }): Promise<Me> => {
+    const u = await rawRequest<V5Me>("GET", "/me", { skipAuthEvent: opts?.skipAuthEvent });
     return mapMe(u);
   },
 
