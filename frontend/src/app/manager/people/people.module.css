@@ -1,0 +1,256 @@
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.orgRow {
+  padding: 14px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  cursor: pointer;
+  transition: background-color 0.15s var(--ease-out-quart);
+}
+
+.orgRow + .orgRow {
+  border-top: 1px solid var(--hairline);
+}
+
+.orgRow:hover {
+  background: var(--hover);
+}
+
+.orgMain {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.orgTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.orgTitle {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.orgMeta {
+  font-size: 12.5px;
+  color: var(--text-3);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.orgStat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  flex-shrink: 0;
+  min-width: 112px;
+}
+
+.orgCount {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.orgCountSub {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.barTrack {
+  width: 100%;
+  height: 5px;
+  border-radius: var(--r-pill);
+  background: var(--track);
+  overflow: hidden;
+}
+
+.barFill {
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--primary);
+  transition: width 0.25s var(--ease-out-quart);
+}
+
+.barFillOk {
+  background: var(--ok-bright);
+}
+
+.barFillWarn {
+  background: var(--heat);
+}
+
+.arrowIcon {
+  color: var(--text-4);
+  flex-shrink: 0;
+  transition: transform 0.15s var(--ease-out-quart), color 0.15s;
+}
+
+.orgRow:hover .arrowIcon {
+  color: var(--primary);
+  transform: translateX(2px);
+}
+
+.statusStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 20px;
+}
+
+.statusInfo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  color: var(--text-body);
+}
+
+/* ── Grouped Employee List ── */
+.groupSection + .groupSection {
+  border-top: 1px solid var(--hairline-strong);
+}
+
+.groupHead {
+  width: 100%;
+  border: none;
+  background: var(--surface-muted);
+  padding: 11px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.15s var(--ease-out-quart);
+}
+
+.groupHead:hover {
+  background: var(--hover);
+}
+
+.groupHeadLeft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.groupTitle {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.groupSub {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.groupChevron {
+  color: var(--text-3);
+  transition: transform 0.18s var(--ease-out-quart);
+  flex-shrink: 0;
+}
+
+.groupChevronOpen {
+  transform: rotate(90deg);
+}
+
+/* ── Compact Table Cells ── */
+.qualList {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.qualChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  background: var(--surface-muted);
+  border: 1px solid var(--hairline);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-body);
+  white-space: nowrap;
+}
+
+.qualChipCount {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--primary);
+  background: var(--primary-tint);
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  font-variant-numeric: tabular-nums;
+}
+
+.qualChipDanger {
+  background: var(--danger-bg);
+  border-color: rgba(200, 30, 30, 0.22);
+  color: var(--danger);
+}
+
+.otCell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+
+.otPrimary {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.otSecondary {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.filterActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 768px) {
+  .orgRow {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .orgStat {
+    width: 100%;
+    align-items: flex-start;
+  }
+}
