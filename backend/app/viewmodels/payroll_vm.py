@@ -14,6 +14,7 @@ from app.models.hr import Employee
 from app.models.identity import User
 from app.models.operations import AuditLog
 from app.models.payroll import (
+    AttendanceAdjustment,
     CompensationTerm,
     EmploymentTerm,
     PayrollPeriod,
@@ -205,6 +206,23 @@ class PayrollViewModel:
             PayrollRun.status.in_(("FINALIZED", "PAID")),
         ).order_by(PayrollRun.run_no.desc()))
 
+        post_lock_by_emp: dict[UUID, list[AttendanceAdjustment]] = {}
+        applied_adj_ids: list[str] = []
+        if run_kind == "ADJUSTMENT":
+            approved_adjs = list(
+                self.db.scalars(
+                    select(AttendanceAdjustment).where(
+                        AttendanceAdjustment.period_id == ts.id,
+                        AttendanceAdjustment.is_post_lock.is_(True),
+                        AttendanceAdjustment.status == "APPROVED",
+                    )
+                )
+            )
+            for adj in approved_adjs:
+                post_lock_by_emp.setdefault(adj.employee_id, []).append(adj)
+                if adj.applied_period_id is None:
+                    applied_adj_ids.append(str(adj.id))
+
         run = PayrollRun(
             payroll_period_id=period.id,
             run_no=int(max_no or 0) + 1,
@@ -215,6 +233,7 @@ class PayrollViewModel:
                 "timesheet_period_id": str(ts.id),
                 "timesheet_revision": ts.revision,
                 "policy_code": policy.code,
+                "post_lock_adjustment_ids": applied_adj_ids,
                 "calculated_at": now_utc().isoformat(),
             },
             created_by=actor.id,
@@ -262,18 +281,29 @@ class PayrollViewModel:
                 (EmploymentTerm.effective_to.is_(None) | (EmploymentTerm.effective_to >= m_first)),
             ).order_by(EmploymentTerm.effective_from.desc()))
 
+            emp_adjs = post_lock_by_emp.get(ln.employee_id, [])
+            def _sum_delta(key: str, fallback: int = 0) -> int:
+                total = 0
+                for adj in emp_adjs:
+                    bd = adj.delta_breakdown or {}
+                    if key in bd:
+                        total += int(bd.get(key, 0) or 0)
+                    elif fallback and key == "regular":
+                        total += adj.delta_regular_minutes
+                return total
+
             ts_input = TimesheetInput(
                 standard_minutes=ln.standard_minutes,
-                regular_minutes=ln.regular_minutes,
+                regular_minutes=max(0, ln.regular_minutes + _sum_delta("regular", 1)),
                 paid_leave_minutes=ln.paid_leave_minutes,
                 unpaid_leave_minutes=ln.unpaid_leave_minutes,
-                night_minutes=ln.night_minutes,
-                ot_weekday_minutes=ln.ot_weekday_minutes,
-                ot_weekend_minutes=ln.ot_weekend_minutes,
-                ot_holiday_minutes=ln.ot_holiday_minutes,
-                ot_night_weekday_minutes=ln.ot_night_weekday_minutes,
-                ot_night_weekend_minutes=ln.ot_night_weekend_minutes,
-                ot_night_holiday_minutes=ln.ot_night_holiday_minutes,
+                night_minutes=max(0, ln.night_minutes + _sum_delta("night")),
+                ot_weekday_minutes=max(0, ln.ot_weekday_minutes + _sum_delta("ot_weekday")),
+                ot_weekend_minutes=max(0, ln.ot_weekend_minutes + _sum_delta("ot_weekend")),
+                ot_holiday_minutes=max(0, ln.ot_holiday_minutes + _sum_delta("ot_holiday")),
+                ot_night_weekday_minutes=max(0, ln.ot_night_weekday_minutes + _sum_delta("ot_night_weekday")),
+                ot_night_weekend_minutes=max(0, ln.ot_night_weekend_minutes + _sum_delta("ot_night_weekend")),
+                ot_night_holiday_minutes=max(0, ln.ot_night_holiday_minutes + _sum_delta("ot_night_holiday")),
                 dependents_count=emp_term.dependents_count if emp_term else 0,
                 tax_residency=emp_term.tax_residency if emp_term else "RESIDENT",
                 social_insurance_eligible=emp_term.social_insurance_eligible if emp_term else True,
@@ -378,6 +408,20 @@ class PayrollViewModel:
         payslips = list(self.db.scalars(select(Payslip).where(Payslip.payroll_run_id == run.id)))
         for ps in payslips:
             ps.status = "FINALIZED"
+
+        # Mark post-lock adjustments included in this ADJUSTMENT run as applied exactly once (#10)
+        adj_ids = (run.input_snapshot or {}).get("post_lock_adjustment_ids") or []
+        if run.run_kind == "ADJUSTMENT" and adj_ids:
+            adjs = list(
+                self.db.scalars(
+                    select(AttendanceAdjustment).where(
+                        AttendanceAdjustment.id.in_([UUID(x) for x in adj_ids]),
+                        AttendanceAdjustment.applied_period_id.is_(None),
+                    )
+                )
+            )
+            for adj in adjs:
+                adj.applied_period_id = period.timesheet_period_id
 
         self.db.add(AuditLog(
             actor_user_id=actor.id,

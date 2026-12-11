@@ -174,6 +174,9 @@ class TransferProposal(Base, UUIDMixin, TimestampMixin):
 
 class Notification(Base, UUIDMixin, CreatedAtMixin):
     __tablename__ = "notifications"
+    # Side effects may target another recipient. Do not require SELECT rights
+    # merely to fetch server defaults during an otherwise authorized INSERT.
+    __mapper_args__ = {"eager_defaults": False}
 
     user_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -189,6 +192,8 @@ class Notification(Base, UUIDMixin, CreatedAtMixin):
 
 class AuditLog(Base, UUIDMixin, CreatedAtMixin):
     __tablename__ = "audit_logs"
+    # Employees can append their actions while audit reads remain role-restricted.
+    __mapper_args__ = {"eager_defaults": False}
 
     actor_user_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),

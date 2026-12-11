@@ -12,7 +12,7 @@ from app.scheduling.domain import (
     SchedulingSnapshot,
     ShiftSpec,
 )
-from app.scheduling.validator import RuleValidator
+from app.scheduling.validator import RuleValidator, compute_ot_slices
 
 
 def _dt(y: int, m: int, d: int, h: int, mi: int = 0) -> datetime:
@@ -111,6 +111,63 @@ def test_t10_block_split_shift_same_employee() -> None:
     report = RuleValidator().validate(snap, asgns)
     assert not report.is_valid
     assert any(v.code == "BR06" for v in report.violations)
+
+
+def test_br05_replan_cannot_empty_a_covered_source_shift() -> None:
+    week = date(2027, 1, 4)
+    team_id, position_id, source_id, target_id = uuid4(), uuid4(), uuid4(), uuid4()
+    employee = EmployeeSpec(id=uuid4(), emp_code="SOURCE", full_name="Source worker", team_id=team_id)
+    source = ShiftSpec(source_id, week, _dt(2027, 1, 4, 7), _dt(2027, 1, 4, 19))
+    target = ShiftSpec(target_id, week, _dt(2027, 1, 5, 7), _dt(2027, 1, 5, 19))
+    base = tuple(AssignmentSpec(employee.id, source_id, position_id, 1, segment,
+                                _dt(2027, 1, 4, 7 if segment == 1 else 13),
+                                _dt(2027, 1, 4, 13 if segment == 1 else 19), team_id)
+                 for segment in (1, 2))
+    moved = tuple(AssignmentSpec(employee.id, target_id, position_id, 1, segment,
+                                 _dt(2027, 1, 5, 7 if segment == 1 else 13),
+                                 _dt(2027, 1, 5, 13 if segment == 1 else 19), team_id)
+                  for segment in (1, 2))
+    snapshot = SchedulingSnapshot(
+        week_start=week, rules=RuleConfig(), employees=(employee,),
+        position_required_caps={position_id: frozenset()}, shifts=(source, target),
+        demands=(DemandSpec(source_id, position_id, "OPERATOR", 1),
+                 DemandSpec(target_id, position_id, "OPERATOR", 1)),
+        mode=OptimizationMode.REPLAN, base_assignments=base, replan_at=_dt(2027, 1, 3, 12),
+    )
+    report = RuleValidator().validate(snapshot, moved)
+    assert any(v.code == "BR05" for v in report.violations)
+
+
+def test_br07_ot_excludes_union_of_overlapping_work_plans() -> None:
+    employee = EmployeeSpec(
+        id=uuid4(), emp_code="OT_UNION", full_name="Union", team_id=uuid4(),
+        work_plan_intervals=((_dt(2027, 1, 4, 7), _dt(2027, 1, 4, 11)),
+                             (_dt(2027, 1, 4, 10), _dt(2027, 1, 4, 15))),
+    )
+    minutes, by_day = compute_ot_slices(employee, _dt(2027, 1, 4, 7), _dt(2027, 1, 4, 19))
+    assert minutes == 240
+    assert by_day == {date(2027, 1, 4): 240}
+
+
+def test_br04_counts_five_half_shifts_as_five_shifts() -> None:
+    week = date(2027, 1, 4)
+    employee = EmployeeSpec(id=uuid4(), emp_code="FIVE", full_name="Five", team_id=uuid4(),
+                            work_plan_intervals=((_dt(2027, 1, 4, 0), _dt(2027, 1, 9, 0)),))
+    position = uuid4()
+    shifts = []
+    demands = []
+    assignments = []
+    for day in range(4, 9):
+        shift_id = uuid4()
+        shifts.append(ShiftSpec(shift_id, week, _dt(2027, 1, day, 7), _dt(2027, 1, day, 19)))
+        demands.append(DemandSpec(shift_id, position, "OPERATOR", 1))
+        assignments.append(AssignmentSpec(employee.id, shift_id, position, 1, 1,
+                                          _dt(2027, 1, day, 7), _dt(2027, 1, day, 13), employee.team_id))
+    snapshot = SchedulingSnapshot(week_start=week, rules=RuleConfig(), employees=(employee,),
+                                  position_required_caps={position: frozenset()},
+                                  shifts=tuple(shifts), demands=tuple(demands))
+    report = RuleValidator().validate(snapshot, assignments)
+    assert any(v.code == "BR04" and v.details.get("shift_count") == 5 for v in report.violations)
 
 
 def test_t15_ot_daily_cap_across_midnight() -> None:

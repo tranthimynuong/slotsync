@@ -4,20 +4,30 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${SLOTSYNC_DB_PASSWORD:?Run backend/scripts/configure_compose.py first}
       POSTGRES_DB: slotsync
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./backend/migrations/sql/20261128000100_slotsync_v5.sql:/docker-entrypoint-initdb.d/01_slotsync.sql:ro
-      - ./backend/migrations/sql/20261128000200_hierarchical_planning.sql:/docker-entrypoint-initdb.d/02_hierarchical_planning.sql:ro
-      - ./backend/migrations/sql/20261129000100_monthly_rebase.sql:/docker-entrypoint-initdb.d/03_monthly_rebase.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d slotsync"]
       interval: 5s
       timeout: 5s
       retries: 10
+
+  migrate:
+    build: ./backend
+    env_file:
+      - ./backend/.env.example
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${SLOTSYNC_DB_PASSWORD:?Missing DB password}@db:5432/slotsync
+      SLOTSYNC_API_DB_PASSWORD: ${SLOTSYNC_API_DB_PASSWORD:?Missing random API password}
+      SLOTSYNC_WORKER_DB_PASSWORD: ${SLOTSYNC_WORKER_DB_PASSWORD:?Missing random worker password}
+    command: ["uv", "run", "--frozen", "--no-dev", "python", "-m", "scripts.bootstrap_database"]
+    depends_on:
+      db:
+        condition: service_healthy
 
   backend:
     build: ./backend
@@ -25,12 +35,21 @@ services:
     env_file:
       - ./backend/.env.example
     environment:
-      DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/slotsync
+      DATABASE_URL: postgresql+psycopg://slotsync_api:${SLOTSYNC_API_DB_PASSWORD:?Missing random API password}@db:5432/slotsync
+      DATABASE_REQUIRE_RLS: "true"
+      JWT_SECRET_KEY: ${SLOTSYNC_JWT_SECRET:?Missing random JWT secret}
     ports:
       - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   worker:
     build: ./backend
@@ -38,10 +57,23 @@ services:
     env_file:
       - ./backend/.env.example
     environment:
-      DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/slotsync
-    command: ["uv", "run", "python", "-m", "app.worker"]
+      DATABASE_URL: postgresql+psycopg://slotsync_worker:${SLOTSYNC_WORKER_DB_PASSWORD:?Missing random worker password}@db:5432/slotsync
+      WORKER_DATABASE_URL: postgresql+psycopg://slotsync_worker:${SLOTSYNC_WORKER_DB_PASSWORD:?Missing random worker password}@db:5432/slotsync
+      DATABASE_REQUIRE_RLS: "true"
+    command: ["uv", "run", "--frozen", "--no-dev", "python", "-m", "app.worker"]
     depends_on:
       db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
         condition: service_healthy
 
 volumes:

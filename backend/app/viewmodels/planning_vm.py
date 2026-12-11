@@ -1,31 +1,63 @@
 from calendar import monthrange
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
-from app.core.time import VN_TZ, now_utc, overlap_minutes, segment_bounds, split_interval_by_local_day, subtract_intervals, week_bounds_utc, weekly_cutoff_schedule
-from app.models.hr import Employee, EmployeeCapability, Position, PositionCapability
-from app.models.identity import User
-from app.models.planning import (
-    AnnualOperatingPlan, AnnualPlanRule, AnnualStaffingRule, EmployeeModule, Module,
-    MonthlyPlanDay, MonthlyStaffingRequirement,
-    MonthlyWorkforcePlan, OvertimeRegistration,
+from app.core.time import (
+    VN_TZ,
+    now_utc,
+    overlap_minutes,
+    segment_bounds,
+    split_interval_by_local_day,
+    subtract_intervals,
+    week_bounds_utc,
+    weekly_cutoff_schedule,
 )
-from app.models.scheduling import Assignment, RuleVersion, ScheduleVersion
-from app.models.enums import AuditScope, LeaveStatus, OTLedgerStatus, ScheduleReadiness, ScheduleStatus, UserRole
-from app.models.shifts import RotationConfig, ShiftInstance, ShiftTemplate, StaffingDemand, WorkPlan
-from app.models.requests import LeaveRequest
+from app.models.enums import (
+    AuditScope,
+    LeaveStatus,
+    OTLedgerStatus,
+    ScheduleReadiness,
+    ScheduleStatus,
+    UserRole,
+)
+from app.models.hr import Employee, EmployeeCapability, Position, PositionCapability, Team
+from app.models.identity import User
 from app.models.operations import AuditLog, OvertimeLedger
+from app.models.planning import (
+    AnnualOperatingPlan,
+    AnnualPlanRule,
+    AnnualStaffingRule,
+    EmployeeModule,
+    Module,
+    MonthlyPlanDay,
+    MonthlyStaffingRequirement,
+    MonthlyWorkforcePlan,
+    OvertimeRegistration,
+)
+from app.models.requests import LeaveRequest
+from app.models.scheduling import Assignment, RuleVersion, ScheduleVersion
+from app.models.shifts import RotationConfig, ShiftInstance, ShiftTemplate, StaffingDemand, WorkPlan
 from app.scheduling.plan_calendar import expand_operating_days
 from app.schemas.planning import (
-    AnnualPlanCreate, AnnualRuleCreate, AnnualStaffingRuleCreate, EmployeeModuleCreate,
-    GenerateWeekFromMonthly, ModuleCreate, MonthlyDayPatch, MonthlyPlanCreate,
-    MonthlyRequirementCreate, MonthlyRequirementPatch, MonthlyRebaseRequest,
-    OvertimeRegistrationCreate, OvertimeRegistrationDecision,
-    PlanPublishRequest, PlanSubmitReviewRequest,
+    AnnualPlanCreate,
+    AnnualRuleCreate,
+    AnnualStaffingRuleCreate,
+    EmployeeModuleCreate,
+    GenerateWeekFromMonthly,
+    ModuleCreate,
+    MonthlyDayPatch,
+    MonthlyPlanCreate,
+    MonthlyRebaseRequest,
+    MonthlyRequirementCreate,
+    MonthlyRequirementPatch,
+    OvertimeRegistrationCreate,
+    OvertimeRegistrationDecision,
+    PlanPublishRequest,
+    PlanSubmitReviewRequest,
 )
 
 
@@ -58,8 +90,8 @@ class PlanningViewModel:
         if not mod:
             raise NotFoundError("Module không tồn tại")
         if shift_lead_user_id is not None:
-            lead = self.db.get(User, shift_lead_user_id)
-            if not lead or lead.role != UserRole.SHIFT_LEAD:
+            eligible = self.db.scalar(text("SELECT slotsync.is_active_shift_lead(:uid)"), {"uid": shift_lead_user_id})
+            if not eligible:
                 raise BusinessRuleError("ERR_INVALID_SHIFT_LEAD", "Người được gán phải có vai trò SHIFT_LEAD.")
         mod.shift_lead_user_id = shift_lead_user_id
         self.db.commit()
@@ -109,6 +141,32 @@ class PlanningViewModel:
         if year is not None:
             query = query.where(AnnualOperatingPlan.plan_year == year)
         return list(self.db.scalars(query.order_by(AnnualOperatingPlan.plan_year.desc())))
+
+    def _annual_read_query(self, actor: User):
+        query = select(AnnualOperatingPlan)
+        if actor.role in {UserRole.MANAGER, UserRole.HR}:
+            return query
+        if actor.role == UserRole.SHIFT_LEAD:
+            return query.join(Module).where(Module.shift_lead_user_id == actor.id, Module.is_active.is_(True))
+        if actor.role == UserRole.TEAM_LEAD:
+            return query.join(EmployeeModule, EmployeeModule.module_id == AnnualOperatingPlan.module_id).join(
+                Employee, Employee.id == EmployeeModule.employee_id).join(Team, Team.id == Employee.team_id).where(
+                    Team.lead_user_id == actor.id, Team.is_active.is_(True),
+                    AnnualOperatingPlan.team_id.is_(None) | (AnnualOperatingPlan.team_id == Team.id),
+                    EmployeeModule.valid_from <= func.make_date(AnnualOperatingPlan.plan_year, 12, 31),
+                    EmployeeModule.valid_to.is_(None) | (EmployeeModule.valid_to >= func.make_date(AnnualOperatingPlan.plan_year, 1, 1)),
+                ).distinct()
+        raise ForbiddenError()
+
+    def list_annual_for_actor(self, actor: User, year: int | None = None):
+        query = self._annual_read_query(actor)
+        if year is not None:
+            query = query.where(AnnualOperatingPlan.plan_year == year)
+        return list(self.db.scalars(query.order_by(AnnualOperatingPlan.plan_year.desc())))
+
+    def assert_annual_read_scope(self, actor: User, plan_id: UUID):
+        if self.db.scalar(self._annual_read_query(actor).where(AnnualOperatingPlan.id == plan_id)) is None:
+            raise NotFoundError("Kế hoạch không tồn tại trong phạm vi được giao.")
 
     def create_annual(self, actor: User, payload: AnnualPlanCreate) -> AnnualOperatingPlan:
         if self.db.get(Module, payload.module_id) is None:
@@ -434,6 +492,7 @@ class PlanningViewModel:
         annual = self.db.get(AnnualOperatingPlan, payload.annual_plan_id)
         if not annual:
             raise NotFoundError("Kế hoạch năm không tồn tại")
+        self._assert_module_scope(actor, annual.module_id)
         if payload.month_start.day != 1 or payload.month_start.year != annual.plan_year:
             raise BusinessRuleError("ERR_MONTH_RANGE", "Tháng không thuộc kế hoạch năm")
         old = self.db.scalar(select(MonthlyWorkforcePlan).where(
@@ -480,16 +539,8 @@ class PlanningViewModel:
         return row
 
     def list_monthly(self, actor: User, month_start: date | None = None) -> list[MonthlyWorkforcePlan]:
-        query = select(MonthlyWorkforcePlan)
-        if actor.role == UserRole.SHIFT_LEAD:
-            owned_mod_ids = list(self.db.scalars(select(Module.id).where(Module.shift_lead_user_id == actor.id)))
-            if not owned_mod_ids:
-                return []
-            query = query.join(AnnualOperatingPlan, MonthlyWorkforcePlan.annual_plan_id == AnnualOperatingPlan.id).where(
-                AnnualOperatingPlan.module_id.in_(owned_mod_ids)
-            )
-        elif actor.role != UserRole.MANAGER:
-            raise ForbiddenError(f"Vai trò {actor.role.value} không có quyền xem kế hoạch tháng.")
+        query = select(MonthlyWorkforcePlan).where(MonthlyWorkforcePlan.annual_plan_id.in_(
+            self._annual_read_query(actor).with_only_columns(AnnualOperatingPlan.id)))
         if month_start:
             query = query.where(MonthlyWorkforcePlan.month_start == month_start)
         return list(self.db.scalars(query.order_by(MonthlyWorkforcePlan.month_start.desc())))
@@ -498,14 +549,14 @@ class PlanningViewModel:
         plan = self.db.get(MonthlyWorkforcePlan, plan_id)
         if not plan:
             raise NotFoundError("Kế hoạch tháng không tồn tại")
-        self._assert_module_scope(actor, self.db.get(AnnualOperatingPlan, plan.annual_plan_id).module_id)
+        self.assert_annual_read_scope(actor, plan.annual_plan_id)
         return list(self.db.scalars(select(MonthlyPlanDay).where(MonthlyPlanDay.plan_id == plan_id).order_by(MonthlyPlanDay.work_date)))
 
     def monthly_requirements(self, actor: User, plan_id: UUID) -> list[MonthlyStaffingRequirement]:
         plan = self.db.get(MonthlyWorkforcePlan, plan_id)
         if not plan:
             raise NotFoundError("Monthly plan not found")
-        self._assert_module_scope(actor, self.db.get(AnnualOperatingPlan, plan.annual_plan_id).module_id)
+        self.assert_annual_read_scope(actor, plan.annual_plan_id)
         return list(self.db.scalars(select(MonthlyStaffingRequirement).where(
             MonthlyStaffingRequirement.plan_id == plan_id,
         ).order_by(MonthlyStaffingRequirement.work_date)))
@@ -649,12 +700,15 @@ class PlanningViewModel:
         self.db.refresh(plan)
         return plan
 
-    def generate_week_from_monthly(self, payload: GenerateWeekFromMonthly) -> dict:
+    def generate_week_from_monthly(self, actor: User, payload: GenerateWeekFromMonthly) -> dict:
         if payload.week_start.weekday() != 0:
             raise BusinessRuleError("BR01", "Week must start on Monday")
         annual = self.db.get(AnnualOperatingPlan, payload.annual_plan_id)
         if not annual or annual.status == "ARCHIVED":
             raise NotFoundError("Annual plan not found")
+        self._assert_module_scope(actor, annual.module_id)
+        if annual.status != "ACTIVE":
+            raise BusinessRuleError("ERR_ANNUAL_NOT_ACTIVE", "Cần công bố kế hoạch năm trước khi sinh tuần.")
         self.db.execute(select(func.pg_advisory_xact_lock(59601, payload.week_start.toordinal())))
         published = self.db.scalar(select(ScheduleVersion).where(
             ScheduleVersion.week_start == payload.week_start,
@@ -677,6 +731,8 @@ class PlanningViewModel:
         )))
         if len(plans) != len(months):
             raise BusinessRuleError("ERR_MONTH_MISSING", "Create monthly plans for every month touched by this week")
+        if any(p.status != "ACTIVE" for p in plans):
+            raise BusinessRuleError("ERR_MONTH_NOT_ACTIVE", "Cần công bố tất cả kế hoạch tháng nguồn trước khi sinh tuần.")
         if any(p.source_annual_revision != self.db.get(AnnualOperatingPlan, p.annual_plan_id).revision for p in plans):
             raise ConflictError("A monthly plan is stale because the annual plan changed")
         plan_by_month = {p.month_start: p for p in plans}

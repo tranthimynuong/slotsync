@@ -18,6 +18,7 @@ from app.scheduling.validator import (
     compute_ot_slices,
     has_approved_leave_conflict,
     is_employee_capable,
+    is_employee_employed,
     is_module_allowed,
 )
 
@@ -139,7 +140,12 @@ class CPSATSolver:
                         continue
 
                     # BR02: Capability & approved leave eligibility
-                    if not is_module_allowed(emp, shift_map[d.shift_id]) or not is_employee_capable(emp, req_caps, seg_s, seg_e) or has_approved_leave_conflict(emp, seg_s, seg_e):
+                    if (
+                        not is_employee_employed(emp, seg_s, seg_e)
+                        or not is_module_allowed(emp, shift_map[d.shift_id])
+                        or not is_employee_capable(emp, req_caps, seg_s, seg_e)
+                        or has_approved_leave_conflict(emp, seg_s, seg_e)
+                    ):
                         model.Add(var == 0)
                         continue
 

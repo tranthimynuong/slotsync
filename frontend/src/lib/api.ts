@@ -673,6 +673,8 @@ export const api = {
   decideOvertimeRegistration: (id: string, approved: boolean, note?: string) =>
     rawRequest<OvertimeRegistration>("POST", `/planning/overtime-registrations/${id}/decision`, { body: { approved, note } }),
   transferProposals: () => rawRequest<TransferProposal[]>("GET", "/transfer-proposals"),
+  createTransferProposal: (body: { employee_id: string; target_shift_id: string; source_shift_id?: string | null; position_id: string; segment_no?: number | null; reason?: string }) =>
+    rawRequest<TransferProposal>("POST", "/transfer-proposals", { body }),
   decideTransferProposal: (id: string, approved: boolean, note?: string) =>
     rawRequest<TransferProposal>("PATCH", `/transfer-proposals/${id}`, { body: { decision: approved ? "APPROVED" : "REJECTED", review_note: note } }),
   // ---- Auth ----
@@ -1928,11 +1930,16 @@ export const api = {
   configureAttendanceGeofence: (body: Omit<AttendanceGeofence, "id" | "is_active">) =>
     rawRequest<AttendanceGeofence>("PUT", "/attendance/geofence", { body }),
   myAttendanceEvents: () => rawRequest<AttendancePunchEvent[]>("GET", "/attendance/events"),
-  attendancePunch: (body: { event_type: "CHECK_IN" | "CHECK_OUT"; latitude: number; longitude: number; accuracy_m: number }) =>
-    rawRequest<AttendancePunchEvent>("POST", "/attendance/me/punch", { body }),
+  attendancePunch: (body: {
+    event_type: "CHECK_IN" | "CHECK_OUT";
+    latitude: number;
+    longitude: number;
+    accuracy_m: number;
+    idempotency_key?: string;
+  }) => rawRequest<AttendancePunchEvent>("POST", "/attendance/me/punch", { body }),
 
-  confirmAttendanceEntry: (entryId: string) =>
-    rawRequest<AttendanceEntry>("POST", `/attendance/entries/${entryId}/confirm`),
+  confirmAttendanceEntry: (entryId: string, body?: { note?: string; approve_ot?: boolean }) =>
+    rawRequest<AttendanceEntry>("POST", `/attendance/entries/${entryId}/confirm`, body ? { body } : undefined),
 
   listAttendanceAdjustments: () => rawRequest<AttendanceAdjustment[]>("GET", "/attendance/adjustments"),
 
@@ -1940,12 +1947,25 @@ export const api = {
     work_date: string;
     requested_check_in?: string;
     requested_check_out?: string;
+    explanation_only?: boolean;
     reason: string;
     entry_id?: string;
   }) => rawRequest<AttendanceAdjustment>("POST", "/attendance/adjustments", { body }),
 
   decideAttendanceAdjustment: (id: string, approved: boolean, note?: string) =>
     rawRequest<AttendanceAdjustment>("POST", `/attendance/adjustments/${id}/decision`, { body: { approved, note } }),
+
+  listTimesheetPeriodHistory: (periodId: string) =>
+    rawRequest<TimesheetPeriodHistory[]>("GET", `/attendance/periods/${periodId}/history`),
+
+  submitTimesheetReview: (periodId: string, revision: number, note?: string) =>
+    rawRequest<TimesheetPeriod>("POST", `/attendance/periods/${periodId}/review`, { body: { revision, note } }),
+
+  returnTimesheetPeriod: (periodId: string, revision: number, reason: string) =>
+    rawRequest<TimesheetPeriod>("POST", `/attendance/periods/${periodId}/return`, { body: { revision, reason } }),
+
+  approveTimesheetPeriod: (periodId: string, revision: number, note?: string) =>
+    rawRequest<TimesheetPeriod>("POST", `/attendance/periods/${periodId}/approve`, { body: { revision, note } }),
 
   lockTimesheetPeriod: (periodId: string, revision: number, note?: string) =>
     rawRequest<TimesheetPeriod>("POST", `/attendance/periods/${periodId}/lock`, { body: { revision, note } }),
@@ -2004,10 +2024,27 @@ export interface WeeklyCutoff {
 export interface TimesheetPeriod {
   id: string;
   period_month: string;
-  status: "OPEN" | "REVIEW" | "LOCKED";
+  status: "OPEN" | "REVIEW" | "APPROVED" | "LOCKED";
   revision: number;
+  submitted_by: string | null;
+  submitted_at: string | null;
+  approved_by: string | null;
+  approved_at: string | null;
+  return_reason: string | null;
+  locked_by: string | null;
   locked_at: string | null;
   note: string | null;
+}
+
+export interface TimesheetPeriodHistory {
+  id: string;
+  period_id: string;
+  action: string;
+  from_status: string | null;
+  to_status: string;
+  actor_user_id: string | null;
+  note: string | null;
+  created_at: string;
 }
 
 export interface AttendanceGeofence {
@@ -2032,8 +2069,12 @@ export interface AttendanceEntry {
   period_id: string;
   employee_id: string;
   work_date: string;
+  shift_id: string | null;
+  assignment_id: string | null;
   check_in_at: string | null;
   check_out_at: string | null;
+  scheduled_start_at: string | null;
+  scheduled_end_at: string | null;
   scheduled_minutes: number;
   break_minutes: number;
   actual_worked_minutes: number;
@@ -2045,10 +2086,18 @@ export interface AttendanceEntry {
   ot_night_weekday_minutes: number;
   ot_night_weekend_minutes: number;
   ot_night_holiday_minutes: number;
+  pending_ot_minutes: number;
+  ot_approved: boolean;
+  ot_confirmed_by_id: string | null;
+  paid_leave_minutes: number;
+  unpaid_leave_minutes: number;
   late_minutes: number;
   early_leave_minutes: number;
   anomaly_code: string | null;
   anomaly_resolved: boolean;
+  resolution_note: string | null;
+  confirmed_by_lead_id: string | null;
+  confirmed_by_manager_id: string | null;
 }
 
 export interface TimesheetLine {
@@ -2067,6 +2116,7 @@ export interface TimesheetLine {
   ot_night_weekday_minutes: number;
   ot_night_weekend_minutes: number;
   ot_night_holiday_minutes: number;
+  pending_ot_minutes: number;
   late_minutes: number;
   early_leave_minutes: number;
   unresolved_anomalies: number;
@@ -2075,12 +2125,17 @@ export interface TimesheetLine {
 export interface AttendanceAdjustment {
   id: string;
   entry_id: string | null;
+  period_id: string | null;
   employee_id: string;
   work_date: string;
   requested_check_in: string | null;
   requested_check_out: string | null;
   reason: string;
   status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
+  is_post_lock: boolean;
+  delta_regular_minutes: number;
+  delta_ot_minutes: number;
+  applied_period_id: string | null;
   review_note: string | null;
   created_at: string;
 }

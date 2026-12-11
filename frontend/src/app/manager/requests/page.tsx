@@ -6,7 +6,8 @@ import { api, type OvertimeRegistration, type TransferProposal } from "@/lib/api
 import { useAuth } from "@/lib/auth";
 import { hasPermission } from "@/lib/rbac";
 import { ErrorPanel, LoadingPanel } from "@/components/ui";
-import type { Employee, Position } from "@/lib/types";
+import { addDays, weekStartOf } from "@/lib/time";
+import type { Employee, Position, Shift } from "@/lib/types";
 
 type Tab = "leave" | "overtime" | "transfer";
 
@@ -15,6 +16,7 @@ export default function WorkforceRequestsPage() {
   const canDecideOt = hasPermission(user, "overtime.decide");
   const canReadTransfer = hasPermission(user, "transfer.read");
   const canDecideTransfer = hasPermission(user, "transfer.decide");
+  const canProposeTransfer = hasPermission(user, "transfer.propose");
 
   const tabs = useMemo(() => {
     const items: Array<[Tab, string]> = [];
@@ -29,6 +31,14 @@ export default function WorkforceRequestsPage() {
   const [transfers, setTransfers] = useState<TransferProposal[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
+  const [proposalWeek, setProposalWeek] = useState(() => weekStartOf(new Date()));
+  const [proposalShifts, setProposalShifts] = useState<Shift[]>([]);
+  const [proposalEmployee, setProposalEmployee] = useState("");
+  const [proposalShift, setProposalShift] = useState("");
+  const [proposalSource, setProposalSource] = useState("");
+  const [proposalPosition, setProposalPosition] = useState("");
+  const [proposalSegment, setProposalSegment] = useState("");
+  const [proposalReason, setProposalReason] = useState("");
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -43,6 +53,12 @@ export default function WorkforceRequestsPage() {
     Promise.all([api.employees(), api.positions()]).then(([e, p]) => { setEmployees(e.items); setPositions(p.items); })
       .catch((e) => setError((e as Error).message));
   }, []);
+
+  useEffect(() => {
+    if (!canProposeTransfer) return;
+    api.shifts(proposalWeek).then((result) => setProposalShifts(result.items))
+      .catch((e) => setError((e as Error).message));
+  }, [canProposeTransfer, proposalWeek]);
 
   useEffect(() => {
     if (tab === "leave") return;
@@ -69,6 +85,26 @@ export default function WorkforceRequestsPage() {
     finally { setBusy(""); }
   };
 
+  const createProposal = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!proposalEmployee || !proposalShift || !proposalPosition) return;
+    setBusy("create-transfer"); setError("");
+    try {
+      const row = await api.createTransferProposal({
+        employee_id: proposalEmployee,
+        target_shift_id: proposalShift,
+        source_shift_id: proposalSource || null,
+        position_id: proposalPosition,
+        segment_no: proposalSegment ? Number(proposalSegment) : null,
+        reason: proposalReason.trim() || undefined,
+      });
+      setTransfers((current) => [row, ...current]);
+      setProposalReason("");
+      setProposalSource("");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(""); }
+  };
+
   const employeeName = (id: string) => employees.find((item) => item.id === id)?.name ?? "Nhân viên";
   const positionName = (id: string) => positions.find((item) => item.id === id)?.name ?? "Vị trí";
 
@@ -78,6 +114,19 @@ export default function WorkforceRequestsPage() {
     {tabs.length > 1 && <nav className="requests-tabs" aria-label="Loại yêu cầu">{tabs.map(([key, label]) => <button key={key} className={tab === key ? "active" : ""} aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key)}>{label}</button>)}</nav>}
     {tab === "leave" ? <LeavePage /> : <>
       <div className="page-head"><div><div className="page-eyebrow">Yêu cầu nhân sự</div><h1 className="page-title">{tab === "overtime" ? "Đăng ký tăng ca" : "Đề xuất điều chuyển"}</h1></div></div>
+      {tab === "transfer" && canProposeTransfer && <form className="panel" onSubmit={createProposal} style={{ padding: 18, marginBottom: 18, display: "grid", gap: 12 }}>
+        <h2 className="panel-title">Gửi đề xuất hỗ trợ</h2>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}><button type="button" className="btn btn--secondary btn--sm" onClick={() => setProposalWeek(addDays(proposalWeek, -7))}>Tuần trước</button><strong>{proposalWeek}</strong><button type="button" className="btn btn--secondary btn--sm" onClick={() => setProposalWeek(addDays(proposalWeek, 7))}>Tuần sau</button></div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 10 }}>
+          <label className="field"><span className="field__label">Nhân viên trong tổ</span><select className="select" required value={proposalEmployee} onChange={(e) => setProposalEmployee(e.target.value)}><option value="">Chọn nhân viên</option>{employees.filter((e) => e.active).map((e) => <option key={e.id} value={e.id}>{e.name} · {e.code}</option>)}</select></label>
+          <label className="field"><span className="field__label">Ca cần hỗ trợ</span><select className="select" required value={proposalShift} onChange={(e) => setProposalShift(e.target.value)}><option value="">Chọn ca</option>{proposalShifts.map((s) => <option key={s.id} value={s.id}>{new Date(s.starts_at).toLocaleString("vi-VN")} · {s.code}</option>)}</select></label>
+          <label className="field"><span className="field__label">Vị trí</span><select className="select" required value={proposalPosition} onChange={(e) => setProposalPosition(e.target.value)}><option value="">Chọn vị trí</option>{positions.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+          <label className="field"><span className="field__label">Đoạn ca</span><select className="select" value={proposalSegment} onChange={(e) => setProposalSegment(e.target.value)}><option value="">Cả ca</option><option value="1">Đoạn 1</option><option value="2">Đoạn 2</option></select></label>
+          <label className="field"><span className="field__label">Ca nguồn (nếu có)</span><select className="select" value={proposalSource} onChange={(e) => setProposalSource(e.target.value)}><option value="">Không rút từ ca khác</option>{proposalShifts.filter((s) => s.id !== proposalShift).map((s) => <option key={s.id} value={s.id}>{new Date(s.starts_at).toLocaleString("vi-VN")} · {s.code}</option>)}</select></label>
+        </div>
+        <label className="field"><span className="field__label">Lý do</span><textarea className="input" maxLength={500} value={proposalReason} onChange={(e) => setProposalReason(e.target.value)} /></label>
+        <div><button className="btn btn--primary" type="submit" disabled={busy === "create-transfer" || !proposalEmployee || !proposalShift || !proposalPosition}>Gửi đề xuất</button></div>
+      </form>}
       {error && <ErrorPanel message={error} />}
       {loading ? <LoadingPanel rows={4} /> : <div className="panel"><table className="requests-table"><thead><tr><th>Thời điểm</th><th>Nhân viên</th><th>Ca</th><th>Trạng thái</th>{showActionCol && <th>Xử lý</th>}</tr></thead><tbody>
         {tab === "overtime" ? ot.map((item) => <tr key={item.id}><td>{new Date(item.start_at).toLocaleString("vi-VN")}</td><td>{employeeName(item.employee_id)}</td><td>Nửa {item.segment_no} · {positionName(item.position_id)}</td><td>{item.status === "EXCEPTION" ? "Ngoại lệ sau hạn" : item.status}</td>{showActionCol && <td>{["PENDING", "EXCEPTION"].includes(item.status) && <><button disabled={busy === item.id} onClick={() => decideOt(item.id, true)}>Duyệt</button><button disabled={busy === item.id} onClick={() => decideOt(item.id, false)}>Từ chối</button></>}</td>}</tr>) : transfers.map((item) => <tr key={item.id}><td>{new Date(item.created_at).toLocaleString("vi-VN")}</td><td>{employeeName(item.employee_id)}</td><td>{item.target_start_at ? new Date(item.target_start_at).toLocaleString("vi-VN") : "Ca đã thay đổi"} · {positionName(item.position_id)}</td><td>{item.status}</td>{showActionCol && <td>{item.status === "PENDING" && <><button disabled={busy === item.id} onClick={() => decideTransfer(item.id, true)}>Duyệt</button><button disabled={busy === item.id} onClick={() => decideTransfer(item.id, false)}>Từ chối</button></>}</td>}</tr>)}

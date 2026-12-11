@@ -12,27 +12,37 @@ from decimal import Decimal
 
 from sqlalchemy import select, text
 
-from app.core.database import SessionLocal
+from app.core.database import maintenance_session_factory
 from app.core.deps import RequestMeta
 from app.core.security import hash_password
 from app.core.time import VN_TZ
-from app.models.enums import EmployeeStatus, OptimizationStatus, ScheduleReadiness, ScheduleStatus, UserRole
+from app.models.enums import (
+    EmployeeStatus,
+    OptimizationStatus,
+    ScheduleReadiness,
+    ScheduleStatus,
+    UserRole,
+)
 from app.models.hr import Capability, Employee, EmployeeCapability, Position, Team
 from app.models.identity import User
-from app.models.payroll import CompensationTerm, EmploymentTerm
+from app.models.payroll import AttendanceEvent, CompensationTerm, EmploymentTerm, TimesheetPeriod
 from app.models.planning import AnnualOperatingPlan, EmployeeModule, Module, MonthlyWorkforcePlan
-from app.models.payroll import AttendanceEvent, TimesheetPeriod
 from app.models.scheduling import Assignment, ScheduleVersion
+from app.schemas.attendance import TimesheetPeriodCreate
 from app.schemas.hr import WorkPlanGenerateRequest
 from app.schemas.planning import (
-    AnnualPlanCreate, AnnualRuleCreate, AnnualStaffingRuleCreate, GenerateWeekFromMonthly,
-    MonthlyPlanCreate, PlanPublishRequest, PlanSubmitReviewRequest,
+    AnnualPlanCreate,
+    AnnualRuleCreate,
+    AnnualStaffingRuleCreate,
+    GenerateWeekFromMonthly,
+    MonthlyPlanCreate,
+    PlanPublishRequest,
+    PlanSubmitReviewRequest,
 )
-from app.schemas.attendance import TimesheetPeriodCreate
 from app.schemas.scheduling import OptimizationRunCreate, SchedulePublishRequest
 from app.schemas.shifts import GenerateWeekShiftsRequest
-from app.viewmodels.hr_vm import HRViewModel
 from app.viewmodels.attendance_vm import AttendanceViewModel
+from app.viewmodels.hr_vm import HRViewModel
 from app.viewmodels.planning_vm import PlanningViewModel
 from app.viewmodels.schedule_vm import ScheduleViewModel
 from app.viewmodels.shift_vm import ShiftViewModel
@@ -60,10 +70,10 @@ TEAM_COMPOSITION = [
 
 def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
     meta = RequestMeta(request_id="seed-baseline", ip_address=None, user_agent="seed", idempotency_key=None)
-    with SessionLocal() as db:
+    with maintenance_session_factory()() as db:
         if year_2026 or year_2027:
             migration = db.scalar(text("SELECT version_num FROM public.alembic_version LIMIT 1"))
-            if migration != "0007_attendance_demo_source":
+            if migration != "0010_rls_personal_side_effects":
                 raise RuntimeError("Apply the latest Alembic migration before seeding annual schedules and attendance.")
         if year_2026:
             demo_codes = {f"NV{index:03d}" for index in range(1, 31)}
@@ -472,6 +482,7 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
                     raise RuntimeError(f"2026 week {week} already has a {existing_draft.status} version; review it before seeding.")
                 for annual in annuals:
                     planning_vm.generate_week_from_monthly(
+                        users_by_email["manager@slotsync.vn"],
                         GenerateWeekFromMonthly(annual_plan_id=annual.id, week_start=week),
                     )
                 if not hr_vm.list_work_plans(hr_user, week_start=week):

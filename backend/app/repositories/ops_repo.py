@@ -3,7 +3,7 @@ from datetime import date, timedelta
 from hashlib import sha256
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.errors import ConflictError
@@ -15,9 +15,7 @@ from app.models.enums import (
     OTRequestStatus,
     ProposalStatus,
     ScheduleStatus,
-    UserRole,
 )
-from app.models.identity import User
 from app.models.operations import (
     AuditLog,
     IdempotencyKey,
@@ -190,17 +188,11 @@ class OperationsRepository:
         body: str,
         payload: dict | None = None,
     ) -> list[Notification]:
-        admins = self.db.scalars(
-            select(User).where(
-                User.role == UserRole.ADMIN,
-                User.is_active.is_(True),
-                User.locked_at.is_(None),
-            )
-        ).all()
+        admin_ids = self.db.scalars(text("SELECT slotsync.active_admin_ids()")).all()
         created: list[Notification] = []
-        for admin in admins:
+        for admin_id in admin_ids:
             notif = Notification(
-                user_id=admin.id,
+                user_id=admin_id,
                 type=notif_type,
                 title=title,
                 body=body,
@@ -210,6 +202,14 @@ class OperationsRepository:
             created.append(notif)
         self.db.flush()
         return created
+
+    def notify_managers(self, *, notif_type: str, title: str, body: str, payload: dict | None = None) -> list[Notification]:
+        # The helper returns IDs only; employees cannot read other users/password hashes.
+        ids = self.db.scalars(text("SELECT slotsync.active_manager_ids()")).all()
+        rows = [Notification(user_id=uid, type=notif_type, title=title, body=body, payload=payload or {}) for uid in ids]
+        self.db.add_all(rows)
+        self.db.flush()
+        return rows
 
     # ---- Audit Logs (Append-Only) ----
     def add_audit_log(self, log: AuditLog) -> AuditLog:

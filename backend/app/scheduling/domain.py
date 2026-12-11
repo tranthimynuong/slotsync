@@ -38,6 +38,8 @@ class EmployeeSpec:
     emp_code: str
     full_name: str
     team_id: UUID
+    effective_from: datetime | None = None
+    effective_to: datetime | None = None
     allowed_modules: tuple[ModuleWindow, ...] = ()
     capabilities: tuple[CapabilityWindow, ...] = ()
     work_plan_intervals: tuple[tuple[datetime, datetime], ...] = ()

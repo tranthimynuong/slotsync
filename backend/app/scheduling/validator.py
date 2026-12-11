@@ -22,6 +22,15 @@ from app.scheduling.domain import (
 )
 
 
+def is_employee_employed(emp: EmployeeSpec, start_at: datetime, end_at: datetime) -> bool:
+    """Employee must be within [effective_from, effective_to] for the full assignment interval."""
+    if emp.effective_from is not None and start_at < emp.effective_from:
+        return False
+    if emp.effective_to is not None and end_at > emp.effective_to:
+        return False
+    return True
+
+
 def is_module_allowed(emp: EmployeeSpec, shift: ShiftSpec) -> bool:
     if shift.module_id is None:
         return True
@@ -121,6 +130,14 @@ class RuleValidator:
                 )
                 continue
 
+            if not is_employee_employed(emp, asgn.start_at, asgn.end_at):
+                violations.append(
+                    RuleViolation(
+                        code="BR02",
+                        message="Nhân viên chưa vào làm hoặc đã nghỉ việc tại thời điểm ca.",
+                        details={"employee_id": str(asgn.employee_id), "shift_id": str(asgn.shift_id)},
+                    )
+                )
             if not is_module_allowed(emp, shift):
                 violations.append(RuleViolation(
                     code="BR02", message="Nhân viên không được phép làm tại module của ca.",

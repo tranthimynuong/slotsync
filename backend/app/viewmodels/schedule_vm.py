@@ -2,23 +2,24 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy.orm import Session
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.deps import RequestMeta
-from app.core.errors import BusinessRuleError, ConflictError, NotFoundError
+from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
 from app.core.time import VN_TZ, now_utc, rotation_team_code, segment_bounds, week_bounds_utc
 from app.models.enums import (
     AuditScope,
     EmployeeStatus,
     LeaveStatus,
+    LeaveType,
     OptimizationMode,
     OptimizationStatus,
-    PreferenceType,
     OTLedgerSource,
     OTLedgerStatus,
     OTRequestStatus,
+    PreferenceType,
     ScheduleReadiness,
     ScheduleStatus,
     SolverAlgorithm,
@@ -26,9 +27,15 @@ from app.models.enums import (
     UserRole,
 )
 from app.models.identity import User
-from app.models.planning import AnnualOperatingPlan, AnnualPlanRule, EmployeeModule, MonthlyWorkforcePlan, OvertimeRegistration
-from app.models.shifts import RotationConfig
 from app.models.operations import AuditLog, Notification, OvertimeLedger, OvertimeRequest
+from app.models.planning import (
+    AnnualOperatingPlan,
+    AnnualPlanRule,
+    EmployeeModule,
+    Module,
+    MonthlyWorkforcePlan,
+    OvertimeRegistration,
+)
 from app.models.scheduling import (
     Assignment,
     OptimizationRun,
@@ -37,6 +44,7 @@ from app.models.scheduling import (
     ScheduleShortage,
     ScheduleVersion,
 )
+from app.models.shifts import RotationConfig, ShiftInstance
 from app.repositories.hr_repo import HRRepository
 from app.repositories.ops_repo import OperationsRepository
 from app.repositories.request_repo import RequestRepository
@@ -75,6 +83,23 @@ from app.schemas.scheduling import (
 
 
 class ScheduleViewModel:
+    def assert_week_scope(self, actor: User, week_start: date) -> None:
+        """A weekly version is atomic: a lead may mutate it only if every module is theirs."""
+        if actor.role == UserRole.MANAGER:
+            return
+        if actor.role != UserRole.SHIFT_LEAD:
+            raise ForbiddenError()
+        module_ids = set(self.db.scalars(select(ShiftInstance.module_id).where(ShiftInstance.week_start == week_start)))
+        owned = set(self.db.scalars(select(Module.id).where(Module.shift_lead_user_id == actor.id, Module.is_active.is_(True))))
+        if not module_ids or None in module_ids or not module_ids <= owned:
+            raise ForbiddenError("Lịch tuần gồm module ngoài phạm vi được giao; cần MANAGER xử lý lịch liên module.")
+
+    def assert_version_scope(self, actor: User, version_id: UUID) -> None:
+        version = self.sched_repo.get_schedule_version(version_id)
+        if version is None:
+            raise NotFoundError("Không tìm thấy phiên bản lịch.")
+        self.assert_week_scope(actor, version.week_start)
+
     def __init__(self, db: Session) -> None:
         self.db = db
         self.hr_repo = HRRepository(db)
@@ -176,6 +201,8 @@ class ScheduleViewModel:
                 emp_code=e.emp_code,
                 full_name=e.full_name,
                 team_id=e.team_id,
+                effective_from=e.effective_from,
+                effective_to=e.effective_to,
                 allowed_modules=tuple(modules_by_emp.get(e.id, [])),
                 capabilities=tuple(
                     CapabilityWindow(
@@ -315,9 +342,22 @@ class ScheduleViewModel:
         actor: User,
         payload: OptimizationRunCreate,
         meta: RequestMeta,
+        *,
+        emergency_leave_trigger: bool = False,
     ) -> OptimizationRun:
+        if emergency_leave_trigger:
+            leave = self.req_repo.get_leave_request(payload.leave_request_id) if payload.leave_request_id else None
+            employee = self.hr_repo.get_employee_by_user(actor.id)
+            week_start_at, week_end_at = week_bounds_utc(payload.week_start)
+            if (leave is None or employee is None or leave.employee_id != employee.id
+                    or leave.leave_type != LeaveType.EMERGENCY or leave.status != LeaveStatus.APPROVED
+                    or payload.mode != OptimizationMode.REPLAN
+                    or leave.start_at >= week_end_at or leave.end_at <= week_start_at):
+                raise ForbiddenError("Chỉ đơn nghỉ khẩn cấp đã ghi nhận mới được tự động tái lập lịch.")
+        else:
+            self.assert_week_scope(actor, payload.week_start)
         request_hash = compute_data_fingerprint(payload.model_dump(mode="json"))
-        previous = self.ops_repo.find_idempotency(actor.id, "optimization-runs", meta.idempotency_key, request_hash)
+        previous = None if emergency_leave_trigger else self.ops_repo.find_idempotency(actor.id, "optimization-runs", meta.idempotency_key, request_hash)
         if previous:
             run = self.sched_repo.get_optimization_run(UUID(previous.response_body["run_id"]))
             if run is None:
@@ -372,7 +412,8 @@ class ScheduleViewModel:
             requested_by=actor.id,
         )
         self.sched_repo.add_optimization_run(run)
-        self.ops_repo.save_idempotency(actor.id, "optimization-runs", meta.idempotency_key, request_hash, 202, {"run_id": str(run.id)})
+        if not emergency_leave_trigger:
+            self.ops_repo.save_idempotency(actor.id, "optimization-runs", meta.idempotency_key, request_hash, 202, {"run_id": str(run.id)})
         self.ops_repo.add_audit_log(
             AuditLog(
                 actor_user_id=actor.id,
@@ -433,7 +474,10 @@ class ScheduleViewModel:
             snapshot = deserialize_snapshot(run.input_snapshot["snapshot"])
 
             if run.algorithm == SolverAlgorithm.GREEDY:
-                result = GreedySolver().solve(snapshot)
+                result = GreedySolver().solve(
+                    snapshot,
+                    time_limit_seconds=run.input_snapshot.get("solver", {}).get("time_limit_seconds", self.settings.solver_time_limit_seconds),
+                )
             else:
                 result = CPSATSolver().solve(
                     snapshot,
@@ -552,7 +596,38 @@ class ScheduleViewModel:
     def list_optimization_runs(self, limit: int = 100) -> list[OptimizationRun]:
         return self.sched_repo.list_optimization_runs(limit=limit)
 
+    def list_runs_for_actor(self, actor: User, limit: int = 100):
+        runs = self.list_optimization_runs(limit)
+        if actor.role != UserRole.SHIFT_LEAD:
+            return runs
+        scoped = []
+        for run in runs:
+            try:
+                self.assert_week_scope(actor, run.week_start)
+                scoped.append(run)
+            except ForbiddenError:
+                continue
+        return scoped
+
+    def list_schedules_for_actor(self, actor: User, week_start: date | None = None):
+        rows = self.list_schedules(week_start)
+        if actor.role in {UserRole.SHIFT_LEAD, UserRole.TEAM_LEAD}:
+            rows = [self.get_schedule(actor, row.id) for row in rows]
+            rows = [row for row in rows if row.assignment_count or
+                    (actor.role == UserRole.SHIFT_LEAD and row.shortage_count)]
+        return rows
+
+    def diff_for_actor(self, actor: User, version_id: UUID, compare_to: UUID):
+        result = self.diff_schedules(version_id, compare_to)
+        if actor.role in {UserRole.SHIFT_LEAD, UserRole.TEAM_LEAD}:
+            allowed = {(a.employee_id, a.shift_id) for key in (version_id, compare_to)
+                       for a in self.get_schedule(actor, key).assignments}
+            result.items = [item for item in result.items if (item.employee_id, item.shift_id) in allowed]
+            result.changed_count = len(result.items)
+        return result
+
     def delete_draft(self, actor: User, version_id: UUID, meta: RequestMeta) -> None:
+        self.assert_version_scope(actor, version_id)
         ver = self.sched_repo.get_schedule_version(version_id, for_update=True)
         if ver is None:
             raise NotFoundError("Không tìm thấy phiên bản lịch.")
@@ -781,12 +856,22 @@ class ScheduleViewModel:
         if ver is None:
             raise NotFoundError("Không tìm thấy phiên bản lịch.")
         detail = ScheduleVersionDetailOut.model_validate(ver)
+        if actor.role == UserRole.SHIFT_LEAD:
+            owned = set(self.db.scalars(select(Module.id).where(Module.shift_lead_user_id == actor.id, Module.is_active.is_(True))))
+            shifts = set(self.db.scalars(select(ShiftInstance.id).where(ShiftInstance.module_id.in_(owned))))
+            detail.assignments = [a for a in detail.assignments if a.shift_id in shifts]
+            detail.shortages = [s for s in detail.shortages if s.shift_id in shifts]
+            detail.assignment_count = len(detail.assignments)
+            detail.shortage_count = len(detail.shortages)
         if actor.role == UserRole.TEAM_LEAD:
             team_ids = {t.id for t in self.hr_repo.get_teams_by_lead(actor.id)}
             detail.assignments = [
                 a for a in detail.assignments if a.home_team_id in team_ids or a.assigned_team_id in team_ids
             ]
             detail.assignment_count = len(detail.assignments)
+            visible_shifts = {a.shift_id for a in detail.assignments}
+            detail.shortages = [s for s in detail.shortages if s.shift_id in visible_shifts]
+            detail.shortage_count = len(detail.shortages)
         return detail
 
     def get_my_published_schedule(self, actor: User, week_start: date) -> list[Assignment]:
@@ -805,6 +890,7 @@ class ScheduleViewModel:
         payload: AssignmentPatchRequest,
         meta: RequestMeta,
     ) -> ScheduleValidationOut:
+        self.assert_version_scope(actor, version_id)
         ver = self.sched_repo.get_schedule_version(version_id, for_update=True)
         if ver is None:
             raise NotFoundError("Không tìm thấy phiên bản lịch.")
@@ -842,6 +928,7 @@ class ScheduleViewModel:
             )
             new_asgn = Assignment(
                 version_id=ver.id,
+                module_id=shift.module_id,
                 employee_id=emp.id,
                 shift_id=shift.id,
                 position_id=item.position_id,
@@ -864,7 +951,13 @@ class ScheduleViewModel:
 
         snapshot, rv, current_fp = self._build_version_snapshot(ver)
         emp_spec_map = {e.id: e for e in snapshot.employees}
+        shift_spec_map = {s.id: s for s in snapshot.shifts}
         for a in ver.assignments:
+            sh_spec = shift_spec_map.get(a.shift_id)
+            if sh_spec is not None:
+                a.module_id = sh_spec.module_id
+                if sh_spec.expected_team_id is not None:
+                    a.assigned_team_id = sh_spec.expected_team_id
             if a.employee_id in emp_spec_map:
                 ot_m, _ = compute_ot_slices(emp_spec_map[a.employee_id], a.start_at, a.end_at)
                 a.overtime_minutes = ot_m
@@ -908,6 +1001,7 @@ class ScheduleViewModel:
     def submit_review(
         self, actor: User, version_id: UUID, payload: SchedulePublishRequest, meta: RequestMeta,
     ) -> ScheduleVersion:
+        self.assert_version_scope(actor, version_id)
         ver = self.sched_repo.get_schedule_version(version_id, for_update=True)
         if ver is None:
             raise NotFoundError("Không tìm thấy phiên bản lịch.")

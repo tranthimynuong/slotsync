@@ -70,6 +70,12 @@ class AttendanceEvent(Base, UUIDMixin, CreatedAtMixin):
     source: Mapped[str] = mapped_column(Text, nullable=False, default="HR_MANUAL")
     external_event_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     device_code: Mapped[str | None] = mapped_column(Text, nullable=True)
+    shift_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.shift_instances.id", ondelete="SET NULL"), nullable=True
+    )
+    module_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.modules.id", ondelete="SET NULL"), nullable=True
+    )
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     raw_payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     created_by: Mapped[UUID | None] = mapped_column(
@@ -94,8 +100,17 @@ class TimesheetPeriod(Base, UUIDMixin, TimestampMixin):
     __tablename__ = "timesheet_periods"
 
     period_month: Mapped[date] = mapped_column(Date, nullable=False, unique=True)
-    status: Mapped[str] = mapped_column(Text, nullable=False, default="OPEN")  # OPEN | REVIEW | LOCKED
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="OPEN")  # OPEN | REVIEW | APPROVED | LOCKED
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    submitted_by: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
+    )
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    approved_by: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    return_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     locked_by: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
     )
@@ -104,6 +119,21 @@ class TimesheetPeriod(Base, UUIDMixin, TimestampMixin):
     created_by: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
     )
+
+
+class TimesheetPeriodHistory(Base, UUIDMixin, CreatedAtMixin):
+    __tablename__ = "timesheet_period_history"
+
+    period_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.timesheet_periods.id", ondelete="CASCADE"), nullable=False
+    )
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    from_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    to_status: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_user_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
+    )
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class AttendanceEntry(Base, UUIDMixin, TimestampMixin):
@@ -130,6 +160,8 @@ class AttendanceEntry(Base, UUIDMixin, TimestampMixin):
     )
     check_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     check_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    scheduled_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    scheduled_end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     scheduled_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     break_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     actual_worked_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -141,12 +173,19 @@ class AttendanceEntry(Base, UUIDMixin, TimestampMixin):
     ot_night_weekday_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     ot_night_weekend_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     ot_night_holiday_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pending_ot_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    ot_approved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    ot_confirmed_by_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
+    )
+    ot_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     paid_leave_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     unpaid_leave_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     late_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     early_leave_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     anomaly_code: Mapped[str | None] = mapped_column(Text, nullable=True)
     anomaly_resolved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    resolution_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     confirmed_by_lead_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
     )
@@ -163,6 +202,15 @@ class AttendanceAdjustment(Base, UUIDMixin, TimestampMixin):
     entry_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.attendance_entries.id", ondelete="SET NULL"), nullable=True
     )
+    period_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.timesheet_periods.id", ondelete="RESTRICT"), nullable=True
+    )
+    shift_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.shift_instances.id", ondelete="SET NULL"), nullable=True
+    )
+    module_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.modules.id", ondelete="SET NULL"), nullable=True
+    )
     employee_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.employees.id", ondelete="RESTRICT"), nullable=False
     )
@@ -171,6 +219,13 @@ class AttendanceAdjustment(Base, UUIDMixin, TimestampMixin):
     requested_check_out: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="PENDING")
+    is_post_lock: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    delta_regular_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    delta_ot_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    delta_breakdown: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    applied_period_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.timesheet_periods.id", ondelete="SET NULL"), nullable=True
+    )
     requested_by: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="RESTRICT"), nullable=False
     )
@@ -204,6 +259,7 @@ class TimesheetLine(Base, UUIDMixin, TimestampMixin):
     ot_night_holiday_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     late_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     early_leave_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pending_ot_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     unresolved_anomalies: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     snapshot_meta: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
 

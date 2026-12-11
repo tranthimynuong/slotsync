@@ -4,6 +4,9 @@
 !.env.example
 node_modules/
 .next/
+.next-acceptance/
+cypress/screenshots/
+cypress/videos/
 out/
 dist/
 *.tsbuildinfo

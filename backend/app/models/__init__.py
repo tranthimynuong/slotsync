@@ -13,12 +13,14 @@ from app.models.payroll import (
     PayslipLine,
     TimesheetLine,
     TimesheetPeriod,
+    TimesheetPeriodHistory,
 )
 from app.models.planning import AnnualOperatingPlan, AnnualPlanRule, AnnualStaffingRule, EmployeeModule, Module, MonthlyPlanDay, MonthlyStaffingRequirement, MonthlyWorkforcePlan, OvertimeRegistration
 from app.models.hr import (
     Capability,
     Employee,
     EmployeeCapability,
+    EmployeeTeamHistory,
     Position,
     PositionCapability,
     Team,

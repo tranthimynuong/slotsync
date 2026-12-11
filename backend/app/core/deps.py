@@ -1,16 +1,16 @@
-from dataclasses import dataclass
-from datetime import datetime
 import threading
 import time
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, Header, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
+from app.core.database import bind_rls_context, get_db
 from app.core.errors import ForbiddenError, UnauthorizedError
 from app.core.security import decode_access_token
 from app.models.enums import UserRole
@@ -29,6 +29,8 @@ ROLE_PERMISSIONS: dict[UserRole, tuple[str, ...]] = {
         "shifts.read",
         "shifts.manage",
         "planning.annual",
+        "planning.annual.read",
+        "planning.monthly.read",
         "planning.monthly",
         "planning.publish",
         "schedule.read",
@@ -45,6 +47,8 @@ ROLE_PERMISSIONS: dict[UserRole, tuple[str, ...]] = {
         "attendance.confirm",
     ),
     UserRole.SHIFT_LEAD: (
+        "planning.annual.read",
+        "planning.monthly.read",
         "hr.read",
         "shifts.read",
         "planning.monthly",
@@ -58,6 +62,8 @@ ROLE_PERMISSIONS: dict[UserRole, tuple[str, ...]] = {
         "attendance.confirm",
     ),
     UserRole.TEAM_LEAD: (
+        "planning.annual.read",
+        "planning.monthly.read",
         "hr.read",
         "shifts.read",
         "schedule.read",
@@ -68,6 +74,8 @@ ROLE_PERMISSIONS: dict[UserRole, tuple[str, ...]] = {
         "attendance.confirm",
     ),
     UserRole.HR: (
+        "planning.annual.read",
+        "planning.monthly.read",
         "hr.read",
         "hr.manage",
         "shifts.read",
@@ -159,19 +167,10 @@ def apply_rls_context(db: Session, user: User) -> None:
     """Bind transaction-local PostgreSQL RLS context variables (defense-in-depth)."""
     if db is None or not hasattr(db, "execute"):
         return
+    bind_rls_context(db, current_user_id=user.id, current_role=user.role.value,
+                     token_version=user.token_version, auth_email="", auth_hash="")
     emp_id = db.scalar(select(Employee.id).where(Employee.user_id == user.id))
-    db.execute(
-        text(
-            "SELECT set_config('app.current_user_id', :uid, true), "
-            "set_config('app.current_role', :role, true), "
-            "set_config('app.current_employee_id', :emp_id, true)"
-        ),
-        {
-            "uid": str(user.id),
-            "role": user.role.value,
-            "emp_id": str(emp_id) if emp_id else "",
-        },
-    )
+    bind_rls_context(db, current_employee_id=emp_id)
 
 
 def get_current_user(
@@ -187,6 +186,8 @@ def get_current_user(
         token_version = int(payload["tv"])
     except (KeyError, ValueError, TypeError) as exc:
         raise UnauthorizedError("Payload token không hợp lệ.") from exc
+    bind_rls_context(db, current_user_id=user_id, token_version=token_version,
+                     current_role="", current_employee_id="", auth_email="", auth_hash="")
 
     now_mono = time.monotonic()
     with _user_auth_cache_lock:

@@ -1,7 +1,11 @@
 import asyncio
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import httpx
+import pytest
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
@@ -54,7 +58,7 @@ def test_t21_rbac_blocks_admin_and_employee_from_publishing_schedule() -> None:
     """T21: Neither ADMIN, EMPLOYEE, HR nor TEAM_LEAD may publish a schedule (403 Forbidden)."""
     app.dependency_overrides[get_db] = _dummy_db
     try:
-        for role in (UserRole.ADMIN, UserRole.EMPLOYEE, UserRole.HR, UserRole.TEAM_LEAD):
+        for role in (UserRole.ADMIN, UserRole.EMPLOYEE, UserRole.HR, UserRole.TEAM_LEAD, UserRole.SHIFT_LEAD):
             app.dependency_overrides[get_current_user] = lambda r=role: _fake_user(r)
             resp = asyncio.run(
                 _request(
@@ -68,6 +72,91 @@ def test_t21_rbac_blocks_admin_and_employee_from_publishing_schedule() -> None:
             assert body["error"]["code"] == "ERR_FORBIDDEN"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_br10_emergency_replan_accepts_only_owners_approved_emergency_leave() -> None:
+    from app.core.deps import RequestMeta
+    from app.core.errors import ForbiddenError
+    from app.models.enums import LeaveStatus, LeaveType, OptimizationMode
+    from app.scheduling.domain import DemandSpec, RuleConfig, SchedulingSnapshot, ShiftSpec
+    from app.schemas.scheduling import OptimizationRunCreate
+    from app.viewmodels.schedule_vm import ScheduleViewModel
+
+    actor = _fake_user(UserRole.EMPLOYEE)
+    employee_id, leave_id = uuid4(), uuid4()
+    vm = object.__new__(ScheduleViewModel)
+    vm.req_repo = MagicMock()
+    vm.hr_repo = MagicMock()
+    vm.ops_repo = MagicMock()
+    vm.sched_repo = MagicMock()
+    vm.shift_repo = MagicMock()
+    vm.db = MagicMock()
+    vm.settings = SimpleNamespace(solver_time_limit_seconds=10.0)
+    vm.hr_repo.get_employee_by_user.return_value = SimpleNamespace(id=employee_id)
+    vm.req_repo.get_leave_request.return_value = SimpleNamespace(
+        employee_id=employee_id, leave_type=LeaveType.EMERGENCY, status=LeaveStatus.APPROVED,
+        start_at=datetime(2027, 1, 4, 0, tzinfo=timezone.utc),
+        end_at=datetime(2027, 1, 4, 0, tzinfo=timezone.utc) + timedelta(hours=12),
+    )
+    vm.sched_repo.get_published_version.return_value = SimpleNamespace(id=uuid4())
+    shift_id, position_id = uuid4(), uuid4()
+    vm.build_snapshot = MagicMock(return_value=(
+        SchedulingSnapshot(
+            week_start=date(2027, 1, 4), rules=RuleConfig(), employees=(),
+            position_required_caps={position_id: frozenset()},
+            shifts=(ShiftSpec(shift_id, date(2027, 1, 4),
+                              datetime(2027, 1, 4, 0, tzinfo=timezone.utc),
+                              datetime(2027, 1, 4, 12, tzinfo=timezone.utc)),),
+            demands=(DemandSpec(shift_id, position_id, "OPERATOR", 1),),
+        ), SimpleNamespace(id=uuid4()), "fingerprint",
+    ))
+    vm.shift_repo.list_shifts_for_week.return_value = []
+    payload = OptimizationRunCreate(week_start=date(2027, 1, 4), mode=OptimizationMode.REPLAN,
+                                    leave_request_id=leave_id)
+    meta = RequestMeta(uuid4(), None, None, "same-request")
+
+    run = vm.create_optimization_run(actor, payload, meta, emergency_leave_trigger=True)
+    assert run.requested_by == actor.id
+    vm.sched_repo.add_optimization_run.assert_called_once()
+    vm.ops_repo.save_idempotency.assert_not_called()
+    vm.req_repo.get_leave_request.return_value.employee_id = uuid4()
+    with pytest.raises(ForbiddenError):
+        vm.create_optimization_run(actor, payload, meta, emergency_leave_trigger=True)
+    vm.req_repo.get_leave_request.return_value.employee_id = employee_id
+    vm.req_repo.get_leave_request.return_value.start_at += timedelta(days=7)
+    vm.req_repo.get_leave_request.return_value.end_at += timedelta(days=7)
+    with pytest.raises(ForbiddenError):
+        vm.create_optimization_run(actor, payload, meta, emergency_leave_trigger=True)
+
+
+@pytest.mark.parametrize("readiness", ["INVALID", "STALE", "WAITING_OT"])
+def test_br08_publication_rejects_non_ready_versions(readiness: str) -> None:
+    from app.core.deps import RequestMeta
+    from app.core.errors import BusinessRuleError
+    from app.models.enums import ScheduleReadiness, ScheduleStatus
+    from app.viewmodels.schedule_vm import ScheduleViewModel
+
+    vm = object.__new__(ScheduleViewModel)
+    vm.ops_repo = MagicMock()
+    vm.sched_repo = MagicMock()
+    vm.req_repo = MagicMock()
+    vm.db = MagicMock()
+    vm.ops_repo.find_idempotency.return_value = None
+    version_id = uuid4()
+    version = SimpleNamespace(id=version_id, revision=1, status=ScheduleStatus.REVIEW,
+                              week_start=date(2027, 1, 4), leave_request_id=None)
+    vm.sched_repo.get_schedule_version.return_value = version
+    vm._build_version_snapshot = MagicMock(return_value=(object(), object(), "fingerprint"))
+    vm._validate_version_internal = MagicMock(
+        return_value=SimpleNamespace(readiness=ScheduleReadiness(readiness)))
+    vm._commit_single_publish = MagicMock()
+
+    with pytest.raises(BusinessRuleError) as exc:
+        vm.publish_batch(_fake_user(UserRole.MANAGER), [(version_id, 1)], None,
+                         RequestMeta(uuid4(), None, None, None))
+    assert exc.value.code == "BR08"
+    vm._commit_single_publish.assert_not_called()
+    vm.db.rollback.assert_called_once()
 
 
 def test_unauthenticated_request_returns_standard_401_envelope() -> None:

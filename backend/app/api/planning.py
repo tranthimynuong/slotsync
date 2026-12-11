@@ -8,14 +8,35 @@ from app.core.deps import CurrentUserDep, DbDep, require_roles
 from app.models.enums import UserRole
 from app.models.identity import User
 from app.schemas.planning import (
-    AnnualPlanCreate, AnnualPlanOut, AnnualRuleCreate, AnnualRuleOut,
-    AnnualStaffingRuleCreate, AnnualStaffingRuleOut, EmployeeModuleCreate,
-    EmployeeModuleOut, GenerateWeekFromMonthly, GeneratedWeekOut,
-    ModuleAssignLead, ModuleCreate, ModuleOut,
-    MonthlyDayOut, MonthlyDayPatch, MonthlyPlanCreate, MonthlyPlanOut,
-    MonthlyRebaseRequest, MonthlyRequirementCreate, MonthlyRequirementOut, MonthlyRequirementPatch,
-    OperatingDayOut, OvertimeRegistrationCreate, OvertimeRegistrationDecision, OvertimeRegistrationOut,
-    PlanPublishRequest, PlanSubmitReviewRequest, RotationOut, WeeklyCutoffOut,
+    AnnualPlanCreate,
+    AnnualPlanOut,
+    AnnualRuleCreate,
+    AnnualRuleOut,
+    AnnualStaffingRuleCreate,
+    AnnualStaffingRuleOut,
+    EmployeeModuleCreate,
+    EmployeeModuleOut,
+    GeneratedWeekOut,
+    GenerateWeekFromMonthly,
+    ModuleAssignLead,
+    ModuleCreate,
+    ModuleOut,
+    MonthlyDayOut,
+    MonthlyDayPatch,
+    MonthlyPlanCreate,
+    MonthlyPlanOut,
+    MonthlyRebaseRequest,
+    MonthlyRequirementCreate,
+    MonthlyRequirementOut,
+    MonthlyRequirementPatch,
+    OperatingDayOut,
+    OvertimeRegistrationCreate,
+    OvertimeRegistrationDecision,
+    OvertimeRegistrationOut,
+    PlanPublishRequest,
+    PlanSubmitReviewRequest,
+    RotationOut,
+    WeeklyCutoffOut,
 )
 from app.viewmodels.planning_vm import PlanningViewModel
 
@@ -57,8 +78,8 @@ def assign_employee_module(payload: EmployeeModuleCreate, _actor: Manager, db: D
 
 
 @router.get("/annual", response_model=list[AnnualPlanOut])
-def list_annual(_actor: Manager, db: DbDep, year: Annotated[int | None, Query(ge=1900, le=2100)] = None):
-    return PlanningViewModel(db).list_annual(year)
+def list_annual(actor: Reader, db: DbDep, year: Annotated[int | None, Query(ge=1900, le=2100)] = None):
+    return PlanningViewModel(db).list_annual_for_actor(actor, year)
 
 
 @router.post("/annual", response_model=AnnualPlanOut, status_code=status.HTTP_201_CREATED)
@@ -77,13 +98,17 @@ def add_annual_staffing_rule(plan_id: UUID, payload: AnnualStaffingRuleCreate, _
 
 
 @router.get("/annual/{plan_id}/staffing-rules", response_model=list[AnnualStaffingRuleOut])
-def list_annual_staffing_rules(plan_id: UUID, _actor: Manager, db: DbDep):
-    return PlanningViewModel(db).list_annual_staffing_rules(plan_id)
+def list_annual_staffing_rules(plan_id: UUID, actor: Reader, db: DbDep):
+    vm = PlanningViewModel(db)
+    vm.assert_annual_read_scope(actor, plan_id)
+    return vm.list_annual_staffing_rules(plan_id)
 
 
 @router.get("/annual/{plan_id}/days", response_model=list[OperatingDayOut])
-def annual_days(plan_id: UUID, start: date, end: date, _actor: Manager, db: DbDep):
-    return PlanningViewModel(db).annual_days(plan_id, start, end)
+def annual_days(plan_id: UUID, start: date, end: date, actor: Reader, db: DbDep):
+    vm = PlanningViewModel(db)
+    vm.assert_annual_read_scope(actor, plan_id)
+    return vm.annual_days(plan_id, start, end)
 
 
 @router.post("/annual/{plan_id}/submit-review", response_model=AnnualPlanOut)
@@ -97,7 +122,7 @@ def publish_annual(plan_id: UUID, payload: PlanPublishRequest, actor: Manager, d
 
 
 @router.get("/monthly", response_model=list[MonthlyPlanOut])
-def list_monthly(actor: Planner, db: DbDep, month_start: date | None = None):
+def list_monthly(actor: Reader, db: DbDep, month_start: date | None = None):
     return PlanningViewModel(db).list_monthly(actor, month_start)
 
 
@@ -122,12 +147,12 @@ def publish_monthly(plan_id: UUID, payload: PlanPublishRequest, actor: Manager, 
 
 
 @router.get("/monthly/{plan_id}/days", response_model=list[MonthlyDayOut])
-def monthly_days(plan_id: UUID, actor: Planner, db: DbDep):
+def monthly_days(plan_id: UUID, actor: Reader, db: DbDep):
     return PlanningViewModel(db).monthly_days(actor, plan_id)
 
 
 @router.get("/monthly/{plan_id}/requirements", response_model=list[MonthlyRequirementOut])
-def monthly_requirements(plan_id: UUID, actor: Planner, db: DbDep):
+def monthly_requirements(plan_id: UUID, actor: Reader, db: DbDep):
     return PlanningViewModel(db).monthly_requirements(actor, plan_id)
 
 
@@ -147,8 +172,8 @@ def patch_monthly_day(plan_id: UUID, day_id: UUID, payload: MonthlyDayPatch, act
 
 
 @router.post("/weekly/generate", response_model=GeneratedWeekOut)
-def generate_week(payload: GenerateWeekFromMonthly, _actor: Planner, db: DbDep):
-    return PlanningViewModel(db).generate_week_from_monthly(payload)
+def generate_week(payload: GenerateWeekFromMonthly, actor: Planner, db: DbDep):
+    return PlanningViewModel(db).generate_week_from_monthly(actor, payload)
 
 
 @router.post("/overtime-registrations", response_model=OvertimeRegistrationOut, status_code=status.HTTP_201_CREATED)

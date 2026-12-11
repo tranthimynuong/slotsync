@@ -1227,7 +1227,7 @@ button, input, select, textarea {
 @media (max-width: 370px) { .employee-personal-summary { grid-template-columns: 1fr; } .employee-personal-summary > div:last-child { grid-column: auto; } }
 .employee-hero__eyebrow { color: var(--primary); font-size: 11px; font-weight: 700; letter-spacing: .08em; }
 .annual-overview { margin: 0 0 16px; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--r-card); background: var(--surface); box-shadow: var(--sh-card); }
-.annual-overview__head { display: flex; justify-content: space-between; align-items: end; gap: 16px; padding: 16px 20px; }
+.annual-overview__head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; padding: 16px 20px; }
 .annual-overview__head h2 { margin: 4px 0 0; font-size: 19px; letter-spacing: -0.02em; color: var(--text); }
 .annual-overview__head p { max-width: 400px; margin: 0; color: var(--text-2); font-size: 12.5px; }
 .annual-overview__scroll { overflow-x: auto; }
@@ -1276,7 +1276,7 @@ button, input, select, textarea {
 .employee-punch__actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
 .employee-punch__actions .btn { min-height: 46px; }
 .employee-punch__last, .employee-punch__note { margin-top: 12px; }
-.geofence-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: end; }
+.geofence-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: flex-end; }
 .geofence-form label { display: grid; gap: 5px; font-size: 12px; font-weight: 600; }
 @media (max-width: 640px) {
   .app-content { padding: 12px 16px 96px; gap: 16px; }
