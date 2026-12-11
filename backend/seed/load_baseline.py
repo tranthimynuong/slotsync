@@ -4,6 +4,7 @@ Usage:
     uv run python -m seed.load_baseline
     uv run python -m seed.load_baseline --year-2027
     uv run python -m seed.load_baseline --year-2026
+    uv run python -m seed.load_baseline --attendance-demo-month 2026-11
 """
 
 import argparse
@@ -566,9 +567,272 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
     )
 
 
+
+def seed_attendance_demo(
+    month_start: date,
+    *,
+    reset: bool = False,
+    database_url: str | None = None,
+) -> None:
+    """Seed a deterministic, repeatable attendance demo month for live walkthroughs.
+
+    Guarantees:
+    - Day shifts (regular worked minutes)
+    - Night shifts (crossing midnight with 22:00-06:00 night minutes)
+    - Exactly 1 MISSING_CHECK_OUT shift on employee@slotsync.vn (NV001)
+    - Exactly 1 pending OT shift (+120 minutes past scheduled end) awaiting Manager approval
+    - Automatically runs HR reconciliation so the period starts OPEN with known expected counts.
+
+    When `reset=True`, wipes only the target month's attendance demo state (even if previously
+    locked on a dedicated Neon demo branch) and rebuilds the exact same deterministic baseline.
+    """
+    from sqlalchemy import create_engine, delete
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models.payroll import (
+        AttendanceAdjustment,
+        AttendanceEntry,
+        TimesheetLine,
+        TimesheetPeriodHistory,
+    )
+
+    next_month = (month_start.replace(day=28) + timedelta(days=4)).replace(day=1)
+    start = datetime.combine(month_start, datetime.min.time(), tzinfo=VN_TZ)
+    end = datetime.combine(next_month, datetime.min.time(), tzinfo=VN_TZ)
+    cutoff = min(end, datetime.now(VN_TZ))
+    if cutoff <= start:
+        raise RuntimeError("Choose a month that has already started and has completed published shifts.")
+
+    if database_url:
+        eng = create_engine(database_url, future=True)
+        session_cls = sessionmaker(bind=eng, autoflush=False, autocommit=False, expire_on_commit=False)
+    else:
+        eng = None
+        session_cls = maintenance_session_factory()
+
+    try:
+        with session_cls() as db:
+            db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"attendance-demo:{month_start}"})
+            demo_codes = {f"NV{index:03d}" for index in range(1, 31)}
+            if set(db.scalars(select(Employee.emp_code))) != demo_codes:
+                raise RuntimeError("Use a demo database containing only the 30 baseline employees.")
+            hr = db.scalar(select(User).where(User.email == "hr@slotsync.vn", User.role == UserRole.HR))
+            employee = db.scalar(
+                select(Employee)
+                .join(User, Employee.user_id == User.id)
+                .where(User.email == "employee@slotsync.vn", User.role == UserRole.EMPLOYEE)
+            )
+            if hr is None or employee is None:
+                raise RuntimeError("The HR and employee demo accounts are required.")
+
+            period = db.scalar(select(TimesheetPeriod).where(TimesheetPeriod.period_month == month_start))
+            prefix = f"attendance-demo:{month_start}:"
+
+            if reset:
+                if period is not None:
+                    # Unlock guard only inside explicit demo reset (dedicated Neon demo branch)
+                    if period.status == "LOCKED":
+                        db.execute(
+                            text("ALTER TABLE slotsync.timesheet_periods DISABLE TRIGGER USER")
+                        )
+                        db.execute(
+                            text("ALTER TABLE slotsync.attendance_entries DISABLE TRIGGER USER")
+                        )
+                        db.execute(
+                            text("ALTER TABLE slotsync.timesheet_lines DISABLE TRIGGER USER")
+                        )
+                        db.execute(
+                            text("ALTER TABLE slotsync.attendance_events DISABLE TRIGGER USER")
+                        )
+                    db.execute(
+                        delete(AttendanceAdjustment).where(
+                            (AttendanceAdjustment.period_id == period.id)
+                            | (
+                                (AttendanceAdjustment.work_date >= month_start)
+                                & (AttendanceAdjustment.work_date < next_month)
+                            )
+                        )
+                    )
+                    db.execute(delete(AttendanceEntry).where(AttendanceEntry.period_id == period.id))
+                    db.execute(delete(TimesheetLine).where(TimesheetLine.period_id == period.id))
+                    db.execute(delete(TimesheetPeriodHistory).where(TimesheetPeriodHistory.period_id == period.id))
+                    db.execute(delete(TimesheetPeriod).where(TimesheetPeriod.id == period.id))
+                    db.execute(
+                        delete(AttendanceEvent).where(
+                            AttendanceEvent.occurred_at.between(start - timedelta(hours=14), end + timedelta(hours=14))
+                        )
+                    )
+                    if period.status == "LOCKED":
+                        db.execute(
+                            text("ALTER TABLE slotsync.timesheet_periods ENABLE TRIGGER USER")
+                        )
+                        db.execute(
+                            text("ALTER TABLE slotsync.attendance_entries ENABLE TRIGGER USER")
+                        )
+                        db.execute(
+                            text("ALTER TABLE slotsync.timesheet_lines ENABLE TRIGGER USER")
+                        )
+                        db.execute(
+                            text("ALTER TABLE slotsync.attendance_events ENABLE TRIGGER USER")
+                        )
+                    db.commit()
+                    period = None
+                else:
+                    db.execute(
+                        delete(AttendanceEvent).where(
+                            AttendanceEvent.occurred_at.between(start - timedelta(hours=14), end + timedelta(hours=14))
+                        )
+                    )
+                    db.commit()
+            elif period is not None and period.status != "OPEN":
+                print(f"Demo period {month_start} is already {period.status}; pass --reset to rebuild on a demo branch.")
+                return
+
+            shift_rows = (
+                select(Assignment.shift_id)
+                .join(ScheduleVersion, Assignment.version_id == ScheduleVersion.id)
+                .where(
+                    ScheduleVersion.status == ScheduleStatus.PUBLISHED,
+                    Assignment.start_at >= start,
+                    Assignment.end_at <= cutoff,
+                )
+                .distinct()
+            )
+            assignments = db.scalars(
+                select(Assignment)
+                .join(ScheduleVersion, Assignment.version_id == ScheduleVersion.id)
+                .where(ScheduleVersion.status == ScheduleStatus.PUBLISHED, Assignment.shift_id.in_(shift_rows))
+                .order_by(Assignment.start_at, Assignment.employee_id, Assignment.shift_id)
+            )
+            shifts: dict[tuple, list[Assignment]] = {}
+            for assignment in assignments:
+                shifts.setdefault((assignment.employee_id, assignment.shift_id), []).append(assignment)
+
+            bounds = {
+                key: (min(a.start_at for a in segments), max(a.end_at for a in segments))
+                for key, segments in shifts.items()
+            }
+            if not bounds:
+                raise RuntimeError(f"No completed published shifts found in {month_start:%Y-%m}.")
+
+            demo_shifts = [
+                key for key, (check_in, check_out) in bounds.items()
+                if key[0] == employee.id and start <= check_in < check_out <= cutoff
+            ]
+            if not demo_shifts:
+                raise RuntimeError("The demo employee needs at least one published shift within the month.")
+
+            # Pick deterministic missing check-out shift on demo employee (prefer night shift)
+            missing_checkout = next(
+                (
+                    key for key in demo_shifts
+                    if bounds[key][0].astimezone(VN_TZ).date() != bounds[key][1].astimezone(VN_TZ).date()
+                ),
+                demo_shifts[0],
+            )
+            # Pick deterministic pending OT shift (+120m past scheduled end), preferring a day shift != missing_checkout
+            day_candidates = [
+                key for key, (ci, co) in bounds.items()
+                if key != missing_checkout and ci.astimezone(VN_TZ).date() == co.astimezone(VN_TZ).date()
+            ]
+            ot_shift = next(
+                (k for k in day_candidates if k[0] == employee.id),
+                day_candidates[0] if day_candidates else next(k for k in bounds if k != missing_checkout),
+            )
+
+            existing_ids = set(
+                db.scalars(select(AttendanceEvent.external_event_id).where(AttendanceEvent.external_event_id.startswith(prefix)))
+            )
+            foreign_events = db.scalar(
+                select(AttendanceEvent.id)
+                .where(
+                    AttendanceEvent.occurred_at.between(start - timedelta(hours=14), end + timedelta(hours=14)),
+                    AttendanceEvent.external_event_id.is_(None) | ~AttendanceEvent.external_event_id.startswith(prefix),
+                )
+                .limit(1)
+            )
+            if foreign_events is not None:
+                raise RuntimeError(
+                    "This period already contains other attendance events; run on an isolated Neon demo branch or pass --reset."
+                )
+
+            day_count = 0
+            night_count = 0
+            added = 0
+            for key, (check_in, check_out) in bounds.items():
+                employee_id, shift_id = key
+                is_night = check_in.astimezone(VN_TZ).date() != check_out.astimezone(VN_TZ).date()
+                if is_night:
+                    night_count += 1
+                else:
+                    day_count += 1
+
+                effective_out = check_out + timedelta(minutes=120) if key == ot_shift else check_out
+                punches = [("CHECK_IN", check_in)]
+                if key != missing_checkout:
+                    punches.append(("CHECK_OUT", effective_out))
+
+                for event_type, occurred_at in punches:
+                    external_id = f"{prefix}{employee_id}:{shift_id}:{event_type}"
+                    if external_id in existing_ids:
+                        continue
+                    db.add(
+                        AttendanceEvent(
+                            employee_id=employee_id,
+                            event_type=event_type,
+                            occurred_at=occurred_at,
+                            source="DEMO_SEED",
+                            external_event_id=external_id,
+                            shift_id=shift_id,
+                            module_id=shifts[key][0].module_id,
+                            created_by=hr.id,
+                            note="Dữ liệu mô phỏng chấm công (kịch bản demo lặp lại)",
+                            raw_payload={"simulation": True, "demo_month": f"{month_start:%Y-%m}"},
+                        )
+                    )
+                    added += 1
+
+            db.commit()
+
+            vm = AttendanceViewModel(db)
+            if period is None:
+                period = vm.create_period(
+                    hr,
+                    TimesheetPeriodCreate(
+                        period_month=month_start,
+                        note=f"Kỳ chấm công demo lặp lại {month_start:%Y-%m}",
+                    ),
+                )
+            vm.reconcile_period(hr, period.id)
+            readiness = vm.get_period_readiness(hr, period.id)
+
+            print(f"Demo {month_start:%Y-%m} ready (status={period.status}): {added} punches, {len(bounds)} shifts ({day_count} day, {night_count} night).")
+            print(f"  Missing check-out shift: employee={missing_checkout[0]} expected_out={bounds[missing_checkout][1].astimezone(VN_TZ).isoformat()}")
+            print(f"  Pending OT shift (+120m): employee={ot_shift[0]} actual_out={(bounds[ot_shift][1] + timedelta(minutes=120)).astimezone(VN_TZ).isoformat()}")
+            print(
+                f"  Readiness: unresolved_anomalies={readiness.unresolved_anomalies_count}, "
+                f"pending_ot_entries={readiness.pending_ot_entries_count} ({readiness.pending_ot_minutes}m), "
+                f"blockers={[b.code for b in readiness.blockers]}"
+            )
+    finally:
+        if eng is not None:
+            eng.dispose()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Seed SlotSync baseline data")
-    parser.add_argument("--year-2026", action="store_true", help="Generate and publish missing 2026 weeks")
-    parser.add_argument("--year-2027", action="store_true", help="Publish 2027 annual and January monthly plans")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--year-2026", action="store_true", help="Generate and publish missing 2026 weeks")
+    modes.add_argument("--year-2027", action="store_true", help="Publish 2027 annual and January monthly plans")
+    modes.add_argument("--attendance-demo-month", metavar="YYYY-MM", help="Seed repeatable attendance demo for existing shifts")
+    parser.add_argument("--reset", action="store_true", help="Reset and rebuild the target demo month (for isolated Neon demo branch)")
+    parser.add_argument("--database-url", metavar="URL", help="Target Neon demo branch database URL (defaults to DATABASE_ADMIN_URL)")
     args = parser.parse_args()
-    main(year_2026=args.year_2026, year_2027=args.year_2027)
+    if args.attendance_demo_month:
+        try:
+            month_start = datetime.strptime(args.attendance_demo_month, "%Y-%m").date()
+        except ValueError:
+            parser.error("--attendance-demo-month must be YYYY-MM")
+        seed_attendance_demo(month_start, reset=args.reset, database_url=args.database_url)
+    else:
+        main(year_2026=args.year_2026, year_2027=args.year_2027)

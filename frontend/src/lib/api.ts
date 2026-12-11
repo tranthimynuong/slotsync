@@ -686,6 +686,18 @@ export const api = {
     }),
 
   // ---- Dashboard ----
+  dashboardCounts: async (): Promise<{ role: string; pending_leaves: number; pending_consents: number; open_incidents: number; pending_proposals: number; metrics: Record<string, number> }> => {
+    const dash = await rawRequest<{ role: string; metrics: Record<string, number> }>("GET", "/dashboard");
+    return {
+      role: dash.role,
+      pending_leaves: dash.metrics.pending_leaves ?? 0,
+      pending_consents: dash.metrics.pending_ot_requests ?? 0,
+      open_incidents: dash.metrics.open_incidents ?? 0,
+      pending_proposals: dash.metrics.pending_proposals ?? 0,
+      metrics: dash.metrics,
+    };
+  },
+
   dashboard: async (weekStart: string): Promise<DashboardData> => {
     const [dash, schedules, shifts, rulesList] = await Promise.all([
       rawRequest<{ role: string; metrics: Record<string, number> }>("GET", "/dashboard"),
@@ -755,6 +767,18 @@ export const api = {
   createTeam: (body: Partial<Team>) => rawRequest<Team>("POST", "/teams", { body }),
   updateTeam: (id: string, body: Partial<Team>) => rawRequest<Team>("PATCH", `/teams/${id}`, { body }),
 
+  positionDirectory: async (): Promise<{ items: Position[] }> => {
+    const rows = await rawRequest<V5Position[]>("GET", "/positions");
+    return {
+      items: rows.map((p) => ({
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        required_certs: p.required_capability_ids,
+      })),
+    };
+  },
+
   positions: async (): Promise<{ items: Position[] }> => {
     const [rows, caps] = await Promise.all([
       rawRequest<V5Position[]>("GET", "/positions"),
@@ -772,6 +796,23 @@ export const api = {
   },
   createPosition: (body: Partial<Position>) => rawRequest<Position>("POST", "/positions", { body }),
   updatePosition: (id: string, body: Partial<Position>) => rawRequest<Position>("PATCH", `/positions/${id}`, { body }),
+
+  employeeDirectory: async (): Promise<{ items: Employee[] }> => {
+    const rows = await rawRequest<V5Employee[]>("GET", "/employees");
+    return {
+      items: rows.map((e) => ({
+        id: e.id,
+        code: e.emp_code,
+        name: e.full_name,
+        email: `${e.emp_code.toLowerCase()}@slotsync.vn`,
+        team_id: e.team_id,
+        active: e.status === "ACTIVE",
+        qualifications: [],
+        overtime_month_minutes: 0,
+        overtime_year_minutes: 0,
+      })),
+    };
+  },
 
   employees: async (
     params: { q?: string; team_id?: string; position_id?: string; active?: string } = {},
@@ -1912,7 +1953,11 @@ export const api = {
   confirmAttendanceEntry: (entryId: string, body?: { note?: string; approve_ot?: boolean }) =>
     rawRequest<AttendanceEntry>("POST", `/attendance/entries/${entryId}/confirm`, body ? { body } : undefined),
 
-  listAttendanceAdjustments: () => rawRequest<AttendanceAdjustment[]>("GET", "/attendance/adjustments"),
+  listAttendanceAdjustments: (periodId?: string) =>
+    rawRequest<AttendanceAdjustment[]>(
+      "GET",
+      periodId ? `/attendance/adjustments?period_id=${encodeURIComponent(periodId)}` : "/attendance/adjustments",
+    ),
 
   createAttendanceAdjustment: (body: {
     work_date: string;
@@ -1928,6 +1973,9 @@ export const api = {
 
   listTimesheetPeriodHistory: (periodId: string) =>
     rawRequest<TimesheetPeriodHistory[]>("GET", `/attendance/periods/${periodId}/history`),
+
+  getTimesheetPeriodReadiness: (periodId: string) =>
+    rawRequest<TimesheetPeriodReadiness>("GET", `/attendance/periods/${periodId}/readiness`),
 
   submitTimesheetReview: (periodId: string, revision: number, note?: string) =>
     rawRequest<TimesheetPeriod>("POST", `/attendance/periods/${periodId}/review`, { body: { revision, note } }),
@@ -2018,6 +2066,26 @@ export interface TimesheetPeriodHistory {
   created_at: string;
 }
 
+export interface TimesheetPeriodBlocker {
+  code: string;
+  message: string;
+  count: number;
+}
+
+export interface TimesheetPeriodReadiness {
+  period_id: string;
+  status: "OPEN" | "REVIEW" | "APPROVED" | "LOCKED";
+  reconciled: boolean;
+  is_stale: boolean;
+  unresolved_anomalies_count: number;
+  pending_ot_entries_count: number;
+  pending_ot_minutes: number;
+  pending_adjustments_count: number;
+  can_approve: boolean;
+  can_lock: boolean;
+  blockers: TimesheetPeriodBlocker[];
+}
+
 export interface AttendanceGeofence {
   id: string;
   name: string;
@@ -2025,6 +2093,7 @@ export interface AttendanceGeofence {
   longitude: number;
   radius_m: number;
   max_accuracy_m: number;
+  boundary?: [number, number][] | null;
   is_active: boolean;
 }
 
@@ -2068,6 +2137,7 @@ export interface AttendanceEntry {
   anomaly_resolved: boolean;
   resolution_note: string | null;
   confirmed_by_lead_id: string | null;
+  confirmed_by_lead_role?: "TEAM_LEAD" | "SHIFT_LEAD" | null;
   confirmed_by_manager_id: string | null;
 }
 

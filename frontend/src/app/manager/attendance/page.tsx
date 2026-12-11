@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, Lock, Plus, RefreshCw, RotateCcw, Send, X } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, Clock, Lock, Plus, RefreshCw, RotateCcw, Send, X } from "lucide-react";
 import {
   api,
   type AttendanceAdjustment,
@@ -10,6 +10,7 @@ import {
   type TimesheetLine,
   type TimesheetPeriod,
   type TimesheetPeriodHistory,
+  type TimesheetPeriodReadiness,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { hasPermission } from "@/lib/rbac";
@@ -36,6 +37,7 @@ export default function ManagerAttendancePage() {
   const [entries, setEntries] = useState<AttendanceEntry[]>([]);
   const [lines, setLines] = useState<TimesheetLine[]>([]);
   const [history, setHistory] = useState<TimesheetPeriodHistory[]>([]);
+  const [readiness, setReadiness] = useState<TimesheetPeriodReadiness | null>(null);
   const [adjustments, setAdjustments] = useState<AttendanceAdjustment[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
@@ -51,28 +53,28 @@ export default function ManagerAttendancePage() {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
   });
-  const [loading, setLoading] = useState(true);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [geofence, setGeofence] = useState<AttendanceGeofence | null>(null);
   const [site, setSite] = useState({ name: "", latitude: "", longitude: "", radius_m: "150", max_accuracy_m: "50" });
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  // 1. Load static catalog ONCE (periods, employees, teams, geofence) — never re-fetched on period switch
+  const loadCatalog = useCallback(async () => {
+    setCatalogLoading(true);
     setError(null);
     try {
-      const [ps, adjs, emps, ts] = await Promise.all([
+      const [ps, emps, ts, geo] = await Promise.all([
         api.listTimesheetPeriods(),
-        api.listAttendanceAdjustments(),
-        api.employees(),
+        api.employeeDirectory(),
         api.teams(),
+        isHR ? api.attendanceGeofence() : Promise.resolve(null),
       ]);
       setPeriods(ps);
-      setAdjustments(adjs);
       setEmployees(emps.items);
       setTeams(ts.items);
       if (isHR) {
-        const geo = await api.attendanceGeofence();
         setGeofence(geo);
         if (geo) {
           setSite({
@@ -84,32 +86,64 @@ export default function ManagerAttendancePage() {
           });
         }
       }
-      const pid = selectedId || ps[0]?.id || "";
-      setSelectedId(pid);
-      if (pid) {
-        const [es, ls, hist] = await Promise.all([
+      setSelectedId((prev) => (prev && ps.some((p) => p.id === prev) ? prev : ps[0]?.id ?? ""));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, [isHR]);
+
+  // 2. Load ONLY selected period detail when switching period or after period mutations
+  const loadPeriodDetail = useCallback(
+    async (pid: string) => {
+      if (!pid) {
+        setEntries([]);
+        setLines([]);
+        setHistory([]);
+        setReadiness(null);
+        setAdjustments([]);
+        return;
+      }
+      setDetailLoading(true);
+      setError(null);
+      try {
+        const [es, ls, hist, adjs, rdy] = await Promise.all([
           api.listAttendanceEntries(pid),
           canReadTotals ? api.listTimesheetLines(pid) : Promise.resolve([]),
           api.listTimesheetPeriodHistory(pid),
+          api.listAttendanceAdjustments(pid),
+          canReadTotals ? api.getTimesheetPeriodReadiness(pid) : Promise.resolve(null),
         ]);
         setEntries(es);
         setLines(ls);
         setHistory(hist);
-      } else {
-        setEntries([]);
-        setLines([]);
-        setHistory([]);
+        setAdjustments(adjs);
+        setReadiness(rdy);
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setDetailLoading(false);
       }
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedId, isHR, canReadTotals]);
+    },
+    [canReadTotals],
+  );
 
   useEffect(() => {
-    load();
-  }, [load]);
+    void loadCatalog();
+  }, [loadCatalog]);
+
+  useEffect(() => {
+    if (selectedId) {
+      void loadPeriodDetail(selectedId);
+    }
+  }, [selectedId, loadPeriodDetail]);
+
+  const loading = catalogLoading || detailLoading;
+
+  const updatePeriodInState = (updated: TimesheetPeriod) => {
+    setPeriods((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+  };
 
   const empMap = useMemo(() => new Map(employees.map((e) => [e.id, e])), [employees]);
   const empName = (id: string) => {
@@ -199,8 +233,10 @@ export default function ManagerAttendancePage() {
     setBusy(true);
     try {
       await api.reconcileTimesheetPeriod(selectedPeriod.id);
+      const updatedPeriods = await api.listTimesheetPeriods();
+      setPeriods(updatedPeriods);
       toast("Đã chạy đối soát bảng công từ lịch công bố & sự kiện chấm công.", "success");
-      await load();
+      await loadPeriodDetail(selectedPeriod.id);
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -212,9 +248,10 @@ export default function ManagerAttendancePage() {
     if (!selectedPeriod) return;
     setBusy(true);
     try {
-      await api.submitTimesheetReview(selectedPeriod.id, selectedPeriod.revision);
+      const updated = await api.submitTimesheetReview(selectedPeriod.id, selectedPeriod.revision);
+      updatePeriodInState(updated);
       toast("Đã gửi bảng công lên Chờ HR duyệt (REVIEW).", "success");
-      await load();
+      await loadPeriodDetail(selectedPeriod.id);
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -230,10 +267,11 @@ export default function ManagerAttendancePage() {
     }
     setBusy(true);
     try {
-      await api.returnTimesheetPeriod(selectedPeriod.id, selectedPeriod.revision, returnReasonInput.trim());
+      const updated = await api.returnTimesheetPeriod(selectedPeriod.id, selectedPeriod.revision, returnReasonInput.trim());
+      updatePeriodInState(updated);
       setReturnReasonInput("");
       toast("Đã trả lại bảng công về trạng thái Nháp (OPEN).", "info");
-      await load();
+      await loadPeriodDetail(selectedPeriod.id);
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -245,9 +283,10 @@ export default function ManagerAttendancePage() {
     if (!selectedPeriod) return;
     setBusy(true);
     try {
-      await api.approveTimesheetPeriod(selectedPeriod.id, selectedPeriod.revision);
+      const updated = await api.approveTimesheetPeriod(selectedPeriod.id, selectedPeriod.revision);
+      updatePeriodInState(updated);
       toast("Đã duyệt bảng công (APPROVED).", "success");
-      await load();
+      await loadPeriodDetail(selectedPeriod.id);
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -259,9 +298,10 @@ export default function ManagerAttendancePage() {
     if (!selectedPeriod) return;
     setBusy(true);
     try {
-      await api.lockTimesheetPeriod(selectedPeriod.id, selectedPeriod.revision);
+      const updated = await api.lockTimesheetPeriod(selectedPeriod.id, selectedPeriod.revision);
+      updatePeriodInState(updated);
       toast("Đã khóa bảng công (LOCKED). Có thể chuyển sang tính lương tháng.", "success");
-      await load();
+      await loadPeriodDetail(selectedPeriod.id);
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -275,7 +315,7 @@ export default function ManagerAttendancePage() {
       const note = entryNotes[entryId]?.trim();
       await api.confirmAttendanceEntry(entryId, { note: note || undefined, approve_ot: approveOt });
       toast(approveOt ? "Đã xác nhận OT thực tế." : "Đã xác nhận dòng chấm công.", "success");
-      await load();
+      if (selectedId) await loadPeriodDetail(selectedId);
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -293,7 +333,7 @@ export default function ManagerAttendancePage() {
     try {
       await api.decideAttendanceAdjustment(adjId, approved, note || undefined);
       toast(approved ? "Đã duyệt giải trình & cập nhật công." : "Đã từ chối giải trình.", "info");
-      await load();
+      if (selectedId) await loadPeriodDetail(selectedId);
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -324,8 +364,8 @@ export default function ManagerAttendancePage() {
               </option>
             ))}
           </select>
-          <button type="button" className="btn btn--secondary btn--sm" onClick={load}>
-            <RefreshCw size={14} /> Làm mới
+          <button type="button" className="btn btn--secondary btn--sm" onClick={() => selectedId && void loadPeriodDetail(selectedId)}>
+            <RefreshCw size={14} /> Làm mới kỳ
           </button>
         </div>
       </div>
@@ -336,7 +376,8 @@ export default function ManagerAttendancePage() {
             <div>
               <h2 className="panel-title">Khuôn viên chấm công</h2>
               <p className="panel-sub">
-                {geofence ? `Đang áp dụng: ${geofence.name}` : "Chưa cấu hình. Nhân viên chưa thể check-in."} Nhập tâm khuôn viên và bán kính theo mét.
+                {geofence ? `Đang áp dụng: ${geofence.name}` : "Chưa cấu hình. Nhân viên chưa thể check-in."}{" "}
+                {geofence?.boundary ? "Đang kiểm tra vị trí theo đường bao khuôn viên." : "Nhập tâm khuôn viên và bán kính theo mét."}
               </p>
             </div>
           </div>
@@ -345,25 +386,31 @@ export default function ManagerAttendancePage() {
               Tên xưởng
               <input className="input" required value={site.name} onChange={(e) => setSite({ ...site, name: e.target.value })} />
             </label>
-            <label>
-              Vĩ độ
-              <input className="input" type="number" step="any" min="-90" max="90" required value={site.latitude} onChange={(e) => setSite({ ...site, latitude: e.target.value })} />
-            </label>
-            <label>
-              Kinh độ
-              <input className="input" type="number" step="any" min="-180" max="180" required value={site.longitude} onChange={(e) => setSite({ ...site, longitude: e.target.value })} />
-            </label>
-            <label>
-              Bán kính (m)
-              <input className="input" type="number" min="30" max="2000" required value={site.radius_m} onChange={(e) => setSite({ ...site, radius_m: e.target.value })} />
-            </label>
+            {!geofence?.boundary && (
+              <>
+                <label>
+                  Vĩ độ
+                  <input className="input" type="number" step="any" min="-90" max="90" required value={site.latitude} onChange={(e) => setSite({ ...site, latitude: e.target.value })} />
+                </label>
+                <label>
+                  Kinh độ
+                  <input className="input" type="number" step="any" min="-180" max="180" required value={site.longitude} onChange={(e) => setSite({ ...site, longitude: e.target.value })} />
+                </label>
+                <label>
+                  Bán kính (m)
+                  <input className="input" type="number" min="30" max="2000" required value={site.radius_m} onChange={(e) => setSite({ ...site, radius_m: e.target.value })} />
+                </label>
+              </>
+            )}
             <label>
               Sai số GPS tối đa (m)
               <input className="input" type="number" min="10" max="500" required value={site.max_accuracy_m} onChange={(e) => setSite({ ...site, max_accuracy_m: e.target.value })} />
             </label>
-            <button type="button" className="btn btn--secondary" onClick={useCurrentLocation}>
-              Lấy vị trí hiện tại
-            </button>
+            {!geofence?.boundary && (
+              <button type="button" className="btn btn--secondary" onClick={useCurrentLocation}>
+                Lấy vị trí hiện tại
+              </button>
+            )}
             <button type="submit" className="btn btn--primary" disabled={busy}>
               Lưu khuôn viên
             </button>
@@ -391,7 +438,13 @@ export default function ManagerAttendancePage() {
               </button>
             )}
             {isHR && selectedPeriod.status === "REVIEW" && (
-              <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={approvePeriod}>
+              <button
+                type="button"
+                className="btn btn--primary btn--sm"
+                disabled={busy || (readiness ? !readiness.can_approve : false)}
+                title={readiness && !readiness.can_approve ? readiness.blockers.map((b) => b.message).join(" ") : undefined}
+                onClick={approvePeriod}
+              >
                 <Check size={14} /> HR Duyệt bảng công
               </button>
             )}
@@ -410,11 +463,64 @@ export default function ManagerAttendancePage() {
               </div>
             )}
             {isHR && selectedPeriod.status === "APPROVED" && (
-              <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={lockPeriod}>
+              <button
+                type="button"
+                className="btn btn--primary btn--sm"
+                disabled={busy || (readiness ? !readiness.can_lock : false)}
+                title={readiness && !readiness.can_lock ? readiness.blockers.map((b) => b.message).join(" ") : undefined}
+                onClick={lockPeriod}
+              >
                 <Lock size={14} /> Khóa bảng công (LOCKED)
               </button>
             )}
           </div>
+          {canReadTotals && readiness && selectedPeriod.status !== "LOCKED" && (
+            <div
+              className="panel-body"
+              style={{
+                borderTop: "1px solid var(--line)",
+                display: "grid",
+                gap: 10,
+                background: readiness.blockers.length > 0 ? "rgba(245, 158, 11, 0.06)" : "rgba(16, 185, 129, 0.06)",
+              }}
+            >
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  onClick={() => setAnomalyFilter(readiness.unresolved_anomalies_count > 0 ? "UNRESOLVED" : "ALL")}
+                >
+                  <AlertTriangle size={14} /> Ngoại lệ chưa xử lý: <strong>{readiness.unresolved_anomalies_count}</strong>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  onClick={() => setAnomalyFilter(readiness.pending_ot_entries_count > 0 ? "PENDING_OT" : "ALL")}
+                >
+                  <Clock size={14} /> OT chờ xác nhận: <strong>{readiness.pending_ot_entries_count} ca ({fmtMinutes(readiness.pending_ot_minutes)})</strong>
+                </button>
+                <Badge tone={readiness.pending_adjustments_count > 0 ? "warn" : "neutral"}>
+                  Giải trình chờ duyệt: {readiness.pending_adjustments_count}
+                </Badge>
+                {readiness.is_stale && <Badge tone="danger">Cần chạy đối soát lại</Badge>}
+              </div>
+              {readiness.blockers.length > 0 ? (
+                <div style={{ display: "grid", gap: 4, fontSize: 13 }}>
+                  <strong style={{ color: "var(--text-1)" }}>Điều kiện chưa đạt để HR duyệt / khóa kỳ:</strong>
+                  <ul style={{ margin: 0, paddingLeft: 18, color: "var(--text-2)", display: "grid", gap: 2 }}>
+                    {readiness.blockers.map((b) => (
+                      <li key={b.code}>{b.message}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "var(--ok, #059669)" }}>
+                  <CheckCircle2 size={15} />
+                  <span>Kỳ công đã sạch ngoại lệ và OT — sẵn sàng để HR duyệt và khóa.</span>
+                </div>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -461,7 +567,7 @@ export default function ManagerAttendancePage() {
         )}
       </div>
 
-      {error && <ErrorPanel message={error} onRetry={load} />}
+      {error && <ErrorPanel message={error} onRetry={() => void loadCatalog()} />}
 
       {loading ? (
         <LoadingPanel rows={5} />
@@ -544,7 +650,9 @@ export default function ManagerAttendancePage() {
                         Công: {fmtMinutes(e.actual_worked_minutes)} · Nghỉ: {e.break_minutes}p
                         {e.pending_ot_minutes > 0 && !e.ot_approved ? ` · OT chờ duyệt: ${fmtMinutes(e.pending_ot_minutes)}` : ""}
                         {approvedOt > 0 ? ` · OT đã duyệt: ${fmtMinutes(approvedOt)}` : ""}
-                        {e.confirmed_by_lead_id ? " · Tổ trưởng đã xác nhận" : ""}
+                        {e.confirmed_by_lead_role === "SHIFT_LEAD" && " · Trưởng ca đã xác nhận"}
+                        {e.confirmed_by_lead_role === "TEAM_LEAD" && " · Tổ trưởng đã xác nhận"}
+                        {e.confirmed_by_lead_id && !e.confirmed_by_lead_role && " · Đã xác nhận công"}
                         {e.confirmed_by_manager_id ? " · Quản lý đã xác nhận" : ""}
                         {e.resolution_note ? ` · Ghi chú: ${e.resolution_note}` : ""}
                       </div>

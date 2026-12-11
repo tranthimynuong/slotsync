@@ -1,7 +1,13 @@
 from datetime import date, datetime
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.scheduling.geofence import validate_boundary
+
+Longitude = Annotated[float, Field(ge=-180, le=180)]
+Latitude = Annotated[float, Field(ge=-90, le=90)]
 
 
 class EmploymentTermCreate(BaseModel):
@@ -79,6 +85,14 @@ class GeofenceConfig(BaseModel):
     longitude: float = Field(ge=-180, le=180)
     radius_m: int = Field(ge=30, le=2000)
     max_accuracy_m: int = Field(default=100, ge=10, le=500)
+    boundary: list[tuple[Longitude, Latitude]] | None = Field(default=None, min_length=4, max_length=121)
+
+    @field_validator("boundary")
+    @classmethod
+    def check_boundary(cls, boundary: list[tuple[float, float]] | None):
+        if boundary is not None:
+            validate_boundary(boundary)
+        return boundary
 
 
 class GeofenceOut(GeofenceConfig):
@@ -157,6 +171,26 @@ class TimesheetPeriodOut(BaseModel):
     created_at: datetime
 
 
+class TimesheetPeriodBlocker(BaseModel):
+    code: str
+    message: str
+    count: int = 0
+
+
+class TimesheetPeriodReadinessOut(BaseModel):
+    period_id: UUID
+    status: str
+    reconciled: bool
+    is_stale: bool
+    unresolved_anomalies_count: int
+    pending_ot_entries_count: int
+    pending_ot_minutes: int
+    pending_adjustments_count: int
+    can_approve: bool
+    can_lock: bool
+    blockers: list[TimesheetPeriodBlocker]
+
+
 class AttendanceEntryConfirm(BaseModel):
     note: str | None = Field(default=None, max_length=500)
     approve_ot: bool = False
@@ -196,6 +230,7 @@ class AttendanceEntryOut(BaseModel):
     anomaly_resolved: bool
     resolution_note: str | None = None
     confirmed_by_lead_id: UUID | None
+    confirmed_by_lead_role: Literal["TEAM_LEAD", "SHIFT_LEAD"] | None = None
     confirmed_by_manager_id: UUID | None
 
 

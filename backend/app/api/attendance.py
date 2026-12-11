@@ -25,6 +25,7 @@ from app.schemas.attendance import (
     TimesheetPeriodCreate,
     TimesheetPeriodHistoryOut,
     TimesheetPeriodOut,
+    TimesheetPeriodReadinessOut,
     TimesheetPeriodReturn,
 )
 from app.viewmodels.attendance_vm import AttendanceViewModel
@@ -124,8 +125,12 @@ def confirm_attendance_entry(
 
 
 @router.get("/adjustments", response_model=list[AttendanceAdjustmentOut])
-def list_attendance_adjustments(actor: AttendanceReadDep, db: DbDep):
-    return AttendanceViewModel(db).list_adjustments(actor)
+def list_attendance_adjustments(
+    actor: AttendanceReadDep,
+    db: DbDep,
+    period_id: Annotated[UUID | None, Query()] = None,
+):
+    return AttendanceViewModel(db).list_adjustments(actor, period_id=period_id)
 
 
 @router.post("/adjustments", response_model=AttendanceAdjustmentOut, status_code=status.HTTP_201_CREATED)
@@ -150,6 +155,11 @@ def decide_attendance_adjustment(
 @router.get("/periods/{period_id}/history", response_model=list[TimesheetPeriodHistoryOut])
 def list_timesheet_period_history(period_id: UUID, _actor: AttendanceReadDep, db: DbDep):
     return AttendanceViewModel(db).list_period_history(period_id)
+
+
+@router.get("/periods/{period_id}/readiness", response_model=TimesheetPeriodReadinessOut)
+def get_timesheet_period_readiness(period_id: UUID, actor: AdjustReviewDep, db: DbDep):
+    return AttendanceViewModel(db).get_period_readiness(actor, period_id)
 
 
 @router.post("/periods/{period_id}/review", response_model=TimesheetPeriodOut)

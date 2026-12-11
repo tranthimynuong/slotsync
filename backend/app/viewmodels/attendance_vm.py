@@ -29,6 +29,7 @@ from app.models.requests import LeaveRequest
 from app.models.scheduling import Assignment, ScheduleVersion
 from app.models.shifts import ShiftInstance
 from app.scheduling.attendance_engine import EmploymentTermRule, ReconciledAttendance, reconcile_shift_attendance
+from app.scheduling.geofence import boundary_clearance_m
 from app.schemas.attendance import (
     AttendanceAdjustmentCreate,
     AttendanceAdjustmentDecision,
@@ -38,7 +39,9 @@ from app.schemas.attendance import (
     EmploymentTermCreate,
     GeofenceConfig,
     TimesheetPeriodAction,
+    TimesheetPeriodBlocker,
     TimesheetPeriodCreate,
+    TimesheetPeriodReadinessOut,
     TimesheetPeriodReturn,
 )
 
@@ -351,6 +354,126 @@ class AttendanceViewModel:
         self._apply_reconciled_to_entry(entry, rec)
         entry.anomaly_code = rec.anomaly_code
 
+    def get_period_readiness(self, actor: User, period_id: UUID) -> TimesheetPeriodReadinessOut:
+        """Compute exact approval/lock readiness counts & blockers for HR and Manager."""
+        if actor.role not in {UserRole.HR, UserRole.MANAGER}:
+            raise ForbiddenError("Chỉ HR hoặc Quản lý mới được xem trạng thái sẵn sàng duyệt kỳ công.")
+        period = self.db.get(TimesheetPeriod, period_id)
+        if not period:
+            raise NotFoundError("Không tìm thấy kỳ bảng công.")
+
+        m_first, m_last, period_start_vn, period_end_vn, _ = self._month_bounds(period.period_month)
+        blockers: list[TimesheetPeriodBlocker] = []
+
+        sample_line = self.db.scalar(
+            select(TimesheetLine).where(TimesheetLine.period_id == period.id).limit(1)
+        )
+        reconciled = sample_line is not None
+        is_stale = False
+        if not reconciled:
+            blockers.append(
+                TimesheetPeriodBlocker(
+                    code="ERR_TIMESHEET_NOT_RECONCILED",
+                    message="Kỳ bảng công chưa được đối soát hoặc chưa có dòng công.",
+                    count=1,
+                )
+            )
+        else:
+            reconciled_iso = (sample_line.snapshot_meta or {}).get("reconciled_at")
+            if reconciled_iso:
+                reconciled_at = datetime.fromisoformat(reconciled_iso)
+                newer_event = self.db.scalar(
+                    select(AttendanceEvent.id)
+                    .where(
+                        AttendanceEvent.occurred_at >= period_start_vn - timedelta(hours=14),
+                        AttendanceEvent.occurred_at <= period_end_vn + timedelta(hours=14),
+                        AttendanceEvent.created_at > reconciled_at,
+                    )
+                    .limit(1)
+                )
+                if newer_event is not None:
+                    is_stale = True
+                    blockers.append(
+                        TimesheetPeriodBlocker(
+                            code="ERR_TIMESHEET_STALE",
+                            message="Có dữ liệu chấm công mới sau lần đối soát gần nhất; cần chạy đối soát lại.",
+                            count=1,
+                        )
+                    )
+
+        unresolved_anomalies_count, pending_ot_entries_count, pending_ot_minutes = self.db.execute(
+            select(
+                select(func.count(AttendanceEntry.id))
+                .where(
+                    AttendanceEntry.period_id == period.id,
+                    AttendanceEntry.anomaly_code.is_not(None),
+                    AttendanceEntry.anomaly_resolved.is_(False),
+                )
+                .scalar_subquery(),
+                select(func.count(AttendanceEntry.id))
+                .where(
+                    AttendanceEntry.period_id == period.id,
+                    AttendanceEntry.pending_ot_minutes > 0,
+                    AttendanceEntry.ot_approved.is_(False),
+                )
+                .scalar_subquery(),
+                select(func.coalesce(func.sum(AttendanceEntry.pending_ot_minutes), 0))
+                .where(
+                    AttendanceEntry.period_id == period.id,
+                    AttendanceEntry.pending_ot_minutes > 0,
+                    AttendanceEntry.ot_approved.is_(False),
+                )
+                .scalar_subquery(),
+            )
+        ).one()
+        unresolved_count = int(unresolved_anomalies_count or 0)
+        pending_ot_entries = int(pending_ot_entries_count or 0)
+        pending_ot_mins = int(pending_ot_minutes or 0)
+
+        if unresolved_count > 0:
+            blockers.append(
+                TimesheetPeriodBlocker(
+                    code="ERR_UNRESOLVED_ANOMALIES",
+                    message=f"Còn {unresolved_count} ngoại lệ chấm công chưa được xử lý.",
+                    count=unresolved_count,
+                )
+            )
+        if pending_ot_entries > 0:
+            blockers.append(
+                TimesheetPeriodBlocker(
+                    code="ERR_UNCONFIRMED_OT",
+                    message=f"Còn {pending_ot_entries} ca ({pending_ot_mins} phút) tăng ca thực tế chờ Quản lý xác nhận.",
+                    count=pending_ot_entries,
+                )
+            )
+
+        pending_adjustments_count = int(
+            self.db.scalar(
+                select(func.count(AttendanceAdjustment.id)).where(
+                    AttendanceAdjustment.status == "PENDING",
+                    or_(
+                        AttendanceAdjustment.period_id == period.id,
+                        (AttendanceAdjustment.work_date >= m_first) & (AttendanceAdjustment.work_date <= m_last),
+                    ),
+                )
+            )
+            or 0
+        )
+
+        return TimesheetPeriodReadinessOut(
+            period_id=period.id,
+            status=period.status,
+            reconciled=reconciled,
+            is_stale=is_stale,
+            unresolved_anomalies_count=unresolved_count,
+            pending_ot_entries_count=pending_ot_entries,
+            pending_ot_minutes=pending_ot_mins,
+            pending_adjustments_count=pending_adjustments_count,
+            can_approve=(period.status == "REVIEW" and len(blockers) == 0),
+            can_lock=(period.status == "APPROVED" and len(blockers) == 0),
+            blockers=blockers,
+        )
+
     def _assert_period_ready_to_approve_or_lock(self, period: TimesheetPeriod) -> None:
         """Ensure period has reconciled lines, is fresh against latest events, and has no unresolved issues (#11, #13)."""
         lines = list(self.db.scalars(select(TimesheetLine).where(TimesheetLine.period_id == period.id)))
@@ -410,10 +533,13 @@ class AttendanceViewModel:
             raise ForbiddenError()
         self.db.execute(text("SELECT pg_advisory_xact_lock(70124)"))
         current = self.get_geofence(actor)
+        values = payload.model_dump(mode="json")
         if current:
+            if current.boundary is not None and "boundary" not in payload.model_fields_set:
+                values["boundary"] = current.boundary
             current.is_active = False
             self.db.flush()
-        row = AttendanceGeofence(**payload.model_dump(), is_active=True, created_by=actor.id)
+        row = AttendanceGeofence(**values, is_active=True, created_by=actor.id)
         self.db.add(row)
         self.db.flush()
         self.db.add(
@@ -423,7 +549,12 @@ class AttendanceViewModel:
                 action="ATTENDANCE_GEOFENCE_CONFIGURED",
                 entity_type="attendance_geofence",
                 entity_id=row.id,
-                after_state={"name": row.name, "radius_m": row.radius_m},
+                after_state={
+                    "name": row.name,
+                    "radius_m": row.radius_m if row.boundary is None else None,
+                    "boundary_vertices": len(row.boundary) - 1 if row.boundary else None,
+                    "max_accuracy_m": row.max_accuracy_m,
+                },
             )
         )
         self.db.commit()
@@ -456,8 +587,19 @@ class AttendanceViewModel:
         lat1, lon1, lat2, lon2 = map(radians, (payload.latitude, payload.longitude, fence.latitude, fence.longitude))
         hav = sin((lat2 - lat1) / 2) ** 2 + cos(lat1) * cos(lat2) * sin((lon2 - lon1) / 2) ** 2
         distance_m = 2 * 6371000 * asin(min(1, sqrt(hav)))
-        if distance_m + payload.accuracy_m > fence.radius_m:
-            raise BusinessRuleError("ERR_OUTSIDE_GEOFENCE", "Bạn cần ở trong khuôn viên công xưởng để chấm công.")
+        if fence.boundary is None:
+            clearance_m = fence.radius_m - distance_m
+            if clearance_m < payload.accuracy_m:
+                raise BusinessRuleError("ERR_OUTSIDE_GEOFENCE", "Bạn cần ở trong khuôn viên công xưởng để chấm công.")
+        else:
+            clearance_m = boundary_clearance_m(fence.boundary, (payload.longitude, payload.latitude))
+            if clearance_m is None:
+                raise BusinessRuleError("ERR_OUTSIDE_GEOFENCE", "Vị trí đang ở ngoài khuôn viên chấm công.")
+            if clearance_m < payload.accuracy_m:
+                raise BusinessRuleError(
+                    "ERR_GEOFENCE_EDGE_UNCERTAIN",
+                    "Vị trí quá gần ranh giới so với sai số GPS. Hãy di chuyển sâu hơn vào trong khuôn viên.",
+                )
 
         now = now_utc()
 
@@ -554,6 +696,7 @@ class AttendanceViewModel:
             raw_payload={
                 "accuracy_m": payload.accuracy_m,
                 "distance_m": round(distance_m),
+                "boundary_clearance_m": round(clearance_m, 1),
                 "geofence_id": str(fence.id),
                 "shift_id": str(matched_shift_id) if matched_shift_id else None,
                 "unscheduled": matched_shift_id is None,
@@ -958,6 +1101,7 @@ class AttendanceViewModel:
                     )
                     if facts_changed:
                         entry.confirmed_by_lead_id = None
+                        entry.confirmed_by_lead_role = None
                         entry.confirmed_by_lead_at = None
                         entry.confirmed_by_manager_id = None
                         entry.confirmed_by_manager_at = None
@@ -1038,6 +1182,7 @@ class AttendanceViewModel:
                     self.db.add(entry)
                 elif entry.check_in_at != new_ci or entry.check_out_at != new_co or entry.anomaly_code != new_anom:
                     entry.confirmed_by_lead_id = None
+                    entry.confirmed_by_lead_role = None
                     entry.confirmed_by_lead_at = None
                     entry.confirmed_by_manager_id = None
                     entry.confirmed_by_manager_at = None
@@ -1170,6 +1315,7 @@ class AttendanceViewModel:
         now = now_utc()
         if actor.role in {UserRole.TEAM_LEAD, UserRole.SHIFT_LEAD}:
             entry.confirmed_by_lead_id = actor.id
+            entry.confirmed_by_lead_role = actor.role.value
             entry.confirmed_by_lead_at = now
             if payload.note:
                 entry.resolution_note = payload.note.strip()
@@ -1276,8 +1422,19 @@ class AttendanceViewModel:
         self.db.refresh(row)
         return row
 
-    def list_adjustments(self, actor: User) -> list[AttendanceAdjustment]:
+    def list_adjustments(self, actor: User, period_id: UUID | None = None) -> list[AttendanceAdjustment]:
         query = self._scope(select(AttendanceAdjustment), actor, AttendanceAdjustment, AttendanceAdjustment.work_date)
+        if period_id is not None:
+            period = self.db.get(TimesheetPeriod, period_id)
+            if period is None:
+                return []
+            m_first, m_last, _, _, _ = self._month_bounds(period.period_month)
+            query = query.where(
+                or_(
+                    AttendanceAdjustment.period_id == period.id,
+                    (AttendanceAdjustment.work_date >= m_first) & (AttendanceAdjustment.work_date <= m_last),
+                )
+            )
         return list(self.db.scalars(query.order_by(AttendanceAdjustment.created_at.desc())))
 
     def decide_adjustment(

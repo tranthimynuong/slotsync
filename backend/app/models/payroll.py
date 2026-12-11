@@ -90,6 +90,7 @@ class AttendanceGeofence(Base, UUIDMixin, CreatedAtMixin):
     latitude: Mapped[float] = mapped_column(nullable=False)
     longitude: Mapped[float] = mapped_column(nullable=False)
     radius_m: Mapped[int] = mapped_column(Integer, nullable=False)
+    boundary: Mapped[list[list[float]] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     max_accuracy_m: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id"))
@@ -189,6 +190,7 @@ class AttendanceEntry(Base, UUIDMixin, TimestampMixin):
     confirmed_by_lead_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
     )
+    confirmed_by_lead_role: Mapped[str | None] = mapped_column(Text, nullable=True)
     confirmed_by_lead_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     confirmed_by_manager_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
