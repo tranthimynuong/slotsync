@@ -16,6 +16,7 @@ from app.scheduling.validator import (
     compute_ot_slices,
     has_approved_leave_conflict,
     is_employee_capable,
+    is_employee_employed,
     is_module_allowed,
 )
 
@@ -23,7 +24,7 @@ from app.scheduling.validator import (
 class GreedySolver:
     """Deterministic Greedy baseline solver (Section 3.2.4 — no backtracking)."""
 
-    def solve(self, snapshot: SchedulingSnapshot) -> SolverResult:
+    def solve(self, snapshot: SchedulingSnapshot, *, time_limit_seconds: float = 10.0) -> SolverResult:
         t0 = pytime.perf_counter()
         emp_map = {e.id: e for e in snapshot.employees}
         shift_map = {s.id: s for s in snapshot.shifts}
@@ -91,6 +92,8 @@ class GreedySolver:
                 return False, 0, {}
             req_caps = snapshot.position_required_caps.get(position_id, frozenset())
             for seg_s, seg_e in seg_intervals:
+                if not is_employee_employed(emp, seg_s, seg_e):
+                    return False, 0, {}
                 if not is_employee_capable(emp, req_caps, seg_s, seg_e):
                     return False, 0, {}
                 if has_approved_leave_conflict(emp, seg_s, seg_e):
@@ -236,7 +239,14 @@ class GreedySolver:
                     emp_ot_day[chosen.id][d] = emp_ot_day[chosen.id].get(d, 0) + m
 
         # Phase 2: Split-shift fallback ONLY in REPLAN mode (BR06)
-        if snapshot.mode == OptimizationMode.REPLAN:
+        phase1_has_shortage = any(
+            (d.shift_id, d.position_id, slot_no, segment_no) not in filled_slots
+            for d in sorted_demands
+            for slot_no in range(1, d.required_count + 1)
+            for segment_no in (1, 2)
+        )
+        if (snapshot.mode == OptimizationMode.REPLAN and phase1_has_shortage
+                and time_limit_seconds - (pytime.perf_counter() - t0) >= 3.0):
             for demand in sorted_demands:
                 shift = shift_map[demand.shift_id]
                 if snapshot.replan_at is not None and shift.start_at <= snapshot.replan_at:

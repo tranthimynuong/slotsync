@@ -23,7 +23,7 @@ def main() -> None:
     args = parser.parse_args()
 
     settings = get_settings()
-    dsn = settings.database_url.replace("postgresql+psycopg://", "postgresql://")
+    dsn = settings.maintenance_database_url.replace("postgresql+psycopg://", "postgresql://")
     sql_dir = Path(__file__).resolve().parents[1] / "migrations" / "sql"
     sql_files = sorted(sql_dir.glob("*.sql"))
 

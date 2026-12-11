@@ -7,7 +7,12 @@ from sqlalchemy.orm import Session
 
 from app.core.deps import RequestMeta
 from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
-from app.core.time import VN_TZ, now_utc, overlap_minutes, week_bounds_utc, week_start_of, weekly_cutoff_schedule
+from app.core.time import (
+    now_utc,
+    overlap_minutes,
+    week_start_of,
+    weekly_cutoff_schedule,
+)
 from app.models.enums import (
     AuditScope,
     IncidentStatus,
@@ -22,7 +27,6 @@ from app.models.identity import User
 from app.models.operations import AuditLog, Incident, Notification
 from app.models.requests import LeaveRequest, Preference
 from app.repositories.hr_repo import HRRepository
-from app.repositories.identity_repo import IdentityRepository
 from app.repositories.ops_repo import OperationsRepository
 from app.repositories.request_repo import RequestRepository
 from app.repositories.schedule_repo import ScheduleRepository
@@ -202,10 +206,8 @@ class RequestViewModel:
                     replan_weeks.add(shift.week_start)
             for wk in self._weeks_in_range(payload.start_at,payload.end_at):
                 self.sched_repo.mark_drafts_stale(wk)
-            for manager in IdentityRepository(self.db).list_users(role=UserRole.MANAGER,is_active=True):
-                self.ops_repo.add_notification(Notification(user_id=manager.id,type="EMERGENCY_LEAVE",
-                    title="Có báo nghỉ khẩn cấp",body="Kiểm tra sự cố và bản nháp tái lập lịch.",
-                    payload={"leave_request_id":str(leave.id)}))
+            self.ops_repo.notify_managers(notif_type="EMERGENCY_LEAVE", title="Có báo nghỉ khẩn cấp",
+                body="Kiểm tra sự cố và bản nháp tái lập lịch.", payload={"leave_request_id": str(leave.id)})
 
         self.ops_repo.add_audit_log(
             AuditLog(
@@ -227,14 +229,16 @@ class RequestViewModel:
         )
         self.db.commit()
         if replan_weeks:
+            from app.core.database import worker_session_factory
             from app.viewmodels.schedule_vm import ScheduleViewModel
             for wk in sorted(replan_weeks):
                 try:
-                    ScheduleViewModel(self.db).create_optimization_run(actor,
-                        OptimizationRunCreate(week_start=wk,mode=OptimizationMode.REPLAN,leave_request_id=leave.id),
-                        RequestMeta(meta.request_id,meta.ip_address,meta.user_agent,None))
+                    with worker_session_factory()() as worker_db:
+                        ScheduleViewModel(worker_db).create_optimization_run(actor,
+                            OptimizationRunCreate(week_start=wk,mode=OptimizationMode.REPLAN,leave_request_id=leave.id),
+                            RequestMeta(meta.request_id,meta.ip_address,meta.user_agent,None),
+                            emergency_leave_trigger=True)
                 except Exception:
-                    self.db.rollback()
                     logger.exception("Failed to queue emergency replan for week %s",wk)
         return leave
 

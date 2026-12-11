@@ -13,6 +13,7 @@ from app.models.hr import (
     PositionCapability,
     Team,
 )
+from app.models.planning import EmployeeModule, Module
 from app.models.shifts import RotationConfig, WorkPlan
 
 
@@ -43,6 +44,8 @@ class HRRepository:
         *,
         team_ids: list[UUID] | None = None,
         status: EmployeeStatus | None = None,
+        module_lead_user_id: UUID | None = None,
+        active_on: date | None = None,
     ) -> list[Employee]:
         stmt = (
             select(Employee)
@@ -53,6 +56,15 @@ class HRRepository:
             stmt = stmt.where(Employee.team_id.in_(team_ids))
         if status is not None:
             stmt = stmt.where(Employee.status == status)
+        if module_lead_user_id is not None:
+            if active_on is None:
+                raise ValueError("active_on is required for module scope")
+            scoped = select(EmployeeModule.employee_id).join(Module).where(
+                Module.shift_lead_user_id == module_lead_user_id, Module.is_active.is_(True),
+                EmployeeModule.valid_from <= active_on,
+                EmployeeModule.valid_to.is_(None) | (EmployeeModule.valid_to >= active_on),
+            )
+            stmt = stmt.where(Employee.id.in_(scoped))
         return list(self.db.scalars(stmt).all())
 
     def get_employee(self, employee_id: UUID) -> Employee | None:

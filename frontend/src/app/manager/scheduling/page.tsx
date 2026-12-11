@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { AnnualWorkspace } from "@/app/manager/annual/page";
-import { MonthlyWorkspace } from "@/app/manager/monthly/page";
+import { AnnualWorkspace } from "@/components/AnnualWorkspace";
+import { MonthlyWorkspace } from "@/components/MonthlyWorkspace";
 import WeeklyPage from "@/app/manager/schedule/page";
 import { Segmented } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
@@ -14,8 +14,8 @@ export default function SchedulingCenterPage() {
   const { user } = useAuth();
   const options = useMemo(() => {
     const items: Array<{ value: View; label: string }> = [];
-    if (hasPermission(user, "planning.annual")) items.push({ value: "year", label: "Năm" });
-    if (hasPermission(user, "planning.monthly")) items.push({ value: "month", label: "Tháng" });
+    if (hasPermission(user, "planning.annual.read")) items.push({ value: "year", label: "Năm" });
+    if (hasPermission(user, "planning.monthly.read")) items.push({ value: "month", label: "Tháng" });
     if (hasPermission(user, "schedule.read")) items.push({ value: "week", label: "Tuần" });
     return items;
   }, [user]);

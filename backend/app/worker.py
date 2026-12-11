@@ -3,13 +3,14 @@
 Run with: uv run python -m app.worker
 """
 
+import argparse
 import logging
 import os
 import socket
 import time
 from datetime import timedelta
 
-from app.core.database import SessionLocal
+from app.core.database import assert_runtime_connection, worker_session_factory
 from app.core.time import now_utc
 from app.repositories.schedule_repo import ScheduleRepository
 from app.viewmodels.schedule_vm import ScheduleViewModel
@@ -18,7 +19,10 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger("slotsync.worker")
 
 
-def run_worker_forever(poll_interval_seconds: float = 1.0) -> None:
+def run_worker_forever(poll_interval_seconds: float = 1.0, *, once: bool = False) -> None:
+    SessionLocal = worker_session_factory()
+    with SessionLocal() as db:
+        assert_runtime_connection(db)
     worker_id = f"{socket.gethostname()}-{os.getpid()}"
     logger.info("SlotSync optimization worker started (worker_id=%s)", worker_id)
 
@@ -37,6 +41,9 @@ def run_worker_forever(poll_interval_seconds: float = 1.0) -> None:
                 db.commit()
 
             if run_id is None:
+                if once:
+                    logger.info("No queued jobs; worker RLS connection is ready")
+                    return
                 time.sleep(poll_interval_seconds)
                 continue
 
@@ -51,10 +58,18 @@ def run_worker_forever(poll_interval_seconds: float = 1.0) -> None:
                     res.solver_outcome.value if res.solver_outcome else None,
                     res.runtime_ms,
                 )
+                if once:
+                    if res.status.value in {"FAILED", "STALE"}:
+                        raise RuntimeError("Worker job did not succeed")
+                    return
         except Exception:
+            if once:
+                raise
             logger.exception("Optimization worker iteration failed")
             time.sleep(max(1.0, poll_interval_seconds))
 
 
 if __name__ == "__main__":
-    run_worker_forever()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--once", action="store_true")
+    run_worker_forever(once=parser.parse_args().once)

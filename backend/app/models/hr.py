@@ -1,7 +1,7 @@
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Text, func
+from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, Text, func
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -58,6 +58,28 @@ class Employee(Base, UUIDMixin, TimestampMixin):
         "EmployeeCapability",
         back_populates="employee",
         cascade="all, delete-orphan",
+    )
+
+
+class EmployeeTeamHistory(Base, UUIDMixin, CreatedAtMixin):
+    __tablename__ = "employee_team_history"
+
+    employee_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.employees.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    team_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.teams.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    valid_from: Mapped[date] = mapped_column(Date, nullable=False)
+    valid_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    created_by: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"),
+        nullable=True,
     )
 
 

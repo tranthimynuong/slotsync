@@ -31,7 +31,7 @@ def serialize_snapshot(snapshot: SchedulingSnapshot) -> dict[str, Any]:
     payload = asdict(snapshot)
     payload["employees"] = sorted(payload["employees"], key=lambda e: str(e["id"]))
     for employee in payload["employees"]:
-        for key in ("capabilities", "work_plan_intervals", "approved_leaves", "boundary_assignments"):
+        for key in ("allowed_modules", "capabilities", "work_plan_intervals", "approved_leaves", "boundary_assignments"):
             employee[key] = sorted(employee[key], key=lambda item: json.dumps(_canonical(item), sort_keys=True))
     payload["shifts"] = sorted(payload["shifts"], key=lambda s: str(s["id"]))
     payload["demands"] = sorted(payload["demands"], key=lambda d: (str(d["shift_id"]), str(d["position_id"])))

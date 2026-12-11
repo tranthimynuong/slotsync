@@ -5,7 +5,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.deps import ROLE_PERMISSIONS, RequestMeta, invalidate_user_auth_cache
+from app.core.database import bind_rls_context
+from app.core.deps import (
+    ROLE_PERMISSIONS,
+    RequestMeta,
+    apply_rls_context,
+    invalidate_user_auth_cache,
+)
 from app.core.errors import (
     BusinessRuleError,
     ConflictError,
@@ -72,6 +78,8 @@ class AuthViewModel:
 
     def login(self, payload: LoginRequest, meta: RequestMeta) -> TokenResponse:
         now = now_utc()
+        bind_rls_context(self.db, auth_email=payload.email.strip().lower(), auth_hash="",
+                         current_user_id="", current_role="", token_version="", current_employee_id="")
         user = self.id_repo.get_user_by_email(payload.email)
         if user is None:
             raise UnauthorizedError("Email hoặc mật khẩu không chính xác.")
@@ -111,6 +119,7 @@ class AuthViewModel:
             self.db.commit()
             raise UnauthorizedError("Email hoặc mật khẩu không chính xác.")
 
+        apply_rls_context(self.db, user)
         user.failed_attempts = 0
         user.locked_until = None
         user.last_login_at = now
@@ -141,6 +150,8 @@ class AuthViewModel:
 
     def refresh(self, payload: RefreshRequest, meta: RequestMeta) -> TokenResponse:
         now = now_utc()
+        bind_rls_context(self.db, auth_hash=sha256_hex(payload.refresh_token), auth_email="",
+                         current_user_id="", current_role="", token_version="", current_employee_id="")
         session = self.id_repo.get_session_by_hash(sha256_hex(payload.refresh_token))
         if session is None or session.revoked_at is not None or session.expires_at <= now:
             raise UnauthorizedError("Refresh token không hợp lệ hoặc đã hết hạn.")
@@ -150,6 +161,7 @@ class AuthViewModel:
             raise UnauthorizedError("Tài khoản không còn hợp lệ.")
         if session.token_version != user.token_version:
             raise UnauthorizedError("Phiên đăng nhập đã bị thu hồi.")
+        apply_rls_context(self.db, user)
 
         # Rotate refresh token
         session.revoked_at = now

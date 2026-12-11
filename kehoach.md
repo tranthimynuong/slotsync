@@ -251,6 +251,42 @@ Ma trận quyền của hệ thống là chính sách cố định tại Backend
 | Cấu hình phiên bản quy tắc (`rule_versions`)       | —                         | Toàn quyền          | Xem                      | Xem                      | Xem                   | —              |
 | Xem nhật ký kiểm toán (`audit_logs`)                | Log kỹ thuật/tài khoản | Log nghiệp vụ lịch | —                       | —                       | Log nhân sự/công/lương | —            |
 
+### 2.6.1. Quyền và phạm vi đã bổ sung ngày 06/12/2026
+
+Ma trận sáu vai trò tại §2.6 tiếp tục là chính sách chuẩn; các quy định dưới đây làm rõ quyền đọc, quyền ghi và giới hạn của phiên bản lịch tuần hiện tại. Frontend nhận capability từ `/me`; capability chỉ điều khiển giao diện, FastAPI vẫn kiểm tra role và phạm vi cho từng tài nguyên.
+
+| Chức năng | ADMIN | MANAGER | SHIFT_LEAD | TEAM_LEAD | HR | EMPLOYEE |
+| --- | --- | --- | --- | --- | --- | --- |
+| Đọc kế hoạch năm/tháng và định biên | Cấm | Toàn bộ | Module được giao | Module có nhân viên tổ mình trong năm hiệu lực | Toàn bộ | Cấm |
+| Tạo/sửa kế hoạch tháng, sinh ca tuần | Cấm | Toàn bộ | Module được giao | Cấm | Cấm | Cấm |
+| Công bố năm/tháng/tuần | Cấm | Toàn bộ | Cấm | Cấm | Cấm | Cấm |
+| Đọc sự kiện công, công theo ngày và giải trình | Cấm | Toàn bộ | Nhân viên thuộc module vào ngày công; dòng có ca phải thuộc module quản lý | Nhân viên tổ mình | Toàn bộ | Của mình |
+| Đọc tổng hợp công tháng (`/attendance/periods/{id}/lines`) | Cấm | Toàn bộ | Cấm | Cấm | Toàn bộ | Của mình |
+| Xác nhận dòng công (`/attendance/entries/{id}/confirm`) | Cấm | Xác nhận quản lý và xử lý ngoại lệ | Xác nhận trưởng ca trong module | Xác nhận hiện diện tổ mình | Cấm | Cấm |
+| Tạo giải trình công | Cấm | Cấm | Cấm | Cấm | Cho nhân viên được chỉ định | Của mình |
+| Duyệt/từ chối giải trình | Cấm | Có, không tự duyệt | Cấm | Cấm | Có, không tự duyệt | Cấm |
+| Mở kỳ, đối soát, chuyển REVIEW, khóa công | Cấm | Cấm | Cấm | Cấm | Toàn quyền | Cấm |
+| Điều khoản lương/chính sách/bảng lương | Cấm | Cấm | Cấm | Cấm | Toàn quyền | Chỉ phiếu lương đã chốt/đã trả và ước tính cơ bản của mình |
+
+* **Tách quyền đọc và ghi kế hoạch:** `planning.annual.read` và `planning.monthly.read` dành cho Manager, Shift Lead, Team Lead và HR theo phạm vi trên. `planning.annual` vẫn là quyền quản lý năm của Manager; `planning.monthly` dành cho Manager/Shift Lead; `planning.publish` chỉ dành cho Manager. Quyền đọc không cho phép tạo, sửa hoặc công bố.
+* **Công theo ngày và tổng hợp tháng:** kiểm tra cùng một phạm vi trên danh sách sự kiện, dòng công và giải trình; không dùng ID tùy ý để xác nhận người ngoài tổ/module. Hiệu lực `employee_modules.valid_from/to` được so với ngày công, không so riêng ngày hiện tại. Tổng hợp tháng bao gồm dữ liệu cả kỳ nên không cấp cho Shift Lead/Team Lead; hai vai trò xem dòng theo ngày trong phạm vi. Danh sách hồ sơ nhân sự của Shift Lead chỉ gồm nhân viên có liên kết module còn hiệu lực tại ngày truy cập.
+* **Tuần liên module:** phiên bản lịch và job tối ưu hiện là đơn vị nguyên tử theo tuần. Shift Lead chỉ được chạy tối ưu, sửa/xóa nháp, kiểm tra, gửi REVIEW, xem job/snapshot và gửi đề nghị OT khi **mọi ca của tuần có module và tất cả module đó thuộc quyền quản lý của mình**. Tuần có ca chưa gắn module hoặc có module của trưởng ca khác phải do Manager xử lý; không cho thao tác toàn tuần rồi lọc kết quả sau. Danh sách/chi tiết lịch và chênh lệch của Shift Lead được lọc theo module; Team Lead được lọc theo phân công tổ mình. Đây là giới hạn triển khai của phân quyền ghi lịch tuần, không cấp quyền công bố cho Shift Lead.
+* **Nguồn sinh tuần:** kế hoạch năm và mọi kế hoạch tháng chạm tuần phải `ACTIVE`, đúng revision nguồn; kiểm tra module trước khi ghi ca/định biên. Không được ghi đè tuần đã công bố.
+* **Bất biến sau khóa:** API khóa bản ghi kỳ công trước khi xác nhận hoặc duyệt giải trình; từ chối sửa dòng, duyệt giải trình vào kỳ `LOCKED`, nhập công trực tiếp vào kỳ đã khóa hoặc tham chiếu dòng công của người/ngày khác. Migration `0008_attendance_scope_and_lock` bổ sung trigger chặn INSERT/UPDATE/DELETE dòng công/tổng hợp của kỳ khóa và chặn sửa/xóa chính kỳ khóa, kể cả tài khoản DB có quyền bỏ qua RLS. Thay đổi sau khóa phải qua quy trình điều chỉnh riêng tại §3.7.1; endpoint hiện tại không sửa lại kỳ gốc.
+* **RLS và kết nối thực tế (07/12/2026):** migration 0009–0010 hoàn thiện policy cho API, xác thực và worker. Backend hiện dùng `slotsync_api`, worker dùng `slotsync_worker`; cả hai là `NOBYPASSRLS`, không sở hữu schema/bảng, không có quyền superuser/tạo role/tạo database hoặc membership kế thừa. Owner chỉ dùng cho migration/seed/backup. Startup và `/ready` từ chối runtime có đặc quyền hoặc bảng thiếu RLS. FastAPI vẫn kiểm tra cả quyền và phạm vi dữ liệu.
+
+### 2.6.2. Role PostgreSQL và ngữ cảnh RLS — 07/12/2026
+
+Sáu vai trò nghiệp vụ giữ nguyên. Role PostgreSQL là tài khoản kỹ thuật, không bổ sung vai trò nghiệp vụ thứ bảy.
+
+| Role/kết nối | Phạm vi |
+| --- | --- |
+| `slotsync_api` / `DATABASE_URL` | Policy theo người dùng đã xác thực và sáu vai trò nghiệp vụ. Chưa có ngữ cảnh thì không đọc được nhân viên. Người dùng thường chỉ đọc tài khoản mình; Manager kiểm tra người phụ trách module qua hàm hẹp, không đọc hash mật khẩu người khác. |
+| `slotsync_worker` / `WORKER_DATABASE_URL` | Đọc dữ liệu vận hành cần cho solver; ghi job và kết quả lịch nháp. Không đọc hợp đồng, lương, công, phiên đăng nhập hoặc hộp thông báo; thông báo chỉ được INSERT. Không ghi lịch đã công bố. Audit chỉ thuộc scheduling/system. |
+| Owner / `DATABASE_ADMIN_URL` | Chỉ migration, cấp quyền runtime, seed chính thức, backup/restore và thiết lập fixture kiểm thử có rollback; không dùng phục vụ request hoặc worker. |
+
+Ngữ cảnh `user_id`, `employee_id`, `token_version` dùng biến giao dịch cục bộ và được gắn lại khi Session mở giao dịch mới sau commit. Quyền được đối chiếu với tài khoản hoạt động và phiên bản token trong DB, không tin nhãn role do client tự gửi. Kiểm thử xác nhận không rò ngữ cảnh qua pool và không nâng quyền bằng nhãn GUC. Thay đổi nguyện vọng/nghỉ/OT vô hiệu hóa độ sẵn sàng bản nháp qua trigger phạm vi hẹp, không cấp quyền nhân viên sửa toàn bộ lịch nháp. Manager giữ quyền công bố. Fingerprint chuẩn hóa thứ tự module đa kỹ năng để API và worker không báo `STALE` chỉ vì thứ tự truy vấn khác nhau.
+
 ## 2.7. Use Case và User Story trọng tâm
 
 | Mã UC | Tên Use Case                        | Tác nhân                  | Luồng chính                                                                                                                                                         | Ngoại lệ & Hậu điều kiện                                                                                          |
@@ -407,7 +443,7 @@ Sử dụng phương pháp tối ưu tuần tự theo thứ tự ưu tiên trong
 
 *Nguyên tắc bảo mật DB, RBAC & Chính sách PostgreSQL RLS:*
 * Mọi kiểm tra phân quyền (Role 6 vai trò + Data Scope theo Module/Tổ/Cá nhân) được thực thi tại tầng FastAPI; frontend route guard chỉ phục vụ UX.
-* Ở tầng CSDL PostgreSQL (`slotsync.*`), **100% bảng nghiệp vụ bật Row Level Security (RLS)** đi kèm **chính sách RLS thực sự theo từng vai trò** (`20261202000100_v6_governance_payroll_rls.sql`). FastAPI thiết lập biến phiên giao dịch cục bộ (`SET LOCAL app.current_user_id`, `app.current_role`, `app.current_employee_id`) trên mỗi request đã xác thực (hoặc dùng role DB không có `BYPASSRLS` trong môi trường sản xuất):
+* Ở tầng CSDL PostgreSQL (`slotsync.*`), **100% bảng nghiệp vụ bật Row Level Security (RLS)** đi kèm **chính sách RLS thực sự theo từng vai trò** (migration 0008–0010 bổ sung cho baseline). FastAPI thiết lập biến giao dịch cục bộ (`app.current_user_id`, `app.current_role`, `app.current_employee_id`, `app.token_version`) trên mỗi request đã xác thực và bắt buộc dùng runtime role không có `BYPASSRLS`, không sở hữu bảng; xem §2.6.2:
   * Bảng dữ liệu nhạy cảm (`compensation_terms`, `employment_terms`, `payroll_periods`, `payroll_runs`, `payslips`, `payslip_lines`): chỉ `HR` đọc/ghi toàn bộ; `EMPLOYEE` chỉ đọc dòng của chính `employee_id` mình; **`ADMIN`, `MANAGER`, `SHIFT_LEAD`, `TEAM_LEAD` bị chặn hoàn toàn**.
   * Bảng chấm công (`attendance_events`, `attendance_adjustments`, `attendance_entries`, `timesheet_lines`): `HR` toàn quyền; `EMPLOYEE` chỉ đọc/gửi giải trình cho chính mình; `MANAGER`/`SHIFT_LEAD`/`TEAM_LEAD` chỉ đọc phạm vi vận hành.
   * Không expose bảng trực tiếp qua Supabase Data API cho `anon` và không đưa `service_role` key vào Frontend.
@@ -625,6 +661,71 @@ Luồng nguồn dữ liệu chính duy nhất: **Lịch vận hành Năm theo Mo
 | T23 | Sao lưu và khôi phục dữ liệu               | Chạy script backup PostgreSQL, xóa dữ liệu mẫu và thực hiện restore                                             | Khôi phục toàn vẹn 100% dữ liệu và lịch sử chạy thực nghiệm                                        | NFR09               |
 | T24 | Khả năng sử dụng & Hiệu năng API           | Kiểm thử giao diện trên Chrome/Firefox/Mobile; đo tải 10 người dùng đồng thời                               | Ca đêm hiển thị rõ `T -> T+1`; API đọc $p95 \le 1\text{s}$, API ghi $p95 \le 2\text{s}$           | NFR01, NFR06, NFR07 |
 
+### 4.3.1. Công cụ kiểm chứng bổ sung ngày 06/12/2026
+
+Chạy từ thư mục `backend`, sau `alembic upgrade head` và nạp dữ liệu bằng seed chính thức. Test tích hợp dùng PostgreSQL thực với giao dịch ngoài và savepoint; bản ghi kiểm thử được rollback, không tạo file mock hoặc dữ liệu frontend giả.
+
+```powershell
+python -m pytest -q
+python -m scripts.test_live_api --base-url http://127.0.0.1:8000
+python -m scripts.benchmark_solvers --week 2027-01-04 --runs 5 --time-limit 10
+python -m scripts.load_test_api --base-url http://127.0.0.1:8000 --workers 10 --samples 10
+```
+
+* **Phân quyền:** `tests/test_attendance_scope.py` kiểm tra sáu vai trò qua HTTP và ViewModel, đọc/xác nhận ngoài tổ/module, liên kết module hết hạn, tham chiếu dòng của người khác, duyệt giải trình sau khóa, trigger chống sửa trực tiếp, quyền đọc kế hoạch và chặn tối ưu tuần ngoài phạm vi. `tests/test_planning_flow.py` theo hợp đồng hàm hiện tại và công bố nguồn năm/tháng trước khi sinh tuần.
+* **Live API:** `scripts/test_live_api.py` dùng sáu tài khoản của seed chính thức, kiểm tra đăng nhập, quyền tài khoản, cô lập lương, cấm công bố với năm vai trò khác Manager và quyền đọc công. Chỉ ghi phiên xác thực; không công bố/sửa lịch. Nếu database chưa có kỳ công, các vòng kiểm tra dòng công qua HTTP trực tiếp không có dữ liệu để chạy; test tích hợp có rollback vẫn kiểm tra trường hợp này. Có thể cấu hình mật khẩu qua `SLOTSYNC_TEST_PASSWORD`.
+* **Benchmark:** `scripts/benchmark_solvers.py` lấy snapshot thực bằng `ScheduleViewModel.build_snapshot`, chỉ tạo biến thể thử nghiệm trong bộ nhớ. DS01 thêm 3 khoảng nghỉ ngắn và 40 nguyện vọng; DS02 cho 3 nhân viên bảo trì nghỉ; DS03 tách một ca để kiểm chứng hai nghỉ khẩn cấp và hai người nhận nửa ca; DS04 thêm ca biên trước tuần; DS05 dời sang tuần tháng 7 để tách đúng 20h OT trong tháng và 114h trong năm, phân bố ledger không vượt trần ngày; DS06 nhân bản nhân sự trong bộ nhớ lên 60/100 người. Xuất hash nguồn/biến thể, số phút thiếu/OT, số đoạn chia, vi phạm, trạng thái và thời gian. Thiếu người ở DS02/DS04/DS05 được báo đúng, không gọi bản nháp là đủ điều kiện công bố. Script trả mã lỗi khi vi phạm ràng buộc cứng, solver lỗi hoặc DS01/DS03/DS06 không phủ đủ.
+* **Tải API:** `scripts/load_test_api.py` đo p95 đọc và refresh phiên đăng nhập với 10 phiên đồng thời, 100 mẫu mỗi loại; ngưỡng đọc 1s, ghi 2s. Đây là phép đo các endpoint được ghi trong kết quả, không thay cho tải công bố lịch/đối soát/lương hoặc kiểm tra trình duyệt Chrome/Firefox/Mobile. Đăng xuất thu hồi toàn bộ phiên của tài khoản nên chỉ chạy bằng tài khoản nghiệm thu trên môi trường kiểm chứng riêng.
+* **Backup/restore T23:** `scripts/database_backup.py` dùng `pg_dump`/`pg_restore` PostgreSQL 16+; snapshot `REPEATABLE READ` dùng chung cho dump và checksum từng bảng, kèm checksum archive. Không đưa mật khẩu vào argv/log. Restore yêu cầu database đích rỗng và khác nguồn; không tự xóa hoặc ghi đè dữ liệu có sẵn. Sau restore so sánh số dòng và hash nội dung tất cả bảng `slotsync` với manifest của backup.
+
+```powershell
+python -m scripts.database_backup backup --archive C:\backups\slotsync.dump
+# Đặt SLOTSYNC_RESTORE_DATABASE_URL bằng kết nối database kiểm chứng riêng, rỗng.
+python -m scripts.database_backup verify --archive C:\backups\slotsync.dump --target-url-env SLOTSYNC_RESTORE_DATABASE_URL
+```
+
+Kết quả ngày 06/12/2026: 42 test backend đạt, Ruff trên các file Python được sửa đạt; frontend production build và typecheck đạt; Live API đăng nhập/kiểm tra quyền đủ sáu vai trò đạt. Benchmark 5 lần/thuật toán, giới hạn 10s, snapshot nguồn `735a55cc7b84bd7c8d37a8136a3ebb555daa925293bd584f4d3e7ec1049f7c7f`: không có vi phạm cứng; DS01/DS03/DS06 đủ người, DS03 có 2 đoạn chia; DS02 thiếu 2.880 phút ở cả hai thuật toán, DS04 Greedy thiếu 720 phút còn CP-SAT đủ, DS05 chặn OT và báo thiếu 50.400 phút. CP-SAT với 100 người có median 1.421ms, max 1.527ms; đây là kết quả máy/môi trường hiện tại, không cam kết hiệu năng triển khai khác. Lần đo tải cuối với 10 phiên, 100 mẫu/loại: p95 `GET /attendance/periods` 0,1886s và `POST /auth/refresh` 0,3459s; nguồn chưa có kỳ công nên phép đo đọc này có tập kết quả rỗng, không đại diện tải đối soát hay truy vấn công lớn. Docker, backup/restore đầu cuối và kiểm tra trình duyệt chưa được nghiệm thu tại môi trường này do chưa có Docker/PostgreSQL client tools, database restore riêng và lượt kiểm tra UI; không đánh dấu T23/T24 hoàn tất chỉ dựa vào các lệnh trên.
+
+### 4.3.2. Kết quả nghiệm thu bổ sung ngày 07/12/2026
+
+Kết quả này cập nhật trạng thái chờ của lần kiểm tra 06/12.
+
+#### BYPASSRLS và phân quyền
+
+Đã chuyển kết nối thực sang `slotsync_api`/`slotsync_worker`, tách owner bảo trì và áp dụng đến Alembic `0010_rls_personal_side_effects`. Kiểm tra bằng login API thật cho thấy `rolsuper=false`, `rolbypassrls=false`, không sở hữu bảng và không đọc được nhân viên khi thiếu ngữ cảnh. **60/60 test backend đạt** trên database restore, gồm sáu vai trò, phạm vi công/lương, khóa kỳ, ngữ cảnh sau commit/pool, giả nhãn role và giới hạn worker. Runtime không cho tắt yêu cầu RLS. Chuỗi `alembic upgrade head` từ database trống đạt trên PostgreSQL 18; đã sửa tham chiếu bảng legacy `role_permissions` để khởi tạo mới không lỗi. Chưa xác nhận chuỗi migration trên PostgreSQL 16 container.
+
+#### Backup/restore — T23
+
+**Đạt trên PostgreSQL 18.7 cục bộ biệt lập:** nguồn chỉ được đọc; backup dùng snapshot nhất quán, archive checksum và manifest. Restore vào database rỗng của cluster mới chỉ lắng nghe loopback, xác thực SCRAM; **51/51 bảng** khớp số dòng và hash nội dung. Role runtime/ACL được cấp lại sau restore. Tiếp đó 60 test backend và luồng API ghi thực đạt: đăng nhập, nguyện vọng, tạo/hủy nghỉ, tối ưu qua worker riêng, validate/review/publish, lịch cá nhân, thông báo/audit, cô lập lương và nghỉ khẩn cấp kích hoạt worker tái lập. Hai job cuối đều `SUCCEEDED/OPTIMAL`. Thao tác nghiệm thu ghi chỉ chạy trên bản restore dùng một lần; cluster đã dừng sau kiểm tra.
+
+Bằng chứng cuối: `%TEMP%\slotsync-restore-au2dpbx5` (archive, manifest, cluster đã dừng); log `%TEMP%\slotsync-acceptance-final.log`. Đây là tệp tạm ngoài repository, có thể bị hệ điều hành dọn. Backup chứa dữ liệu nguồn, cần bảo vệ như dữ liệu thật. Script không xóa/ghi đè nguồn hoặc đích có dữ liệu.
+
+```powershell
+# Từ backend; công cụ PostgreSQL cùng hoặc mới hơn phiên bản nguồn.
+python -m scripts.verify_backup_local --pg-bin C:\path\to\pgsql\bin
+```
+
+Script cũng kiểm tra migration trên database trống riêng. Workflow ghi từ chối chạy nếu không có cờ database dùng một lần và kết nối loopback đúng đích nghiệm thu.
+
+#### Trình duyệt — phần UI của T24
+
+Cypress 16.5 dùng Live API và login PostgreSQL thực với RLS: **Edge 158 đạt 7/7, Firefox 161 đạt 7/7**. Kiểm tra đăng nhập/định danh đủ sáu vai trò, ranh giới quyền lương, chặn trang không được phép; Employee xem lịch và công ở viewport 390×844, không tràn ngang. Chờ dữ liệu tải xong trước kiểm tra/chụp ảnh; không stub response hoặc dùng mock frontend. Ảnh ở `%TEMP%\slotsync-browser-evidence\roles.cy.js`.
+
+Đây là Edge/Firefox desktop và viewport mobile; chưa nghiệm thu Chrome riêng, điện thoại vật lý, GPS/geofence thực hoặc toàn bộ luồng nghiệp vụ bằng UI. Không đánh dấu toàn bộ T24 hoàn tất từ 14 ca này. Frontend **`tsc --noEmit` và production build đạt** trong lần kiểm tra cuối.
+
+```powershell
+# Khởi động frontend/API nghiệm thu, cấu hình baseUrl/apiUrl trong cypress.config.cjs.
+# Từ frontend:
+npm run test:e2e
+npx cypress run --browser firefox --headless
+```
+
+#### Docker — chờ khởi động lại Windows
+
+Đã cài Docker Desktop (CLI 29.10.1), WSL 3.0.5 và bật tính năng Windows cần thiết với tùy chọn không tự reboot. `docker compose config --quiet` đạt. Compose tách credential owner/API/worker; API và worker không nhận URL owner. Mật khẩu DB/API/worker và JWT được sinh ngẫu nhiên vào `.env` gốc đã gitignore.
+
+**Chưa đạt nghiệm thu container đầu cuối:** Windows còn cờ `RebootPending`, Docker Desktop chưa chạy engine. Người dùng cho phép cài đặt nhưng yêu cầu hỏi trước restart; chưa tự khởi động lại. Sau khi được phép restart cần build/up, kiểm tra migration một lần, health/readiness, seed chính thức, login/RBAC qua frontend proxy và worker trên PostgreSQL 16 container, rồi cập nhật kết quả tại đây. Không xóa volume cũ để làm kiểm tra xanh.
+
 ## 4.4. Quản trị rủi ro
 
 | Rủi ro                                                                           | Mức độ   | Biện pháp phòng ngừa và giảm thiểu                                                                                                 |
@@ -639,7 +740,9 @@ Luồng nguồn dữ liệu chính duy nhất: **Lịch vận hành Năm theo Mo
 
 ### Quy chuẩn triển khai & Bàn giao
 
-* Đóng gói toàn bộ hệ thống bằng `docker-compose.yml` gồm 4 dịch vụ: `frontend`, `backend-api`, `backend-worker` và `postgres`.
+* `docker-compose.yml` gồm bốn dịch vụ chạy dài hạn `frontend`, `backend` (API), `worker`, `db` (PostgreSQL 16), cùng dịch vụ khởi tạo một lần `migrate`. Database healthy → `migrate` chạy `scripts.bootstrap_database` (Alembic head và cấp login/ACL runtime) → API/worker khởi động → API `/ready` đạt thì frontend khởi động. Không gắn SQL rời vào initdb. Frontend dùng Next.js standalone, gọi `/api/v1/*` cùng origin và proxy nội bộ đến `backend:8000`; Docker context loại `.env`, `.venv`, `node_modules`, `.next`. Dependencies backend dùng `uv.lock --frozen`, frontend dùng `npm ci`. Từ gốc dự án chạy `backend\.venv\Scripts\python.exe backend\scripts\configure_compose.py` để tạo secret trước `docker compose up --build -d`.
+* Database Docker cũ tạo bằng ba SQL initdb nhưng chưa có `alembic_version` phải kiểm tra schema/backup rồi stamp đúng revision thực tế trước nâng cấp; không tự stamp head hoặc xóa volume. Môi trường mới chạy từ database rỗng. Seed dùng dịch vụ bảo trì, là lệnh riêng sau migration: `docker compose run --rm migrate uv run --frozen --no-dev python -m seed.load_baseline`; các tùy chọn `--year-2026`/`--year-2027` chỉ dùng theo quy trình seed đã nêu, không tự chạy khi khởi động.
+* Không dùng Docker: từ `backend`, đặt URL owner trong môi trường bảo trì, chạy `alembic upgrade head` và `python -m scripts.provision_runtime --write-env .env`. Script sinh credential runtime, ghi `.env` đã gitignore, không in mật khẩu. API dùng `DATABASE_URL`, worker dùng `WORKER_DATABASE_URL`; không phát URL owner cho tiến trình phục vụ API/worker trong triển khai thực tế.
 * Cung cấp tệp `.env.example`, script khởi tạo database (`alembic upgrade head`), script nạp dữ liệu chuẩn (`python -m seed.load_baseline`) và script chạy benchmark tự động.
 * Hồ sơ bàn giao gồm: Mã nguồn sạch, Tài liệu SRS v5.0, Sơ đồ ERD, Tài liệu OpenAPI (`/docs`), Báo cáo kiểm thử (`T01–T24`) và Báo cáo thực nghiệm so sánh CP-SAT vs. Greedy.
 

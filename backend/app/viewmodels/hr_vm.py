@@ -1,12 +1,13 @@
 from datetime import date, datetime, time, timedelta
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.deps import RequestMeta
 from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
-from app.core.time import VN_TZ, now_utc, rotation_team_code
+from app.core.time import VN_TZ, now_utc, rotation_team_code, to_vn
 from app.models.enums import (
     AuditScope,
     EmployeeStatus,
@@ -15,7 +16,7 @@ from app.models.enums import (
     UserRole,
     WorkPlanSource,
 )
-from app.models.hr import Employee, EmployeeCapability, Position, Team
+from app.models.hr import Employee, EmployeeCapability, EmployeeTeamHistory, Position, Team
 from app.models.identity import User
 from app.models.operations import AuditLog, OvertimeLedger
 from app.models.shifts import WorkPlan
@@ -64,6 +65,8 @@ class HRViewModel:
         ]
 
     def list_employees(self, actor: User, status: EmployeeStatus | None = None) -> list[Employee]:
+        if actor.role == UserRole.SHIFT_LEAD:
+            return self.hr_repo.list_employees(status=status, module_lead_user_id=actor.id, active_on=to_vn(now_utc()).date())
         if actor.role == UserRole.TEAM_LEAD:
             teams = self.hr_repo.get_teams_by_lead(actor.id)
             return self.hr_repo.list_employees(team_ids=[t.id for t in teams], status=status)
@@ -87,6 +90,16 @@ class HRViewModel:
         except IntegrityError as exc:
             self.db.rollback()
             raise ConflictError("Mã nhân viên hoặc tài khoản liên kết đã tồn tại.") from exc
+
+        self.db.add(
+            EmployeeTeamHistory(
+                employee_id=emp.id,
+                team_id=emp.team_id,
+                valid_from=to_vn(emp.effective_from).date(),
+                valid_to=to_vn(emp.effective_to).date() if emp.effective_to else None,
+                created_by=actor.id,
+            )
+        )
 
         self.sched_repo.mark_drafts_stale()
         self.ops_repo.add_audit_log(
@@ -118,7 +131,38 @@ class HRViewModel:
         before = {"full_name": emp.full_name, "team_id": str(emp.team_id), "status": emp.status.value}
         if payload.full_name is not None:
             emp.full_name = payload.full_name.strip()
-        if payload.team_id is not None:
+        if payload.team_id is not None and payload.team_id != emp.team_id:
+            today_vn = to_vn(now_utc()).date()
+            open_history = self.db.scalar(
+                select(EmployeeTeamHistory)
+                .where(EmployeeTeamHistory.employee_id == emp.id, EmployeeTeamHistory.valid_to.is_(None))
+                .order_by(EmployeeTeamHistory.valid_from.desc())
+                .limit(1)
+            )
+            if open_history is not None:
+                if open_history.valid_from >= today_vn:
+                    open_history.team_id = payload.team_id
+                else:
+                    open_history.valid_to = today_vn - timedelta(days=1)
+                    self.db.add(
+                        EmployeeTeamHistory(
+                            employee_id=emp.id,
+                            team_id=payload.team_id,
+                            valid_from=today_vn,
+                            valid_to=to_vn(emp.effective_to).date() if emp.effective_to else None,
+                            created_by=actor.id,
+                        )
+                    )
+            else:
+                self.db.add(
+                    EmployeeTeamHistory(
+                        employee_id=emp.id,
+                        team_id=payload.team_id,
+                        valid_from=today_vn,
+                        valid_to=to_vn(emp.effective_to).date() if emp.effective_to else None,
+                        created_by=actor.id,
+                    )
+                )
             emp.team_id = payload.team_id
         if payload.user_id is not None:
             emp.user_id = payload.user_id

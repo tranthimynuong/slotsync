@@ -124,7 +124,7 @@ export function AppShell({
         { href: "/manager/scheduling", label: "Lịch", icon: <Calendar size={16} strokeWidth={1.75} />, permission: "schedule.read" },
         { href: "/manager/setup", label: "Ca & định biên", icon: <Sliders size={16} strokeWidth={1.75} />, permission: "shifts.manage" },
         { href: "/manager/people", label: "Nhân sự & tổ", icon: <Users size={16} strokeWidth={1.75} />, permission: "hr.read" },
-        { href: "/manager/requests", label: "Yêu cầu nhân sự", icon: <CalendarClock size={16} strokeWidth={1.75} />, permission: "leave.read" },
+        { href: "/manager/requests", label: "Yêu cầu nhân sự", icon: <CalendarClock size={16} strokeWidth={1.75} />, permission: "leave.read|overtime.decide|transfer.read" },
         { href: "/manager/incidents", label: "Sự cố trong ca", icon: <ShieldAlert size={16} strokeWidth={1.75} />, permission: "incidents.manage" },
         { href: "/manager/drafts", label: "Bản nháp & tối ưu", icon: <Layers size={16} strokeWidth={1.75} />, permission: "schedule.draft" },
         { href: "/manager/attendance", label: "Chấm công & bảng công", icon: <CalendarCheck size={16} strokeWidth={1.75} />, permission: "attendance.read" },
@@ -134,7 +134,7 @@ export function AppShell({
     {
       label: "Theo dõi & lịch sử",
       items: [
-        { href: role === "admin" ? "/admin/notifications" : "/manager/notifications", label: "Thông báo & Nhật ký", icon: <Bell size={16} strokeWidth={1.75} />, badge: unread || undefined },
+        { href: role === "admin" ? "/admin/notifications" : "/manager/notifications", label: hasPermission(user, "audit.read") ? "Thông báo & Nhật ký" : "Thông báo", icon: <Bell size={16} strokeWidth={1.75} />, badge: unread || undefined },
         { href: "/manager/rotation", label: "Chu kỳ xoay ca", icon: <RefreshCw size={16} strokeWidth={1.75} />, permission: "hr.read" },
         { href: "/manager/versions", label: "Phiên bản lịch", icon: <GitBranch size={16} strokeWidth={1.75} />, permission: "schedule.read" },
         { href: "/manager/solver-history", label: "Lịch sử tối ưu", icon: <History size={16} strokeWidth={1.75} />, permission: "schedule.draft" },
@@ -172,7 +172,7 @@ export function AppShell({
     raw
       .map((g) => ({
         ...g,
-        items: g.items.filter((it) => !it.permission || hasPermission(user, it.permission)),
+        items: g.items.filter((it) => !it.permission || it.permission.split("|").some((permission) => hasPermission(user, permission))),
       }))
       .filter((g) => g.items.length > 0);
 

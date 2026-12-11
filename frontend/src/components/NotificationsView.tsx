@@ -4,12 +4,17 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, CheckCheck } from "lucide-react";
 import { api } from "@/lib/api";
-import type { AppNotification } from "@/lib/types";
+import type { AppNotification, AuditLog } from "@/lib/types";
 import { timeAgo } from "@/lib/time";
+import { useAuth } from "@/lib/auth";
+import { hasPermission } from "@/lib/rbac";
 import { Badge, EmptyPanel, ErrorPanel, LoadingPanel } from "./ui";
 
 export function NotificationsView() {
+  const { user } = useAuth();
+  const canReadAudit = hasPermission(user, "audit.read");
   const [items, setItems] = useState<AppNotification[]>([]);
+  const [audits, setAudits] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -17,14 +22,18 @@ export function NotificationsView() {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.notifications();
+      const [res, logs] = await Promise.all([
+        api.notifications(),
+        canReadAudit ? api.auditLogs() : Promise.resolve({ items: [] as AuditLog[] }),
+      ]);
       setItems(res.items);
+      setAudits(logs.items);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canReadAudit]);
 
   useEffect(() => {
     load();
@@ -80,6 +89,13 @@ export function NotificationsView() {
           ))}
         </section>
       )}
+      {canReadAudit && !loading && <section className="panel" style={{ marginTop: 18 }}>
+        <div className="panel-head"><h2 className="panel-title">Nhật ký theo phạm vi quyền</h2></div>
+        {audits.length ? audits.map((entry) => <div key={entry.id} className="panel-row">
+          <div><strong>{entry.action}</strong><p style={{ fontSize: 13, color: "var(--text-2)", marginTop: 3 }}>{entry.target} · {entry.detail}</p></div>
+          <span style={{ fontSize: 12, color: "var(--text-3)" }}>{timeAgo(entry.created_at)}</span>
+        </div>) : <p style={{ padding: 18, color: "var(--text-2)" }}>Chưa có nhật ký trong phạm vi được xem.</p>}
+      </section>}
     </>
   );
 }

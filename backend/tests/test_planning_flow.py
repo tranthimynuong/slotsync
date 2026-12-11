@@ -5,14 +5,24 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.database import engine
+from app.core.database import maintenance_session_factory
 from app.models.enums import UserRole
 from app.models.hr import Position
 from app.models.identity import User
 from app.models.shifts import ShiftTemplate
-from app.schemas.planning import AnnualPlanCreate, AnnualRuleCreate, AnnualStaffingRuleCreate, GenerateWeekFromMonthly, MonthlyPlanCreate, MonthlyRebaseRequest
+from app.schemas.planning import (
+    AnnualPlanCreate,
+    AnnualRuleCreate,
+    AnnualStaffingRuleCreate,
+    GenerateWeekFromMonthly,
+    MonthlyPlanCreate,
+    MonthlyRebaseRequest,
+    PlanPublishRequest,
+)
 from app.viewmodels.planning_vm import PlanningViewModel
 from app.viewmodels.schedule_vm import ScheduleViewModel
+
+engine = maintenance_session_factory().kw["bind"]
 
 
 def test_annual_monthly_weekly_inheritance_and_stale_fingerprint() -> None:
@@ -34,31 +44,33 @@ def test_annual_monthly_weekly_inheritance_and_stale_fingerprint() -> None:
                     start_date=date(2030, 1, 1), end_date=date(2030, 12, 31),
                     shift_template_id=template.id, position_id=position.id, required_count=1,
                 ))
+                vm.publish_annual(manager, annual.id, PlanPublishRequest(revision=annual.revision))
                 monthly = vm.create_monthly(manager, MonthlyPlanCreate(annual_plan_id=annual.id, month_start=date(2030, 1, 1)))
                 assert monthly.source_annual_revision == annual.revision
-                assert len(vm.monthly_days(monthly.id)) == 31
-                assert vm.monthly_requirements(monthly.id)
+                assert len(vm.monthly_days(manager, monthly.id)) == 31
+                assert vm.monthly_requirements(manager, monthly.id)
+                # Edit while DRAFT, then publish before generating weekly shifts.
+                requirement = vm.monthly_requirements(manager, monthly.id)[0]
+                from app.schemas.planning import MonthlyRequirementPatch
+                vm.patch_monthly_requirement(manager, monthly.id, requirement.id, MonthlyRequirementPatch(revision=monthly.revision, required_count=2))
+                vm.publish_monthly(manager, monthly.id, PlanPublishRequest(revision=monthly.revision))
 
                 week = date(2030, 1, 7)
-                result = vm.generate_week_from_monthly(GenerateWeekFromMonthly(annual_plan_id=annual.id, week_start=week))
+                result = vm.generate_week_from_monthly(manager, GenerateWeekFromMonthly(annual_plan_id=annual.id, week_start=week))
                 assert result["shift_count"] == 5
                 snapshot, _, fingerprint_before = ScheduleViewModel(db).build_snapshot(week)
                 assert len(snapshot.shifts) == 5
                 assert snapshot.source_plan_revisions
 
-                requirement = vm.monthly_requirements(monthly.id)[0]
-                from app.schemas.planning import MonthlyRequirementPatch
-                vm.patch_monthly_requirement(monthly.id, requirement.id, MonthlyRequirementPatch(revision=monthly.revision, required_count=2))
-                _, _, fingerprint_after = ScheduleViewModel(db).build_snapshot(week)
-                assert fingerprint_after != fingerprint_before
-
                 vm.add_rule(annual.id, AnnualRuleCreate(
                     start_date=date(2030, 1, 8), end_date=date(2030, 1, 8),
                     kind="HOLIDAY", is_working=False,
                 ))
-                rebased = vm.rebase_monthly(monthly.id, MonthlyRebaseRequest(revision=monthly.revision))
+                rebased = vm.rebase_monthly(manager, monthly.id, MonthlyRebaseRequest(revision=monthly.revision))
                 assert rebased.source_annual_revision == annual.revision
-                assert next(d for d in vm.monthly_days(monthly.id) if d.work_date == date(2030, 1, 8)).is_working is False
+                _, _, fingerprint_after = ScheduleViewModel(db).build_snapshot(week)
+                assert fingerprint_after != fingerprint_before
+                assert next(d for d in vm.monthly_days(manager, monthly.id) if d.work_date == date(2030, 1, 8)).is_working is False
                 assert db.get(type(requirement), requirement.id).required_count == 2
         finally:
             outer.rollback()

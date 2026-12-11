@@ -1,151 +1,68 @@
-"""Live E2E API verification script against running SlotSync v5.1 server.
-
-Usage:
-    uv run python scripts/test_live_api.py
-"""
-
-from datetime import date
-import sys
+"""Six-role Live API smoke checks; only authentication sessions are written."""
+import argparse
+import os
+from uuid import uuid4
 
 import httpx
 
-BASE_URL = "http://127.0.0.1:8000"
-API = f"{BASE_URL}/api/v1"
-DEMO_PASSWORD = "SlotSync@2027"
-WEEK_START = date(2027, 1, 4).isoformat()
+from seed.load_baseline import DEMO_PASSWORD, DEMO_USERS
 
 
-def check(cond: bool, msg: str) -> None:
-    if not cond:
-        print(f"  [FAIL] {msg}")
-        sys.exit(1)
-    print(f"  [PASS] {msg}")
+def expect(response, status, label):
+    if response.status_code != status:
+        raise AssertionError(f"{label}: expected {status}, got {response.status_code}")
+    print(f"PASS {label}")
+    return response.json() if response.content else None
 
 
-def login(client: httpx.Client, email: str, password: str = DEMO_PASSWORD) -> dict:
-    r = client.post(f"{API}/auth/login", json={"email": email, "password": password})
-    check(r.status_code == 200, f"Login {email} -> 200 (got {r.status_code}: {r.text[:160]})")
-    return r.json()
-
-
-def hdr(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
-
-
-def main() -> None:
-    with httpx.Client(timeout=30.0) as client:
-        print("=== 1. Health & Root ===")
-        r = client.get(f"{BASE_URL}/health")
-        check(r.status_code == 200 and r.json()["status"] == "ok", "GET /health -> 200 ok")
-        r = client.get(f"{BASE_URL}/")
-        check(r.status_code == 200, "GET / -> 200")
-
-        print("\n=== 2. Auth & 5-Role Login ===")
-        bad = client.post(f"{API}/auth/login", json={"email": "admin@slotsync.vn", "password": "wrong"})
-        check(bad.status_code == 401 and bad.json()["error"]["code"] == "ERR_UNAUTHORIZED", "Wrong password -> 401")
-
-        admin = login(client, "admin@slotsync.vn")
-        manager = login(client, "quanly@slotsync.vn")
-        lead = login(client, "totruong@slotsync.vn")
-        hr = login(client, "hr@slotsync.vn")
-        emp = login(client, "khoa@slotsync.vn")
-
-        check(admin["user"]["role"] == "ADMIN", "ADMIN role verified")
-        check(manager["user"]["role"] == "MANAGER", "MANAGER role verified")
-        check(lead["user"]["role"] == "TEAM_LEAD" and len(lead["user"]["managed_team_ids"]) == 1, "TEAM_LEAD scope verified")
-        check(hr["user"]["role"] == "HR", "HR role verified")
-        check(emp["user"]["role"] == "EMPLOYEE" and emp["user"]["employee_id"] is not None, "EMPLOYEE profile linked")
-
-        print("\n=== 3. RBAC Matrix & Data Scope (T21) ===")
-        check(client.get(f"{API}/users", headers=hdr(admin["access_token"])).status_code == 200, "ADMIN GET /users -> 200")
-        check(client.get(f"{API}/users", headers=hdr(manager["access_token"])).status_code == 403, "MANAGER GET /users -> 403")
-        check(client.get(f"{API}/audit-logs", headers=hdr(emp["access_token"])).status_code == 403, "EMPLOYEE GET /audit-logs -> 403")
-
-        hr_emps = client.get(f"{API}/employees", headers=hdr(hr["access_token"])).json()
-        lead_emps = client.get(f"{API}/employees", headers=hdr(lead["access_token"])).json()
-        emp_emps = client.get(f"{API}/employees", headers=hdr(emp["access_token"])).json()
-        check(len(hr_emps) == 30, f"HR sees all 30 employees (got {len(hr_emps)})")
-        check(len(lead_emps) == 8, f"TEAM_LEAD sees only TEAM_A = 8 employees (got {len(lead_emps)})")
-        check(len(emp_emps) == 1, f"EMPLOYEE sees only self = 1 employee (got {len(emp_emps)})")
-
-        print("\n=== 4. Shifts, Demands & Work Plans ===")
-        shifts = client.get(f"{API}/shifts?week_start={WEEK_START}", headers=hdr(manager["access_token"])).json()
-        demands = client.get(f"{API}/demands?week_start={WEEK_START}", headers=hdr(manager["access_token"])).json()
-        wps = client.get(f"{API}/work-plans?week_start={WEEK_START}", headers=hdr(hr["access_token"])).json()
-        check(len(shifts) == 14, f"Week {WEEK_START} has 14 shifts (got {len(shifts)})")
-        check(len(demands) == 28, f"Week {WEEK_START} has 28 demands (got {len(demands)})")
-        check(len(wps) > 0, f"Week {WEEK_START} has {len(wps)} work plan rows")
-
-        print("\n=== 5. Employee Preferences ===")
-        pref_res = client.put(
-            f"{API}/preferences",
-            headers=hdr(emp["access_token"]),
-            json={"items": [{"shift_id": shifts[0]["id"], "preference_type": "PREFER"}]},
-        )
-        check(pref_res.status_code == 200 and len(pref_res.json()) == 1, "EMPLOYEE PUT /preferences -> 200")
-
-        print("\n=== 6. Optimization: GREEDY & CP_SAT (T01) ===")
-        for algo in ("GREEDY", "CP_SAT"):
-            opt = client.post(
-                f"{API}/optimization-runs",
-                headers=hdr(manager["access_token"]),
-                json={
-                    "week_start": WEEK_START,
-                    "algorithm": algo,
-                    "mode": "INITIAL",
-                    "seed": 42,
-                    "execute_sync": True,
-                },
-            )
-            check(opt.status_code == 202, f"POST /optimization-runs ({algo}) -> 202 (got {opt.status_code}: {opt.text[:160]})")
-            data = opt.json()
-            check(data["status"] == "SUCCEEDED", f"{algo} status=SUCCEEDED (runtime={data['runtime_ms']}ms)")
-            check(data["metrics"]["total_missing_minutes"] == 0, f"{algo} missing_minutes=0")
-            check(data["metrics"]["total_ot_minutes"] == 0, f"{algo} ot_minutes=0")
-            if algo == "CP_SAT":
-                cpsat_version_id = data["target_version_id"]
-
-        print("\n=== 7. Validate & Publish Schedule (FR10, T19, T21) ===")
-        val = client.post(
-            f"{API}/schedules/{cpsat_version_id}/validate",
-            headers=hdr(manager["access_token"]),
-        )
-        check(val.status_code == 200 and val.json()["readiness"] == "READY", f"Validate CP-SAT draft -> READY ({val.json()['readiness']})")
-
-        # T21: Admin cannot publish
-        forbid_pub = client.post(
-            f"{API}/schedules/{cpsat_version_id}/publish",
-            headers=hdr(admin["access_token"]),
-            json={"revision": 1},
-        )
-        check(forbid_pub.status_code == 403, "ADMIN POST /publish -> 403 Forbidden")
-
-        # Manager publishes
-        pub = client.post(
-            f"{API}/schedules/{cpsat_version_id}/publish",
-            headers=hdr(manager["access_token"]),
-            json={"revision": 1},
-        )
-        check(pub.status_code == 200 and pub.json()["status"] == "PUBLISHED", "MANAGER POST /publish -> 200 PUBLISHED")
-
-        print("\n=== 8. Employee Published Schedule, Notifications & Audit (T22) ===")
-        my_sched = client.get(
-            f"{API}/me/schedule?week_start={WEEK_START}",
-            headers=hdr(emp["access_token"]),
-        )
-        check(my_sched.status_code == 200 and len(my_sched.json()) > 0, f"EMPLOYEE GET /me/schedule -> {len(my_sched.json())} segments")
-
-        notifs = client.get(f"{API}/notifications", headers=hdr(emp["access_token"])).json()
-        check(any(n["type"] == "SCHEDULE_PUBLISHED" for n in notifs), "EMPLOYEE received SCHEDULE_PUBLISHED notification")
-
-        mgr_audits = client.get(f"{API}/audit-logs", headers=hdr(manager["access_token"])).json()
-        check(any(a["action"] == "SCHEDULE_PUBLISHED" for a in mgr_audits), "MANAGER audit log recorded SCHEDULE_PUBLISHED")
-
-        dash = client.get(f"{API}/dashboard", headers=hdr(manager["access_token"])).json()
-        check(dash["role"] == "MANAGER" and "metrics" in dash, "MANAGER GET /dashboard -> 200")
-
-        print("\nALL LIVE E2E API CHECKS PASSED!")
+def verify(base_url):
+    with httpx.Client(base_url=base_url.rstrip("/"), timeout=30) as client:
+        expect(client.get("/ready"), 200, "database readiness")
+        expect(client.get("/api/v1/me"), 401, "anonymous denied")
+        for email, _, role in DEMO_USERS:
+            auth = expect(client.post("/api/v1/auth/login", json={
+                "email": email, "password": os.getenv("SLOTSYNC_TEST_PASSWORD", DEMO_PASSWORD),
+            }), 200, f"{role.value} login")
+            assert auth["user"]["role"] == role.value
+            headers = {"Authorization": f"Bearer {auth['access_token']}"}
+            try:
+                me = expect(client.get("/api/v1/me", headers=headers), 200, f"{role.value} identity")
+                expect(client.get("/api/v1/planning/annual", headers=headers),
+                       403 if role.value in {"ADMIN", "EMPLOYEE"} else 200, f"{role.value} annual read")
+                expect(client.get("/api/v1/planning/monthly", headers=headers),
+                       403 if role.value in {"ADMIN", "EMPLOYEE"} else 200, f"{role.value} monthly read")
+                expect(client.get("/api/v1/users", headers=headers), 200 if role.value == "ADMIN" else 403,
+                       f"{role.value} account administration")
+                expect(client.get("/api/v1/payroll/compensation-terms", headers=headers),
+                       200 if role.value == "HR" else 403, f"{role.value} compensation isolation")
+                expect(client.get("/api/v1/payroll/payslips", headers=headers),
+                       200 if role.value in {"HR", "EMPLOYEE"} else 403, f"{role.value} payslip access")
+                if role.value != "MANAGER":
+                    expect(client.post(f"/api/v1/schedules/{uuid4()}/publish", headers=headers,
+                                       json={"revision": 1}), 403, f"{role.value} cannot publish")
+                if role.value == "ADMIN":
+                    expect(client.get("/api/v1/attendance/periods", headers=headers), 403, "ADMIN cannot read attendance")
+                    continue
+                employees = expect(client.get("/api/v1/employees", headers=headers), 200, f"{role.value} employee scope")
+                if role.value == "EMPLOYEE":
+                    assert all(e["id"] == me["employee_id"] for e in employees)
+                elif role.value == "TEAM_LEAD":
+                    assert all(e["team_id"] in me["managed_team_ids"] for e in employees)
+                periods = expect(client.get("/api/v1/attendance/periods", headers=headers), 200, f"{role.value} periods")
+                for period in periods[:2]:
+                    entries = expect(client.get(f"/api/v1/attendance/periods/{period['id']}/entries", headers=headers),
+                                     200, f"{role.value} daily attendance")
+                    if role.value in {"EMPLOYEE", "TEAM_LEAD"}:
+                        assert {e["employee_id"] for e in entries} <= {e["id"] for e in employees}
+                    expect(client.get(f"/api/v1/attendance/periods/{period['id']}/lines", headers=headers),
+                           403 if role.value in {"SHIFT_LEAD", "TEAM_LEAD"} else 200, f"{role.value} monthly totals")
+            finally:
+                expect(client.post("/api/v1/auth/logout", headers=headers,
+                                   json={"refresh_token": auth["refresh_token"]}), 200, f"{role.value} logout")
+    print("All six-role Live API smoke checks passed.")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base-url", default="http://127.0.0.1:8000")
+    verify(parser.parse_args().base_url)

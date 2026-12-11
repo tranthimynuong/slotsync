@@ -133,6 +133,14 @@ def test_snapshot_archive_is_complete_and_order_independent() -> None:
     assert compute_data_fingerprint(payload) != compute_data_fingerprint(serialize_snapshot(changed))
 
 
+def test_fingerprint_ignores_module_membership_query_order() -> None:
+    snap = _build_ds01_snapshot()
+    windows = (ModuleWindow(uuid4(), snap.week_start, None), ModuleWindow(uuid4(), snap.week_start, None))
+    first = replace(snap, employees=(replace(snap.employees[0], allowed_modules=windows), *snap.employees[1:]))
+    second = replace(first, employees=(replace(first.employees[0], allowed_modules=tuple(reversed(windows))), *first.employees[1:]))
+    assert compute_data_fingerprint(serialize_snapshot(first)) == compute_data_fingerprint(serialize_snapshot(second))
+
+
 def test_module_membership_is_hard_constraint_for_both_solvers() -> None:
     week = date(2027, 1, 4)
     module_a, module_b = uuid4(), uuid4()
@@ -203,3 +211,27 @@ def test_t09_cpsat_replan_activates_split_shift_when_no_full_shift_candidate() -
     assert len(res.assignments) == 2
     assert {a.employee_id for a in res.assignments} == {e1.id, e2.id}
     assert all(a.is_split for a in res.assignments)
+
+
+def test_br06_greedy_requires_three_seconds_before_split() -> None:
+    week_start = date(2027, 1, 4)
+    team_id, position_id, shift_id = uuid4(), uuid4(), uuid4()
+    start = datetime(2027, 1, 4, 7, tzinfo=VN_TZ)
+    middle = start + timedelta(hours=6)
+    end = start + timedelta(hours=12)
+    first = EmployeeSpec(id=uuid4(), emp_code="HALF1", full_name="First", team_id=team_id,
+                         approved_leaves=((middle, end),), work_plan_intervals=((start, end),))
+    second = EmployeeSpec(id=uuid4(), emp_code="HALF2", full_name="Second", team_id=team_id,
+                          approved_leaves=((start, middle),), work_plan_intervals=((start, end),))
+    snapshot = SchedulingSnapshot(
+        week_start=week_start, rules=RuleConfig(), employees=(first, second),
+        position_required_caps={position_id: frozenset()},
+        shifts=(ShiftSpec(shift_id, week_start, start, end),),
+        demands=(DemandSpec(shift_id, position_id, "OPERATOR", 1),), mode=OptimizationMode.REPLAN,
+    )
+    short_budget = GreedySolver().solve(snapshot, time_limit_seconds=2.0)
+    assert short_budget.shortages and not short_budget.assignments
+    enough_budget = GreedySolver().solve(snapshot, time_limit_seconds=6.0)
+    assert not enough_budget.shortages
+    assert len(enough_budget.assignments) == 2
+    assert all(a.is_split for a in enough_budget.assignments)

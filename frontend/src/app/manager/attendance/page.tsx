@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { Check, Lock, Plus, RefreshCw, X } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Check, Lock, Plus, RefreshCw, RotateCcw, Send, X } from "lucide-react";
 import {
   api,
   type AttendanceAdjustment,
@@ -9,24 +9,44 @@ import {
   type AttendanceGeofence,
   type TimesheetLine,
   type TimesheetPeriod,
+  type TimesheetPeriodHistory,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { hasPermission } from "@/lib/rbac";
-import type { Employee } from "@/lib/types";
+import type { Employee, Team } from "@/lib/types";
 import { fmtDateTime, fmtMinutes } from "@/lib/time";
 import { Badge, EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/ui";
+
+const PERIOD_STATUS_LABEL: Record<TimesheetPeriod["status"], string> = {
+  OPEN: "Nháp (OPEN)",
+  REVIEW: "Chờ HR duyệt (REVIEW)",
+  APPROVED: "Đã duyệt (APPROVED)",
+  LOCKED: "Đã khóa (LOCKED)",
+};
 
 export default function ManagerAttendancePage() {
   const { user, toast } = useAuth();
   const isHR = hasPermission(user, "attendance.manage");
   const canConfirm = hasPermission(user, "attendance.confirm");
+  const canReadTotals = isHR || user?.role === "manager";
+  const canSubmitReview = canConfirm || isHR;
 
   const [periods, setPeriods] = useState<TimesheetPeriod[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [entries, setEntries] = useState<AttendanceEntry[]>([]);
   const [lines, setLines] = useState<TimesheetLine[]>([]);
+  const [history, setHistory] = useState<TimesheetPeriodHistory[]>([]);
   const [adjustments, setAdjustments] = useState<AttendanceAdjustment[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [teamFilter, setTeamFilter] = useState("");
+  const [empFilter, setEmpFilter] = useState("");
+  const [anomalyFilter, setAnomalyFilter] = useState<"ALL" | "ANOMALY" | "PENDING_OT" | "UNRESOLVED">("ALL");
+  const [drillEmpId, setDrillEmpId] = useState("");
+  const [returnReasonInput, setReturnReasonInput] = useState("");
+  const [adjNotes, setAdjNotes] = useState<Record<string, string>>({});
+  const [entryNotes, setEntryNotes] = useState<Record<string, string>>({});
+
   const [newMonth, setNewMonth] = useState(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
@@ -41,43 +61,98 @@ export default function ManagerAttendancePage() {
     setLoading(true);
     setError(null);
     try {
-      const [ps, adjs, emps] = await Promise.all([
+      const [ps, adjs, emps, ts] = await Promise.all([
         api.listTimesheetPeriods(),
         api.listAttendanceAdjustments(),
         api.employees(),
+        api.teams(),
       ]);
       setPeriods(ps);
       setAdjustments(adjs);
       setEmployees(emps.items);
+      setTeams(ts.items);
       if (isHR) {
         const geo = await api.attendanceGeofence();
         setGeofence(geo);
-        if (geo) setSite({ name: geo.name, latitude: String(geo.latitude), longitude: String(geo.longitude), radius_m: String(geo.radius_m), max_accuracy_m: String(geo.max_accuracy_m) });
+        if (geo) {
+          setSite({
+            name: geo.name,
+            latitude: String(geo.latitude),
+            longitude: String(geo.longitude),
+            radius_m: String(geo.radius_m),
+            max_accuracy_m: String(geo.max_accuracy_m),
+          });
+        }
       }
       const pid = selectedId || ps[0]?.id || "";
       setSelectedId(pid);
       if (pid) {
-        const [es, ls] = await Promise.all([api.listAttendanceEntries(pid), api.listTimesheetLines(pid)]);
+        const [es, ls, hist] = await Promise.all([
+          api.listAttendanceEntries(pid),
+          canReadTotals ? api.listTimesheetLines(pid) : Promise.resolve([]),
+          api.listTimesheetPeriodHistory(pid),
+        ]);
         setEntries(es);
         setLines(ls);
+        setHistory(hist);
       } else {
         setEntries([]);
         setLines([]);
+        setHistory([]);
       }
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, [selectedId, isHR]);
+  }, [selectedId, isHR, canReadTotals]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const empMap = useMemo(() => new Map(employees.map((e) => [e.id, e])), [employees]);
+  const empName = (id: string) => {
+    const emp = empMap.get(id);
+    return emp ? `${emp.code} · ${emp.name}` : id.slice(0, 8);
+  };
+
+  const selectedPeriod = periods.find((p) => p.id === selectedId) ?? null;
+
+  const filteredLines = useMemo(() => {
+    return lines.filter((ln) => {
+      const emp = empMap.get(ln.employee_id);
+      if (teamFilter && emp?.team_id !== teamFilter) return false;
+      if (empFilter && ln.employee_id !== empFilter) return false;
+      if (anomalyFilter === "UNRESOLVED" && ln.unresolved_anomalies === 0) return false;
+      if (anomalyFilter === "PENDING_OT" && ln.pending_ot_minutes === 0) return false;
+      return true;
+    });
+  }, [lines, empMap, teamFilter, empFilter, anomalyFilter]);
+
+  const filteredEntries = useMemo(() => {
+    return entries.filter((e) => {
+      const emp = empMap.get(e.employee_id);
+      if (teamFilter && emp?.team_id !== teamFilter) return false;
+      if (drillEmpId && e.employee_id !== drillEmpId) return false;
+      if (!drillEmpId && empFilter && e.employee_id !== empFilter) return false;
+      if (anomalyFilter === "ANOMALY" && !e.anomaly_code) return false;
+      if (anomalyFilter === "UNRESOLVED" && (!e.anomaly_code || e.anomaly_resolved)) return false;
+      if (anomalyFilter === "PENDING_OT" && (e.pending_ot_minutes === 0 || e.ot_approved)) return false;
+      return true;
+    });
+  }, [entries, empMap, teamFilter, drillEmpId, empFilter, anomalyFilter]);
 
   const saveGeofence = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     try {
       const row = await api.configureAttendanceGeofence({
-        name: site.name.trim(), latitude: Number(site.latitude), longitude: Number(site.longitude),
-        radius_m: Number(site.radius_m), max_accuracy_m: Number(site.max_accuracy_m),
+        name: site.name.trim(),
+        latitude: Number(site.latitude),
+        longitude: Number(site.longitude),
+        radius_m: Number(site.radius_m),
+        max_accuracy_m: Number(site.max_accuracy_m),
       });
       setGeofence(row);
       toast("Đã cập nhật khuôn viên chấm công.", "success");
@@ -94,22 +169,16 @@ export default function ManagerAttendancePage() {
       return;
     }
     navigator.geolocation.getCurrentPosition(
-      (position) => setSite((prev) => ({ ...prev, latitude: String(position.coords.latitude), longitude: String(position.coords.longitude) })),
+      (position) =>
+        setSite((prev) => ({
+          ...prev,
+          latitude: String(position.coords.latitude),
+          longitude: String(position.coords.longitude),
+        })),
       () => toast("Không lấy được vị trí. Hãy bật GPS hoặc nhập tọa độ thủ công.", "error"),
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
     );
   };
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const empName = (id: string) => {
-    const emp = employees.find((e) => e.id === id);
-    return emp ? `${emp.code} · ${emp.name}` : id.slice(0, 8);
-  };
-
-  const selectedPeriod = periods.find((p) => p.id === selectedId) ?? null;
 
   const createPeriod = async () => {
     setBusy(true);
@@ -139,6 +208,53 @@ export default function ManagerAttendancePage() {
     }
   };
 
+  const submitReview = async () => {
+    if (!selectedPeriod) return;
+    setBusy(true);
+    try {
+      await api.submitTimesheetReview(selectedPeriod.id, selectedPeriod.revision);
+      toast("Đã gửi bảng công lên Chờ HR duyệt (REVIEW).", "success");
+      await load();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const returnPeriod = async () => {
+    if (!selectedPeriod) return;
+    if (!returnReasonInput.trim()) {
+      toast("Vui lòng nhập lý do trả lại kỳ bảng công.", "error");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.returnTimesheetPeriod(selectedPeriod.id, selectedPeriod.revision, returnReasonInput.trim());
+      setReturnReasonInput("");
+      toast("Đã trả lại bảng công về trạng thái Nháp (OPEN).", "info");
+      await load();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const approvePeriod = async () => {
+    if (!selectedPeriod) return;
+    setBusy(true);
+    try {
+      await api.approveTimesheetPeriod(selectedPeriod.id, selectedPeriod.revision);
+      toast("Đã duyệt bảng công (APPROVED).", "success");
+      await load();
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const lockPeriod = async () => {
     if (!selectedPeriod) return;
     setBusy(true);
@@ -153,11 +269,12 @@ export default function ManagerAttendancePage() {
     }
   };
 
-  const confirmEntry = async (entryId: string) => {
+  const confirmEntry = async (entryId: string, approveOt = false) => {
     setBusy(true);
     try {
-      await api.confirmAttendanceEntry(entryId);
-      toast("Đã xác nhận dòng chấm công.", "success");
+      const note = entryNotes[entryId]?.trim();
+      await api.confirmAttendanceEntry(entryId, { note: note || undefined, approve_ot: approveOt });
+      toast(approveOt ? "Đã xác nhận OT thực tế." : "Đã xác nhận dòng chấm công.", "success");
       await load();
     } catch (e) {
       toast((e as Error).message, "error");
@@ -167,10 +284,15 @@ export default function ManagerAttendancePage() {
   };
 
   const decideAdj = async (adjId: string, approved: boolean) => {
+    const note = adjNotes[adjId]?.trim();
+    if (!approved && !note) {
+      toast("Vui lòng nhập lý do khi từ chối giải trình.", "error");
+      return;
+    }
     setBusy(true);
     try {
-      await api.decideAttendanceAdjustment(adjId, approved);
-      toast(approved ? "Đã duyệt giải trình chấm công." : "Đã từ chối giải trình.", "info");
+      await api.decideAttendanceAdjustment(adjId, approved, note || undefined);
+      toast(approved ? "Đã duyệt giải trình & cập nhật công." : "Đã từ chối giải trình.", "info");
       await load();
     } catch (e) {
       toast((e as Error).message, "error");
@@ -198,7 +320,7 @@ export default function ManagerAttendancePage() {
           <select className="select" style={{ width: "auto" }} value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
             {periods.map((p) => (
               <option key={p.id} value={p.id}>
-                Tháng {p.period_month.slice(0, 7)} ({p.status})
+                Tháng {p.period_month.slice(0, 7)} ({PERIOD_STATUS_LABEL[p.status] ?? p.status})
               </option>
             ))}
           </select>
@@ -208,34 +330,136 @@ export default function ManagerAttendancePage() {
         </div>
       </div>
 
-      {isHR && <section className="panel" aria-label="Cấu hình khuôn viên chấm công">
-        <div className="panel-head"><div><h2 className="panel-title">Khuôn viên chấm công</h2><p className="panel-sub">{geofence ? `Đang áp dụng: ${geofence.name}` : "Chưa cấu hình. Nhân viên chưa thể check-in."} Nhập tâm khuôn viên và bán kính theo mét.</p></div></div>
-        <form className="panel-body geofence-form" onSubmit={saveGeofence}>
-          <label>Tên xưởng<input className="input" required value={site.name} onChange={(e) => setSite({ ...site, name: e.target.value })} /></label>
-          <label>Vĩ độ<input className="input" type="number" step="any" min="-90" max="90" required value={site.latitude} onChange={(e) => setSite({ ...site, latitude: e.target.value })} /></label>
-          <label>Kinh độ<input className="input" type="number" step="any" min="-180" max="180" required value={site.longitude} onChange={(e) => setSite({ ...site, longitude: e.target.value })} /></label>
-          <label>Bán kính (m)<input className="input" type="number" min="30" max="2000" required value={site.radius_m} onChange={(e) => setSite({ ...site, radius_m: e.target.value })} /></label>
-          <label>Sai số GPS tối đa (m)<input className="input" type="number" min="10" max="500" required value={site.max_accuracy_m} onChange={(e) => setSite({ ...site, max_accuracy_m: e.target.value })} /></label>
-          <button type="button" className="btn btn--secondary" onClick={useCurrentLocation}>Lấy vị trí hiện tại</button>
-          <button type="submit" className="btn btn--primary" disabled={busy}>Lưu khuôn viên</button>
-        </form>
-      </section>}
+      {isHR && (
+        <section className="panel" aria-label="Cấu hình khuôn viên chấm công">
+          <div className="panel-head">
+            <div>
+              <h2 className="panel-title">Khuôn viên chấm công</h2>
+              <p className="panel-sub">
+                {geofence ? `Đang áp dụng: ${geofence.name}` : "Chưa cấu hình. Nhân viên chưa thể check-in."} Nhập tâm khuôn viên và bán kính theo mét.
+              </p>
+            </div>
+          </div>
+          <form className="panel-body geofence-form" onSubmit={saveGeofence}>
+            <label>
+              Tên xưởng
+              <input className="input" required value={site.name} onChange={(e) => setSite({ ...site, name: e.target.value })} />
+            </label>
+            <label>
+              Vĩ độ
+              <input className="input" type="number" step="any" min="-90" max="90" required value={site.latitude} onChange={(e) => setSite({ ...site, latitude: e.target.value })} />
+            </label>
+            <label>
+              Kinh độ
+              <input className="input" type="number" step="any" min="-180" max="180" required value={site.longitude} onChange={(e) => setSite({ ...site, longitude: e.target.value })} />
+            </label>
+            <label>
+              Bán kính (m)
+              <input className="input" type="number" min="30" max="2000" required value={site.radius_m} onChange={(e) => setSite({ ...site, radius_m: e.target.value })} />
+            </label>
+            <label>
+              Sai số GPS tối đa (m)
+              <input className="input" type="number" min="10" max="500" required value={site.max_accuracy_m} onChange={(e) => setSite({ ...site, max_accuracy_m: e.target.value })} />
+            </label>
+            <button type="button" className="btn btn--secondary" onClick={useCurrentLocation}>
+              Lấy vị trí hiện tại
+            </button>
+            <button type="submit" className="btn btn--primary" disabled={busy}>
+              Lưu khuôn viên
+            </button>
+          </form>
+        </section>
+      )}
 
-      {selectedPeriod && isHR && (
-        <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap", alignItems: "center" }}>
-          <Badge tone={selectedPeriod.status === "LOCKED" ? "ok" : "accent"}>{selectedPeriod.status}</Badge>
-          {selectedPeriod.status !== "LOCKED" && (
-            <>
+      {selectedPeriod && (
+        <section className="panel" style={{ marginBottom: 14 }}>
+          <div className="panel-body" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <Badge tone={selectedPeriod.status === "LOCKED" ? "ok" : selectedPeriod.status === "APPROVED" ? "accent" : "warn"}>
+              {PERIOD_STATUS_LABEL[selectedPeriod.status] ?? selectedPeriod.status}
+            </Badge>
+            {selectedPeriod.return_reason && (
+              <Badge tone="danger">Lý do trả lại: {selectedPeriod.return_reason}</Badge>
+            )}
+            {isHR && selectedPeriod.status !== "LOCKED" && (
               <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={reconcile}>
                 Chạy đối soát bảng công
               </button>
+            )}
+            {canSubmitReview && selectedPeriod.status === "OPEN" && (
+              <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={submitReview}>
+                <Send size={14} /> Gửi HR duyệt
+              </button>
+            )}
+            {isHR && selectedPeriod.status === "REVIEW" && (
+              <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={approvePeriod}>
+                <Check size={14} /> HR Duyệt bảng công
+              </button>
+            )}
+            {isHR && (selectedPeriod.status === "REVIEW" || selectedPeriod.status === "APPROVED") && (
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <input
+                  className="input"
+                  style={{ width: 220 }}
+                  placeholder="Lý do trả lại (nếu chưa đạt)"
+                  value={returnReasonInput}
+                  onChange={(e) => setReturnReasonInput(e.target.value)}
+                />
+                <button type="button" className="btn btn--danger btn--sm" disabled={busy} onClick={returnPeriod}>
+                  <RotateCcw size={14} /> Trả lại
+                </button>
+              </div>
+            )}
+            {isHR && selectedPeriod.status === "APPROVED" && (
               <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={lockPeriod}>
                 <Lock size={14} /> Khóa bảng công (LOCKED)
               </button>
-            </>
-          )}
-        </div>
+            )}
+          </div>
+        </section>
       )}
+
+      <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap", alignItems: "center" }}>
+        <select className="select" style={{ width: "auto" }} value={teamFilter} onChange={(e) => setTeamFilter(e.target.value)}>
+          <option value="">Tất cả tổ</option>
+          {teams.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.code} · {t.name}
+            </option>
+          ))}
+        </select>
+        <select
+          className="select"
+          style={{ width: "auto" }}
+          value={empFilter}
+          onChange={(e) => {
+            setEmpFilter(e.target.value);
+            setDrillEmpId("");
+          }}
+        >
+          <option value="">Tất cả nhân viên</option>
+          {employees.map((emp) => (
+            <option key={emp.id} value={emp.id}>
+              {emp.code} · {emp.name}
+            </option>
+          ))}
+        </select>
+        <select
+          className="select"
+          style={{ width: "auto" }}
+          value={anomalyFilter}
+          onChange={(e) => setAnomalyFilter(e.target.value as typeof anomalyFilter)}
+        >
+          <option value="ALL">Tất cả dòng công</option>
+          <option value="UNRESOLVED">Còn ngoại lệ chưa xử lý</option>
+          <option value="PENDING_OT">Có OT chờ xác nhận</option>
+          <option value="ANOMALY">Có ngoại lệ</option>
+        </select>
+        {drillEmpId && (
+          <button type="button" className="btn btn--secondary btn--sm" onClick={() => setDrillEmpId("")}>
+            Bỏ lọc drill-down ({empName(drillEmpId)})
+          </button>
+        )}
+      </div>
 
       {error && <ErrorPanel message={error} onRetry={load} />}
 
@@ -243,71 +467,153 @@ export default function ManagerAttendancePage() {
         <LoadingPanel rows={5} />
       ) : (
         <>
-          <section className="panel" style={{ marginBottom: 16 }}>
-            <div className="panel-head">
-              <h2 className="panel-title">Tổng hợp công theo nhân viên ({lines.length})</h2>
-            </div>
-            {lines.length === 0 ? (
-              <EmptyPanel title="Chưa có dữ liệu tổng hợp" description="Nhấn Chạy đối soát bảng công để tổng hợp từ lịch công bố & chấm công." />
-            ) : (
-              lines.map((ln) => (
-                <div key={ln.id} className="panel-row" style={{ flexWrap: "wrap" }}>
-                  <strong>{empName(ln.employee_id)}</strong>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    <Badge tone="neutral">Chuẩn: {fmtMinutes(ln.standard_minutes)}</Badge>
-                    <Badge tone="ok">Thường: {fmtMinutes(ln.regular_minutes)}</Badge>
-                    <Badge tone="accent">Đêm: {fmtMinutes(ln.night_minutes)}</Badge>
-                    <Badge tone="warn">
-                      OT: {fmtMinutes(ln.ot_weekday_minutes + ln.ot_weekend_minutes + ln.ot_holiday_minutes + ln.ot_night_weekday_minutes + ln.ot_night_weekend_minutes + ln.ot_night_holiday_minutes)}
-                    </Badge>
-                    {ln.unresolved_anomalies > 0 && <Badge tone="danger">{ln.unresolved_anomalies} ngoại lệ</Badge>}
-                  </div>
-                </div>
-              ))
-            )}
-          </section>
-
-          {entries.some((e) => e.anomaly_code) && (
+          {canReadTotals && (
             <section className="panel" style={{ marginBottom: 16 }}>
               <div className="panel-head">
-                <h2 className="panel-title">Ngoại lệ chấm công cần xác nhận</h2>
+                <h2 className="panel-title">Tổng hợp công theo nhân viên ({filteredLines.length}) — bấm để xem từng ca</h2>
               </div>
-              {entries
-                .filter((e) => e.anomaly_code)
-                .map((e) => (
-                  <div key={e.id} className="panel-row" style={{ flexWrap: "wrap" }}>
-                    <div>
-                      <strong>{empName(e.employee_id)}</strong> · {e.work_date} · <Badge tone={e.anomaly_resolved ? "ok" : "warn"}>{e.anomaly_code}</Badge>
-                      <div style={{ fontSize: 12, color: "var(--text-3)" }}>
-                        Vào: {e.check_in_at ? fmtDateTime(e.check_in_at) : "Thiếu"} · Ra: {e.check_out_at ? fmtDateTime(e.check_out_at) : "Thiếu"}
+              {filteredLines.length === 0 ? (
+                <EmptyPanel title="Chưa có dữ liệu tổng hợp" description="Nhấn Chạy đối soát bảng công để tổng hợp từ lịch công bố & chấm công." />
+              ) : (
+                filteredLines.map((ln) => {
+                  const approvedOt =
+                    ln.ot_weekday_minutes +
+                    ln.ot_weekend_minutes +
+                    ln.ot_holiday_minutes +
+                    ln.ot_night_weekday_minutes +
+                    ln.ot_night_weekend_minutes +
+                    ln.ot_night_holiday_minutes;
+                  return (
+                    <div
+                      key={ln.id}
+                      className="panel-row"
+                      style={{ flexWrap: "wrap", cursor: "pointer" }}
+                      onClick={() => setDrillEmpId((prev) => (prev === ln.employee_id ? "" : ln.employee_id))}
+                    >
+                      <strong>{empName(ln.employee_id)}</strong>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <Badge tone="neutral">Chuẩn: {fmtMinutes(ln.standard_minutes)}</Badge>
+                        <Badge tone="ok">Thường: {fmtMinutes(ln.regular_minutes)}</Badge>
+                        <Badge tone="accent">Đêm: {fmtMinutes(ln.night_minutes)}</Badge>
+                        {ln.paid_leave_minutes > 0 && <Badge tone="neutral">Nghỉ lương: {fmtMinutes(ln.paid_leave_minutes)}</Badge>}
+                        <Badge tone="ok">OT duyệt: {fmtMinutes(approvedOt)}</Badge>
+                        {ln.pending_ot_minutes > 0 && <Badge tone="warn">OT chờ: {fmtMinutes(ln.pending_ot_minutes)}</Badge>}
+                        {ln.unresolved_anomalies > 0 && <Badge tone="danger">{ln.unresolved_anomalies} ngoại lệ</Badge>}
                       </div>
                     </div>
-                    {canConfirm && !e.anomaly_resolved && (
-                      <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => confirmEntry(e.id)}>
-                        <Check size={14} /> Xác nhận hiện diện
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })
+              )}
             </section>
           )}
 
-          <section className="panel">
+          <section className="panel" style={{ marginBottom: 16 }}>
+            <div className="panel-head">
+              <h2 className="panel-title">
+                Chi tiết công theo ca ({filteredEntries.length})
+                {drillEmpId ? ` · ${empName(drillEmpId)}` : ""}
+              </h2>
+            </div>
+            {filteredEntries.length === 0 ? (
+              <div className="panel-body" style={{ color: "var(--text-3)", fontSize: 13 }}>
+                Không có dòng ca phù hợp bộ lọc.
+              </div>
+            ) : (
+              filteredEntries.map((e) => {
+                const approvedOt =
+                  e.ot_weekday_minutes +
+                  e.ot_weekend_minutes +
+                  e.ot_holiday_minutes +
+                  e.ot_night_weekday_minutes +
+                  e.ot_night_weekend_minutes +
+                  e.ot_night_holiday_minutes;
+                return (
+                  <div key={e.id} className="panel-row" style={{ flexWrap: "wrap", gap: 10 }}>
+                    <div>
+                      <strong>{empName(e.employee_id)}</strong> · <span className="tabular">{e.work_date}</span>{" "}
+                      {e.anomaly_code ? (
+                        <Badge tone={e.anomaly_resolved ? "ok" : "warn"}>{e.anomaly_code}</Badge>
+                      ) : (
+                        <Badge tone="ok">Hợp lệ</Badge>
+                      )}
+                      <div className="tabular" style={{ fontSize: 12, color: "var(--text-2)" }}>
+                        Lịch: {e.scheduled_start_at && e.scheduled_end_at ? `${fmtDateTime(e.scheduled_start_at)} → ${fmtDateTime(e.scheduled_end_at)}` : "Ngoài lịch"} · Thực tế:{" "}
+                        {e.check_in_at ? fmtDateTime(e.check_in_at) : "Thiếu"} → {e.check_out_at ? fmtDateTime(e.check_out_at) : "Thiếu"}
+                      </div>
+                      <div className="tabular" style={{ fontSize: 12, color: "var(--text-3)" }}>
+                        Công: {fmtMinutes(e.actual_worked_minutes)} · Nghỉ: {e.break_minutes}p
+                        {e.pending_ot_minutes > 0 && !e.ot_approved ? ` · OT chờ duyệt: ${fmtMinutes(e.pending_ot_minutes)}` : ""}
+                        {approvedOt > 0 ? ` · OT đã duyệt: ${fmtMinutes(approvedOt)}` : ""}
+                        {e.confirmed_by_lead_id ? " · Tổ trưởng đã xác nhận" : ""}
+                        {e.confirmed_by_manager_id ? " · Quản lý đã xác nhận" : ""}
+                        {e.resolution_note ? ` · Ghi chú: ${e.resolution_note}` : ""}
+                      </div>
+                    </div>
+                    {canConfirm && selectedPeriod?.status !== "LOCKED" && (!e.anomaly_resolved || (e.pending_ot_minutes > 0 && !e.ot_approved)) && (
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                        <input
+                          className="input"
+                          style={{ width: 170 }}
+                          placeholder="Ghi chú xác nhận"
+                          value={entryNotes[e.id] ?? ""}
+                          onChange={(ev) => setEntryNotes((prev) => ({ ...prev, [e.id]: ev.target.value }))}
+                        />
+                        {(!e.anomaly_resolved || !e.confirmed_by_lead_id) && (
+                          <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => confirmEntry(e.id, false)}>
+                            <Check size={14} /> Xác nhận công
+                          </button>
+                        )}
+                        {user?.role === "manager" && e.pending_ot_minutes > 0 && !e.ot_approved && (
+                          <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => confirmEntry(e.id, true)}>
+                            <Check size={14} /> Duyệt OT thực tế
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </section>
+
+          <section className="panel" style={{ marginBottom: 16 }}>
             <div className="panel-head">
               <h2 className="panel-title">Yêu cầu giải trình chấm công ({adjustments.length})</h2>
             </div>
             {adjustments.length === 0 ? (
-              <div className="panel-body" style={{ color: "var(--text-3)", fontSize: 13 }}>Chưa có yêu cầu giải trình nào.</div>
+              <div className="panel-body" style={{ color: "var(--text-3)", fontSize: 13 }}>
+                Chưa có yêu cầu giải trình nào.
+              </div>
             ) : (
               adjustments.map((a) => (
-                <div key={a.id} className="panel-row" style={{ flexWrap: "wrap" }}>
+                <div key={a.id} className="panel-row" style={{ flexWrap: "wrap", gap: 10 }}>
                   <div>
                     <strong>{empName(a.employee_id)}</strong> · {a.work_date} — {a.reason}
+                    {a.is_post_lock && <Badge tone="accent">Điều chỉnh sau khóa</Badge>}
+                    {(a.requested_check_in || a.requested_check_out) && (
+                      <div className="tabular" style={{ fontSize: 12, color: "var(--text-2)" }}>
+                        Đề nghị: Vào {a.requested_check_in ? fmtDateTime(a.requested_check_in) : "—"} · Ra{" "}
+                        {a.requested_check_out ? fmtDateTime(a.requested_check_out) : "—"}
+                      </div>
+                    )}
+                    {a.is_post_lock && a.status === "APPROVED" && (
+                      <div style={{ fontSize: 12, color: "var(--text-3)" }}>
+                        Chênh lệch đã ghi nhận: {a.delta_regular_minutes}p thường / {a.delta_ot_minutes}p OT
+                      </div>
+                    )}
+                    {a.review_note && <div style={{ fontSize: 12, color: "var(--text-3)" }}>Ghi chú duyệt: {a.review_note}</div>}
                   </div>
-                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                     <Badge tone={a.status === "APPROVED" ? "ok" : a.status === "REJECTED" ? "danger" : "warn"}>{a.status}</Badge>
-                    {a.status === "PENDING" && (
+                    {a.status === "PENDING" && (isHR || user?.role === "manager") && (
                       <>
+                        <input
+                          className="input"
+                          style={{ width: 170 }}
+                          placeholder="Ghi chú / lý do từ chối"
+                          value={adjNotes[a.id] ?? ""}
+                          onChange={(ev) => setAdjNotes((prev) => ({ ...prev, [a.id]: ev.target.value }))}
+                        />
                         <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => decideAdj(a.id, true)}>
                           <Check size={14} /> Duyệt
                         </button>
@@ -321,6 +627,28 @@ export default function ManagerAttendancePage() {
               ))
             )}
           </section>
+
+          {history.length > 0 && (
+            <section className="panel">
+              <div className="panel-head">
+                <h2 className="panel-title">Lịch sử trạng thái kỳ công ({history.length})</h2>
+              </div>
+              {history.map((h) => (
+                <div key={h.id} className="panel-row">
+                  <div>
+                    <Badge tone="neutral">{h.action}</Badge>{" "}
+                    <span>
+                      {h.from_status ?? "—"} → <strong>{h.to_status}</strong>
+                    </span>
+                    {h.note && <span style={{ color: "var(--text-2)", fontSize: 12.5 }}> · {h.note}</span>}
+                  </div>
+                  <span className="tabular" style={{ fontSize: 12, color: "var(--text-3)" }}>
+                    {fmtDateTime(h.created_at)}
+                  </span>
+                </div>
+              ))}
+            </section>
+          )}
         </>
       )}
     </>

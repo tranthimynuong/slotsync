@@ -16,8 +16,22 @@ class Settings(BaseSettings):
     app_timezone: str = "Asia/Ho_Chi_Minh"
 
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/slotsync"
+    database_admin_url: str | None = None
+    worker_database_url: str | None = None
+    database_require_rls: bool = True
 
-    @field_validator("database_url", mode="before")
+    @field_validator("database_require_rls")
+    @classmethod
+    def _require_rls(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("Runtime RLS validation cannot be disabled; use the maintenance URL for maintenance commands")
+        return value
+
+    @property
+    def maintenance_database_url(self) -> str:
+        return self.database_admin_url or self.database_url
+
+    @field_validator("database_url", "database_admin_url", "worker_database_url", mode="before")
     @classmethod
     def _normalize_database_url(cls, value: str) -> str:
         if isinstance(value, str):

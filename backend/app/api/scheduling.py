@@ -39,11 +39,11 @@ DiffReadDep = Annotated[
 
 @router.get("/optimization-runs")
 def list_optimization_runs(
-    _actor: PlannerDep,
+    actor: PlannerDep,
     db: DbDep,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ) -> list[OptimizationRunOut]:
-    runs = ScheduleViewModel(db).list_optimization_runs(limit=limit)
+    runs = ScheduleViewModel(db).list_runs_for_actor(actor, limit)
     return [OptimizationRunOut.model_validate(r) for r in runs]
 
 
@@ -59,20 +59,22 @@ def create_optimization_run(
 
 
 @router.get("/optimization-runs/{run_id}")
-def get_optimization_run(run_id: UUID, _planner: PlannerDep, db: DbDep) -> OptimizationRunOut:
-    run = ScheduleViewModel(db).sched_repo.get_optimization_run(run_id)
+def get_optimization_run(run_id: UUID, planner: PlannerDep, db: DbDep) -> OptimizationRunOut:
+    vm = ScheduleViewModel(db)
+    run = vm.sched_repo.get_optimization_run(run_id)
     if run is None:
         raise NotFoundError("Không tìm thấy job tối ưu.")
+    vm.assert_week_scope(planner, run.week_start)
     return OptimizationRunOut.model_validate(run)
 
 
 @router.get("/schedules")
 def list_schedules(
-    _actor: ScheduleReadDep,
+    actor: ScheduleReadDep,
     db: DbDep,
     week_start: Annotated[date | None, Query()] = None,
 ) -> list[ScheduleVersionSummaryOut]:
-    rows = ScheduleViewModel(db).list_schedules(week_start=week_start)
+    rows = ScheduleViewModel(db).list_schedules_for_actor(actor, week_start)
     return [ScheduleVersionSummaryOut.model_validate(v) for v in rows]
 
 
@@ -90,10 +92,10 @@ def get_schedule(
 def diff_schedules(
     version_id: UUID,
     compare_to: Annotated[UUID, Query()],
-    _actor: DiffReadDep,
+    actor: DiffReadDep,
     db: DbDep,
 ) -> ScheduleDiffOut:
-    return ScheduleViewModel(db).diff_schedules(version_id, compare_to)
+    return ScheduleViewModel(db).diff_for_actor(actor, version_id, compare_to)
 
 
 @router.patch("/schedules/{version_id}/assignments")
@@ -110,10 +112,12 @@ def patch_schedule_assignments(
 @router.post("/schedules/{version_id}/validate")
 def validate_schedule(
     version_id: UUID,
-    _planner: PlannerDep,
+    planner: PlannerDep,
     db: DbDep,
 ) -> ScheduleValidationOut:
-    return ScheduleViewModel(db).validate_schedule(version_id)
+    vm = ScheduleViewModel(db)
+    vm.assert_version_scope(planner, version_id)
+    return vm.validate_schedule(version_id)
 
 
 @router.post("/schedules/{version_id}/review")
@@ -169,7 +173,7 @@ def list_schedule_candidates(
     position_id: Annotated[UUID, Query()],
     start_at: Annotated[datetime, Query()],
     end_at: Annotated[datetime, Query()],
-    _planner: PlannerDep,
+    planner: PlannerDep,
     db: DbDep,
     exclude: Annotated[str | None, Query()] = None,
 ) -> list[CandidateOut]:
@@ -182,7 +186,9 @@ def list_schedule_candidates(
                     excl_ids.add(UUID(token))
                 except ValueError:
                     pass
-    rows = ScheduleViewModel(db).list_candidates(
+    vm = ScheduleViewModel(db)
+    vm.assert_version_scope(planner, version_id)
+    rows = vm.list_candidates(
         version_id,
         shift_id,
         position_id,
@@ -200,5 +206,6 @@ def dispatch_schedule_overtime_requests(
     db: DbDep,
     meta: RequestMetaDep,
 ) -> list[OvertimeRequestOut]:
+    ScheduleViewModel(db).assert_version_scope(planner, version_id)
     _ver, ot_reqs = ScheduleViewModel(db).request_overtime_consents(planner, version_id, meta)
     return [OvertimeRequestOut.model_validate(r) for r in ot_reqs]

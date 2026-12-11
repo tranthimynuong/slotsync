@@ -6,7 +6,8 @@
     "dev": "next dev -p 3000",
     "build": "next build",
     "start": "next start -p 3000",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "cypress run --browser edge --headless"
   },
   "dependencies": {
     "lucide-react": "^1.81.0",
@@ -18,6 +19,7 @@
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "cypress": "^16.5.0",
     "typescript": "^5.9.3"
   }
 }

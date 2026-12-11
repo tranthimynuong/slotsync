@@ -4,14 +4,14 @@ from datetime import date, datetime, time, timedelta
 from math import asin, cos, radians, sin, sqrt
 from uuid import UUID
 
-from sqlalchemy import delete, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import Date, cast, func, or_, select, text
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
 from app.core.time import VN_TZ, now_utc, overlap_minutes, to_vn
-from app.models.enums import AuditScope, EmployeeStatus, LeaveStatus, ScheduleStatus, UserRole
-from app.models.hr import Employee, Team
+from app.models.enums import AuditScope, EmployeeStatus, LeaveStatus, LeaveType, ScheduleStatus, UserRole
+from app.models.hr import Employee, EmployeeTeamHistory, Team
 from app.models.identity import User
 from app.models.operations import AuditLog
 from app.models.payroll import (
@@ -22,26 +22,385 @@ from app.models.payroll import (
     EmploymentTerm,
     TimesheetLine,
     TimesheetPeriod,
+    TimesheetPeriodHistory,
 )
-from app.models.planning import AnnualPlanRule
+from app.models.planning import AnnualPlanRule, EmployeeModule, Module
 from app.models.requests import LeaveRequest
 from app.models.scheduling import Assignment, ScheduleVersion
-from app.scheduling.attendance_engine import EmploymentTermRule, reconcile_shift_attendance
+from app.models.shifts import ShiftInstance
+from app.scheduling.attendance_engine import EmploymentTermRule, ReconciledAttendance, reconcile_shift_attendance
 from app.schemas.attendance import (
     AttendanceAdjustmentCreate,
     AttendanceAdjustmentDecision,
+    AttendanceEntryConfirm,
     AttendanceEventCreate,
     EmployeePunch,
     EmploymentTermCreate,
     GeofenceConfig,
     TimesheetPeriodAction,
     TimesheetPeriodCreate,
+    TimesheetPeriodReturn,
 )
+
+MINUTE_AFFECTING_ANOMALIES = {
+    "ABSENT_NO_PUNCH",
+    "MISSING_CHECK_IN",
+    "MISSING_CHECK_OUT",
+    "UNSCHEDULED_WORK",
+}
 
 
 class AttendanceViewModel:
     def __init__(self, db: Session) -> None:
         self.db = db
+
+    def _scope(self, query, actor: User, model, work_date):
+        """Apply effective-dated employee/team/module scope to every attendance read and write."""
+        if actor.role in {UserRole.HR, UserRole.MANAGER}:
+            return query
+        if actor.role == UserRole.EMPLOYEE:
+            employees = select(Employee.id).where(Employee.user_id == actor.id)
+        elif actor.role == UserRole.TEAM_LEAD:
+            # Effective-dated team membership (#7) with fallback to current employees.team_id
+            eth_match = (
+                select(EmployeeTeamHistory.employee_id)
+                .join(Team, EmployeeTeamHistory.team_id == Team.id)
+                .where(
+                    Team.lead_user_id == actor.id,
+                    Team.is_active.is_(True),
+                    EmployeeTeamHistory.valid_from <= work_date,
+                    EmployeeTeamHistory.valid_to.is_(None) | (EmployeeTeamHistory.valid_to >= work_date),
+                )
+                .correlate(model)
+            )
+            has_any_history = select(EmployeeTeamHistory.employee_id)
+            fallback_match = (
+                select(Employee.id)
+                .join(Team, Employee.team_id == Team.id)
+                .where(
+                    Team.lead_user_id == actor.id,
+                    Team.is_active.is_(True),
+                    ~Employee.id.in_(has_any_history),
+                )
+            )
+            return query.where(or_(model.employee_id.in_(eth_match), model.employee_id.in_(fallback_match)))
+        elif actor.role == UserRole.SHIFT_LEAD:
+            owned_modules = select(Module.id).where(
+                Module.shift_lead_user_id == actor.id,
+                Module.is_active.is_(True),
+            )
+            employees = (
+                select(EmployeeModule.employee_id)
+                .join(Module, Module.id == EmployeeModule.module_id)
+                .where(
+                    Module.shift_lead_user_id == actor.id,
+                    Module.is_active.is_(True),
+                    EmployeeModule.valid_from <= work_date,
+                    EmployeeModule.valid_to.is_(None) | (EmployeeModule.valid_to >= work_date),
+                )
+                .correlate(model)
+            )
+            if model is AttendanceEntry:
+                module_shifts = select(ShiftInstance.id).where(ShiftInstance.module_id.in_(owned_modules))
+                query = query.where(model.shift_id.is_(None) | model.shift_id.in_(module_shifts))
+            elif model in {AttendanceEvent, AttendanceAdjustment}:
+                # Enforce module isolation on raw events & adjustments when module_id is present (#20)
+                query = query.where(model.module_id.is_(None) | model.module_id.in_(owned_modules))
+        else:
+            raise ForbiddenError()
+        return query.where(model.employee_id.in_(employees))
+
+    def _lock_open_period(self, work_date: date, period_id: UUID | None = None) -> TimesheetPeriod | None:
+        """Lock parent period via SECURITY DEFINER helper so runtime RLS allows operational confirmations (#1)."""
+        try:
+            with self.db.begin_nested():
+                locked_id = self.db.scalar(
+                    text("SELECT slotsync.lock_open_timesheet_period(:pid, :wdate)"),
+                    {"pid": period_id, "wdate": work_date},
+                )
+        except DBAPIError as exc:
+            msg = str(exc.orig or exc)
+            if "ERR_TIMESHEET_LOCKED" in msg:
+                raise BusinessRuleError(
+                    "ERR_TIMESHEET_LOCKED",
+                    "Kỳ công đã khóa; cần quy trình điều chỉnh sau khóa, không sửa dữ liệu gốc.",
+                ) from exc
+            if "ERR_TIMESHEET_APPROVED" in msg:
+                raise BusinessRuleError(
+                    "ERR_TIMESHEET_APPROVED",
+                    "Bảng công đang ở trạng thái Đã duyệt; cần HR trả lại Nháp trước khi chỉnh sửa.",
+                ) from exc
+            if "ERR_FORBIDDEN" in msg:
+                raise ForbiddenError() from exc
+            # Fallback only when DB function is missing (savepoint already rolled back)
+            query = select(TimesheetPeriod).where(
+                TimesheetPeriod.id == period_id
+                if period_id
+                else TimesheetPeriod.period_month == work_date.replace(day=1)
+            ).with_for_update()
+            period = self.db.scalar(query.execution_options(populate_existing=True))
+            if period_id and period is None:
+                raise NotFoundError("Không tìm thấy kỳ bảng công.")
+            if period and period.status == "LOCKED":
+                raise BusinessRuleError(
+                    "ERR_TIMESHEET_LOCKED",
+                    "Kỳ công đã khóa; cần quy trình điều chỉnh sau khóa, không sửa dữ liệu gốc.",
+                )
+            if period and period.status == "APPROVED":
+                raise BusinessRuleError(
+                    "ERR_TIMESHEET_APPROVED",
+                    "Bảng công đang ở trạng thái Đã duyệt; cần HR trả lại Nháp trước khi chỉnh sửa.",
+                )
+            return period
+
+        if period_id and locked_id is None:
+            raise NotFoundError("Không tìm thấy kỳ bảng công.")
+        if locked_id is None:
+            return None
+        return self.db.scalar(
+            select(TimesheetPeriod)
+            .where(TimesheetPeriod.id == locked_id)
+            .execution_options(populate_existing=True)
+        )
+
+    def _get_period_for_date(self, work_date: date) -> TimesheetPeriod | None:
+        return self.db.scalar(
+            select(TimesheetPeriod).where(TimesheetPeriod.period_month == work_date.replace(day=1))
+        )
+
+    def _month_bounds(self, period_month: date) -> tuple[date, date, datetime, datetime, int]:
+        m_first = period_month
+        days_in_month = monthrange(m_first.year, m_first.month)[1]
+        m_last = date(m_first.year, m_first.month, days_in_month)
+        period_start_vn = datetime.combine(m_first, time.min, tzinfo=VN_TZ)
+        period_end_vn = datetime.combine(m_last + timedelta(days=1), time.min, tzinfo=VN_TZ)
+        return m_first, m_last, period_start_vn, period_end_vn, days_in_month
+
+    def _load_holidays(self, m_first: date, m_last: date) -> set[date]:
+        holiday_rules = list(
+            self.db.scalars(
+                select(AnnualPlanRule).where(
+                    AnnualPlanRule.kind == "HOLIDAY",
+                    AnnualPlanRule.start_date <= m_last,
+                    AnnualPlanRule.end_date >= m_first,
+                )
+            )
+        )
+        holidays: set[date] = set()
+        for hr_rule in holiday_rules:
+            d = max(hr_rule.start_date, m_first)
+            end_d = min(hr_rule.end_date, m_last)
+            while d <= end_d:
+                holidays.add(d)
+                d += timedelta(days=1)
+        return holidays
+
+    def _resolve_term(self, terms: list[EmploymentTerm], work_day: date) -> EmploymentTermRule:
+        for t in terms:
+            if t.effective_from <= work_day and (t.effective_to is None or t.effective_to >= work_day):
+                return EmploymentTermRule(
+                    standard_daily_minutes=t.standard_daily_minutes,
+                    shift_break_minutes=t.shift_break_minutes,
+                    max_regular_shift_minutes=t.max_regular_shift_minutes,
+                    weekly_rest_weekday=t.weekly_rest_weekday,
+                    is_paid_break=t.is_paid_break,
+                )
+        return EmploymentTermRule()
+
+    def _apply_reconciled_to_entry(self, entry: AttendanceEntry, rec: ReconciledAttendance) -> None:
+        """Apply engine output to an AttendanceEntry while gating payable OT on Manager confirmation (#11)."""
+        entry.scheduled_minutes = rec.scheduled_minutes
+        entry.break_minutes = rec.break_minutes
+        entry.actual_worked_minutes = rec.actual_worked_minutes
+        entry.regular_minutes = rec.regular_minutes
+        entry.night_minutes = rec.night_minutes
+        entry.late_minutes = rec.late_minutes
+        entry.early_leave_minutes = rec.early_leave_minutes
+
+        calc_ot_total = (
+            rec.ot_weekday_minutes
+            + rec.ot_weekend_minutes
+            + rec.ot_holiday_minutes
+            + rec.ot_night_weekday_minutes
+            + rec.ot_night_weekend_minutes
+            + rec.ot_night_holiday_minutes
+        )
+        if calc_ot_total == 0:
+            entry.pending_ot_minutes = 0
+            entry.ot_weekday_minutes = 0
+            entry.ot_weekend_minutes = 0
+            entry.ot_holiday_minutes = 0
+            entry.ot_night_weekday_minutes = 0
+            entry.ot_night_weekend_minutes = 0
+            entry.ot_night_holiday_minutes = 0
+        elif entry.ot_approved:
+            entry.pending_ot_minutes = 0
+            entry.ot_weekday_minutes = rec.ot_weekday_minutes
+            entry.ot_weekend_minutes = rec.ot_weekend_minutes
+            entry.ot_holiday_minutes = rec.ot_holiday_minutes
+            entry.ot_night_weekday_minutes = rec.ot_night_weekday_minutes
+            entry.ot_night_weekend_minutes = rec.ot_night_weekend_minutes
+            entry.ot_night_holiday_minutes = rec.ot_night_holiday_minutes
+        else:
+            entry.pending_ot_minutes = calc_ot_total
+            entry.ot_weekday_minutes = 0
+            entry.ot_weekend_minutes = 0
+            entry.ot_holiday_minutes = 0
+            entry.ot_night_weekday_minutes = 0
+            entry.ot_night_weekend_minutes = 0
+            entry.ot_night_holiday_minutes = 0
+
+    def _refresh_employee_timesheet_line(self, period: TimesheetPeriod, employee_id: UUID) -> TimesheetLine | None:
+        """Transactionally recompute one employee's TimesheetLine via SECURITY DEFINER helper (#3, #8, #22)."""
+        self.db.flush()
+        try:
+            with self.db.begin_nested():
+                self.db.execute(
+                    text("SELECT slotsync.refresh_employee_timesheet_line(:pid, :eid)"),
+                    {"pid": period.id, "eid": employee_id},
+                )
+            return self.db.scalar(
+                select(TimesheetLine)
+                .where(TimesheetLine.period_id == period.id, TimesheetLine.employee_id == employee_id)
+                .execution_options(populate_existing=True)
+            )
+        except DBAPIError:
+            line = self.db.scalar(
+                select(TimesheetLine).where(
+                    TimesheetLine.period_id == period.id,
+                    TimesheetLine.employee_id == employee_id,
+                )
+            )
+            if line is None:
+                return None
+            entries = list(
+                self.db.scalars(
+                    select(AttendanceEntry).where(
+                        AttendanceEntry.period_id == period.id,
+                        AttendanceEntry.employee_id == employee_id,
+                    )
+                )
+            )
+            meta = line.snapshot_meta or {}
+            extra_paid = int(meta.get("extra_paid_leave_minutes", 0) or 0)
+            extra_unpaid = int(meta.get("extra_unpaid_leave_minutes", 0) or 0)
+            line.actual_worked_minutes = sum(e.actual_worked_minutes for e in entries)
+            line.regular_minutes = sum(e.regular_minutes for e in entries)
+            line.paid_leave_minutes = sum(e.paid_leave_minutes for e in entries) + extra_paid
+            line.unpaid_leave_minutes = sum(e.unpaid_leave_minutes for e in entries) + extra_unpaid
+            line.night_minutes = sum(e.night_minutes for e in entries)
+            line.ot_weekday_minutes = sum(e.ot_weekday_minutes for e in entries)
+            line.ot_weekend_minutes = sum(e.ot_weekend_minutes for e in entries)
+            line.ot_holiday_minutes = sum(e.ot_holiday_minutes for e in entries)
+            line.ot_night_weekday_minutes = sum(e.ot_night_weekday_minutes for e in entries)
+            line.ot_night_weekend_minutes = sum(e.ot_night_weekend_minutes for e in entries)
+            line.ot_night_holiday_minutes = sum(e.ot_night_holiday_minutes for e in entries)
+            line.pending_ot_minutes = sum(e.pending_ot_minutes for e in entries)
+            line.late_minutes = sum(e.late_minutes for e in entries)
+            line.early_leave_minutes = sum(e.early_leave_minutes for e in entries)
+            line.unresolved_anomalies = sum(1 for e in entries if e.anomaly_code and not e.anomaly_resolved)
+            return line
+
+    def _recalculate_single_entry(self, period: TimesheetPeriod, entry: AttendanceEntry) -> None:
+        """Recalculate one AttendanceEntry in place using its current timestamps & published assignments."""
+        m_first, m_last, period_start_vn, period_end_vn, _ = self._month_bounds(period.period_month)
+        holidays = self._load_holidays(m_first, m_last)
+        terms = list(
+            self.db.scalars(
+                select(EmploymentTerm).where(
+                    EmploymentTerm.employee_id == entry.employee_id,
+                    EmploymentTerm.effective_from <= m_last,
+                    EmploymentTerm.effective_to.is_(None) | (EmploymentTerm.effective_to >= m_first),
+                )
+            )
+        )
+        term_rule = self._resolve_term(terms, entry.work_date)
+
+        ot_intervals: list[tuple[datetime, datetime]] = []
+        is_sched_ot = entry.shift_id is None  # Preserve unscheduled OT classification (#7)
+        if entry.shift_id is not None:
+            asgns = list(
+                self.db.scalars(
+                    select(Assignment)
+                    .join(ScheduleVersion, Assignment.version_id == ScheduleVersion.id)
+                    .where(
+                        ScheduleVersion.status == ScheduleStatus.PUBLISHED,
+                        Assignment.employee_id == entry.employee_id,
+                        Assignment.shift_id == entry.shift_id,
+                    )
+                )
+            )
+            if asgns:
+                entry.scheduled_start_at = min(a.start_at for a in asgns)
+                entry.scheduled_end_at = max(a.end_at for a in asgns)
+                ot_intervals = [(a.start_at, a.end_at) for a in asgns if a.overtime_minutes > 0]
+                is_sched_ot = all(a.overtime_minutes > 0 for a in asgns)
+
+        rec = reconcile_shift_attendance(
+            scheduled_start=entry.scheduled_start_at,
+            scheduled_end=entry.scheduled_end_at,
+            check_in=entry.check_in_at,
+            check_out=entry.check_out_at,
+            term=term_rule,
+            holidays=holidays,
+            is_scheduled_ot=is_sched_ot,
+            ot_intervals=ot_intervals,
+            period_start=period_start_vn,
+            period_end=period_end_vn,
+        )
+        self._apply_reconciled_to_entry(entry, rec)
+        entry.anomaly_code = rec.anomaly_code
+
+    def _assert_period_ready_to_approve_or_lock(self, period: TimesheetPeriod) -> None:
+        """Ensure period has reconciled lines, is fresh against latest events, and has no unresolved issues (#11, #13)."""
+        lines = list(self.db.scalars(select(TimesheetLine).where(TimesheetLine.period_id == period.id)))
+        if not lines:
+            raise BusinessRuleError(
+                "ERR_TIMESHEET_NOT_RECONCILED",
+                "Kỳ bảng công chưa được đối soát hoặc không có dòng công nào.",
+            )
+        reconciled_iso = (lines[0].snapshot_meta or {}).get("reconciled_at")
+        if reconciled_iso:
+            reconciled_at = datetime.fromisoformat(reconciled_iso)
+            _, _, period_start_vn, period_end_vn, _ = self._month_bounds(period.period_month)
+            newer_event = self.db.scalar(
+                select(AttendanceEvent.id).where(
+                    AttendanceEvent.occurred_at >= period_start_vn - timedelta(hours=14),
+                    AttendanceEvent.occurred_at <= period_end_vn + timedelta(hours=14),
+                    AttendanceEvent.created_at > reconciled_at,
+                ).limit(1)
+            )
+            if newer_event is not None:
+                raise BusinessRuleError(
+                    "ERR_TIMESHEET_STALE",
+                    "Có dữ liệu chấm công mới sau lần đối soát gần nhất; vui lòng chạy đối soát lại trước khi duyệt/khóa.",
+                )
+
+        unresolved = self.db.scalar(
+            select(AttendanceEntry.id).where(
+                AttendanceEntry.period_id == period.id,
+                AttendanceEntry.anomaly_code.is_not(None),
+                AttendanceEntry.anomaly_resolved.is_(False),
+            ).limit(1)
+        )
+        if unresolved is not None:
+            raise BusinessRuleError(
+                "ERR_UNRESOLVED_ANOMALIES",
+                "Còn ngoại lệ chấm công chưa được xử lý; không thể duyệt hoặc khóa bảng công.",
+            )
+
+        pending_ot = self.db.scalar(
+            select(AttendanceEntry.id).where(
+                AttendanceEntry.period_id == period.id,
+                AttendanceEntry.pending_ot_minutes > 0,
+                AttendanceEntry.ot_approved.is_(False),
+            ).limit(1)
+        )
+        if pending_ot is not None:
+            raise BusinessRuleError(
+                "ERR_UNCONFIRMED_OT",
+                "Còn giờ tăng ca thực tế chờ Quản lý xác nhận; không thể duyệt hoặc khóa bảng công.",
+            )
 
     def get_geofence(self, actor: User) -> AttendanceGeofence | None:
         return self.db.scalar(select(AttendanceGeofence).where(AttendanceGeofence.is_active.is_(True)))
@@ -57,9 +416,16 @@ class AttendanceViewModel:
         row = AttendanceGeofence(**payload.model_dump(), is_active=True, created_by=actor.id)
         self.db.add(row)
         self.db.flush()
-        self.db.add(AuditLog(actor_user_id=actor.id, audit_scope=AuditScope.ATTENDANCE,
-                             action="ATTENDANCE_GEOFENCE_CONFIGURED", entity_type="attendance_geofence",
-                             entity_id=row.id, after_state={"name": row.name, "radius_m": row.radius_m}))
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.ATTENDANCE,
+                action="ATTENDANCE_GEOFENCE_CONFIGURED",
+                entity_type="attendance_geofence",
+                entity_id=row.id,
+                after_state={"name": row.name, "radius_m": row.radius_m},
+            )
+        )
         self.db.commit()
         self.db.refresh(row)
         return row
@@ -68,6 +434,20 @@ class AttendanceViewModel:
         emp = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
         if not emp or emp.status != EmployeeStatus.ACTIVE:
             raise ForbiddenError("Tài khoản chưa liên kết nhân viên đang làm việc.")
+
+        self.db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:employee_key))"), {"employee_key": str(emp.id)})
+
+        # Idempotent retry replay (#18)
+        if payload.idempotency_key:
+            existing = self.db.scalar(
+                select(AttendanceEvent).where(
+                    AttendanceEvent.employee_id == emp.id,
+                    AttendanceEvent.external_event_id == payload.idempotency_key,
+                )
+            )
+            if existing is not None:
+                return existing
+
         fence = self.get_geofence(actor)
         if not fence:
             raise BusinessRuleError("ERR_GEOFENCE_NOT_CONFIGURED", "HR chưa cấu hình khuôn viên chấm công.")
@@ -78,40 +458,137 @@ class AttendanceViewModel:
         distance_m = 2 * 6371000 * asin(min(1, sqrt(hav)))
         if distance_m + payload.accuracy_m > fence.radius_m:
             raise BusinessRuleError("ERR_OUTSIDE_GEOFENCE", "Bạn cần ở trong khuôn viên công xưởng để chấm công.")
+
         now = now_utc()
-        self.db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:employee_key))"), {"employee_key": str(emp.id)})
-        from app.models.shifts import ShiftInstance
-        shift = self.db.scalar(
-            select(ShiftInstance).join(Assignment, Assignment.shift_id == ShiftInstance.id)
-            .join(ScheduleVersion, Assignment.version_id == ScheduleVersion.id)
-            .where(Assignment.employee_id == emp.id, ScheduleVersion.status == ScheduleStatus.PUBLISHED,
-                   ShiftInstance.start_at <= now + (timedelta(minutes=90) if payload.event_type == "CHECK_IN" else timedelta()),
-                   ShiftInstance.end_at >= now - (timedelta(hours=3) if payload.event_type == "CHECK_OUT" else timedelta()))
-            .order_by(ShiftInstance.start_at.desc()).limit(1)
+
+        # Derive eligibility from employee's contiguous published Assignment interval (#19)
+        candidate_asgns = list(
+            self.db.scalars(
+                select(Assignment)
+                .join(ScheduleVersion, Assignment.version_id == ScheduleVersion.id)
+                .where(
+                    Assignment.employee_id == emp.id,
+                    ScheduleVersion.status == ScheduleStatus.PUBLISHED,
+                    Assignment.start_at <= now + timedelta(hours=14),
+                    Assignment.end_at >= now - timedelta(hours=14),
+                )
+            )
         )
-        if not shift:
-            raise BusinessRuleError("ERR_NO_SCHEDULED_SHIFT", "Không có ca đã công bố gần thời điểm này. Liên hệ HR nếu lịch chưa đúng.")
-        last = self.db.scalar(select(AttendanceEvent).where(
-            AttendanceEvent.employee_id == emp.id,
-            AttendanceEvent.occurred_at >= shift.start_at - timedelta(minutes=90),
-            AttendanceEvent.occurred_at <= shift.end_at + timedelta(hours=3),
-            AttendanceEvent.source == "EMPLOYEE_GEOFENCE",
-        ).order_by(AttendanceEvent.occurred_at.desc()).limit(1))
-        if payload.event_type == "CHECK_IN" and last and last.event_type == "CHECK_IN":
-            raise ConflictError("Bạn đã check-in ca này. Chỉ có thể check-out tiếp theo.")
-        if payload.event_type == "CHECK_IN" and last and last.event_type == "CHECK_OUT":
-            raise ConflictError("Ca này đã check-out. Vui lòng gửi giải trình nếu cần sửa công.")
-        if payload.event_type == "CHECK_OUT" and (not last or last.event_type != "CHECK_IN"):
-            raise BusinessRuleError("ERR_CHECK_IN_REQUIRED", "Cần check-in trước khi check-out.")
-        row = AttendanceEvent(employee_id=emp.id, event_type=payload.event_type, occurred_at=now,
-                              source="EMPLOYEE_GEOFENCE", created_by=actor.id,
-                              raw_payload={"accuracy_m": payload.accuracy_m, "distance_m": round(distance_m),
-                                           "geofence_id": str(fence.id), "shift_id": str(shift.id)})
+        by_shift: dict[UUID, list[Assignment]] = defaultdict(list)
+        for a in candidate_asgns:
+            by_shift[a.shift_id].append(a)
+
+        matched_shift_id: UUID | None = None
+        matched_module_id: UUID | None = None
+        matched_start: datetime | None = None
+        matched_end: datetime | None = None
+
+        for sid, asgns in sorted(by_shift.items(), key=lambda kv: min(x.start_at for x in kv[1]), reverse=True):
+            seg_start = min(x.start_at for x in asgns)
+            seg_end = max(x.end_at for x in asgns)
+            in_window = (
+                seg_start - timedelta(minutes=90) <= now <= seg_end
+                if payload.event_type == "CHECK_IN"
+                else seg_start <= now <= seg_end + timedelta(hours=3)
+            )
+            if in_window:
+                matched_shift_id = sid
+                matched_module_id = asgns[0].module_id
+                matched_start = seg_start
+                matched_end = seg_end
+                break
+
+        # Lock every month touched by this punch / overnight shift in chronological order (#12)
+        lock_months: list[date] = [to_vn(now).date().replace(day=1)]
+        if matched_start is not None:
+            shift_month = to_vn(matched_start).date().replace(day=1)
+            if shift_month not in lock_months:
+                lock_months.append(shift_month)
+        for m_date in sorted(lock_months):
+            self._lock_open_period(m_date)
+
+        if matched_shift_id is not None and matched_start is not None and matched_end is not None:
+            last = self.db.scalar(
+                select(AttendanceEvent)
+                .where(
+                    AttendanceEvent.employee_id == emp.id,
+                    AttendanceEvent.occurred_at >= matched_start - timedelta(minutes=90),
+                    AttendanceEvent.occurred_at <= matched_end + timedelta(hours=3),
+                    AttendanceEvent.source == "EMPLOYEE_GEOFENCE",
+                )
+                .order_by(AttendanceEvent.occurred_at.desc())
+                .limit(1)
+            )
+            if payload.event_type == "CHECK_IN" and last and last.event_type == "CHECK_IN":
+                raise ConflictError("Bạn đã check-in ca này. Chỉ có thể check-out tiếp theo.")
+            if payload.event_type == "CHECK_IN" and last and last.event_type == "CHECK_OUT":
+                raise ConflictError("Ca này đã check-out. Vui lòng gửi giải trình nếu cần sửa công.")
+            if payload.event_type == "CHECK_OUT" and (not last or last.event_type != "CHECK_IN"):
+                raise BusinessRuleError("ERR_CHECK_IN_REQUIRED", "Cần check-in trước khi check-out.")
+        else:
+            # Allow unscheduled punches so they surface as UNSCHEDULED_WORK exceptions (#8)
+            last_recent = self.db.scalar(
+                select(AttendanceEvent)
+                .where(
+                    AttendanceEvent.employee_id == emp.id,
+                    AttendanceEvent.occurred_at >= now - timedelta(hours=16),
+                    AttendanceEvent.source == "EMPLOYEE_GEOFENCE",
+                )
+                .order_by(AttendanceEvent.occurred_at.desc())
+                .limit(1)
+            )
+            if payload.event_type == "CHECK_IN" and last_recent and last_recent.event_type == "CHECK_IN":
+                raise ConflictError("Bạn đang có lượt check-in chưa check-out.")
+            if payload.event_type == "CHECK_OUT" and (not last_recent or last_recent.event_type != "CHECK_IN"):
+                raise BusinessRuleError("ERR_CHECK_IN_REQUIRED", "Cần check-in trước khi check-out.")
+
+        row = AttendanceEvent(
+            employee_id=emp.id,
+            event_type=payload.event_type,
+            occurred_at=now,
+            source="EMPLOYEE_GEOFENCE",
+            external_event_id=payload.idempotency_key,
+            shift_id=matched_shift_id,
+            module_id=matched_module_id,
+            created_by=actor.id,
+            raw_payload={
+                "accuracy_m": payload.accuracy_m,
+                "distance_m": round(distance_m),
+                "geofence_id": str(fence.id),
+                "shift_id": str(matched_shift_id) if matched_shift_id else None,
+                "unscheduled": matched_shift_id is None,
+            },
+        )
         self.db.add(row)
-        self.db.flush()
-        self.db.add(AuditLog(actor_user_id=actor.id, audit_scope=AuditScope.ATTENDANCE,
-                             action="EMPLOYEE_" + payload.event_type, entity_type="attendance_event",
-                             entity_id=row.id, after_state={"employee_id": str(emp.id), "shift_id": str(shift.id)}))
+        try:
+            self.db.flush()
+        except IntegrityError:
+            self.db.rollback()
+            if payload.idempotency_key:
+                existing = self.db.scalar(
+                    select(AttendanceEvent).where(
+                        AttendanceEvent.employee_id == emp.id,
+                        AttendanceEvent.external_event_id == payload.idempotency_key,
+                    )
+                )
+                if existing is not None:
+                    return existing
+            raise ConflictError("Lượt chấm công bị trùng.")
+
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.ATTENDANCE,
+                action="EMPLOYEE_" + payload.event_type,
+                entity_type="attendance_event",
+                entity_id=row.id,
+                after_state={
+                    "employee_id": str(emp.id),
+                    "shift_id": str(matched_shift_id) if matched_shift_id else None,
+                    "unscheduled": matched_shift_id is None,
+                },
+            )
+        )
         self.db.commit()
         self.db.refresh(row)
         return row
@@ -142,14 +619,16 @@ class AttendanceViewModel:
         except IntegrityError as exc:
             self.db.rollback()
             raise ConflictError("Khoảng hiệu lực điều khoản hợp đồng bị chồng lấn với bản ghi hiện có.") from exc
-        self.db.add(AuditLog(
-            actor_user_id=actor.id,
-            audit_scope=AuditScope.HR_MASTER,
-            action="EMPLOYMENT_TERM_CREATED",
-            entity_type="employment_term",
-            entity_id=row.id,
-            after_state={"employee_id": str(row.employee_id), "effective_from": row.effective_from.isoformat()},
-        ))
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.HR_MASTER,
+                action="EMPLOYMENT_TERM_CREATED",
+                entity_type="employment_term",
+                entity_id=row.id,
+                after_state={"employee_id": str(row.employee_id), "effective_from": row.effective_from.isoformat()},
+            )
+        )
         self.db.commit()
         self.db.refresh(row)
         return row
@@ -162,6 +641,7 @@ class AttendanceViewModel:
             raise BusinessRuleError("ERR_INVALID_SOURCE", "Nguồn check-in này chỉ do hệ thống ghi nhận từ tài khoản nhân viên.")
         if not self.db.get(Employee, payload.employee_id):
             raise NotFoundError("Không tìm thấy nhân viên.")
+        self._lock_open_period(to_vn(payload.occurred_at).date())
         row = AttendanceEvent(**payload.model_dump(), created_by=actor.id)
         self.db.add(row)
         try:
@@ -169,31 +649,33 @@ class AttendanceViewModel:
         except IntegrityError as exc:
             self.db.rollback()
             raise ConflictError("Sự kiện chấm công bị trùng external_event_id.") from exc
-        self.db.add(AuditLog(
-            actor_user_id=actor.id,
-            audit_scope=AuditScope.ATTENDANCE,
-            action="ATTENDANCE_EVENT_RECORDED",
-            entity_type="attendance_event",
-            entity_id=row.id,
-            after_state={
-                "employee_id": str(row.employee_id),
-                "event_type": row.event_type,
-                "occurred_at": row.occurred_at.isoformat(),
-                "source": row.source,
-            },
-        ))
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.ATTENDANCE,
+                action="ATTENDANCE_EVENT_RECORDED",
+                entity_type="attendance_event",
+                entity_id=row.id,
+                after_state={
+                    "employee_id": str(row.employee_id),
+                    "event_type": row.event_type,
+                    "occurred_at": row.occurred_at.isoformat(),
+                    "source": row.source,
+                },
+            )
+        )
         self.db.commit()
         self.db.refresh(row)
         return row
 
     def list_events(self, actor: User, employee_id: UUID | None = None, month: date | None = None) -> list[AttendanceEvent]:
-        query = select(AttendanceEvent)
-        if actor.role == UserRole.EMPLOYEE:
-            emp = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
-            if not emp:
-                return []
-            query = query.where(AttendanceEvent.employee_id == emp.id)
-        elif employee_id is not None:
+        query = self._scope(
+            select(AttendanceEvent),
+            actor,
+            AttendanceEvent,
+            cast(func.timezone("Asia/Ho_Chi_Minh", AttendanceEvent.occurred_at), Date),
+        )
+        if employee_id is not None:
             query = query.where(AttendanceEvent.employee_id == employee_id)
         if month is not None:
             m_start = datetime.combine(date(month.year, month.month, 1), time.min, tzinfo=VN_TZ)
@@ -206,6 +688,15 @@ class AttendanceViewModel:
     def list_periods(self) -> list[TimesheetPeriod]:
         return list(self.db.scalars(select(TimesheetPeriod).order_by(TimesheetPeriod.period_month.desc())))
 
+    def list_period_history(self, period_id: UUID) -> list[TimesheetPeriodHistory]:
+        return list(
+            self.db.scalars(
+                select(TimesheetPeriodHistory)
+                .where(TimesheetPeriodHistory.period_id == period_id)
+                .order_by(TimesheetPeriodHistory.created_at.desc())
+            )
+        )
+
     def create_period(self, actor: User, payload: TimesheetPeriodCreate) -> TimesheetPeriod:
         if actor.role != UserRole.HR:
             raise ForbiddenError("Chỉ HR mới được mở kỳ bảng công.")
@@ -214,6 +705,17 @@ class AttendanceViewModel:
             raise ConflictError("Kỳ bảng công của tháng này đã tồn tại.")
         row = TimesheetPeriod(period_month=payload.period_month, note=payload.note, created_by=actor.id)
         self.db.add(row)
+        self.db.flush()
+        self.db.add(
+            TimesheetPeriodHistory(
+                period_id=row.id,
+                action="CREATED",
+                from_status=None,
+                to_status="OPEN",
+                actor_user_id=actor.id,
+                note=payload.note,
+            )
+        )
         self.db.commit()
         self.db.refresh(row)
         return row
@@ -226,126 +728,186 @@ class AttendanceViewModel:
             raise NotFoundError("Không tìm thấy kỳ bảng công.")
         if period.status == "LOCKED":
             raise BusinessRuleError("ERR_TIMESHEET_LOCKED", "Bảng công đã khóa; không thể đối soát ghi đè trực tiếp.")
+        if period.status == "APPROVED":
+            raise BusinessRuleError("ERR_TIMESHEET_APPROVED", "Bảng công đang ở trạng thái Đã duyệt; cần HR trả lại Nháp trước khi đối soát lại.")
 
-        m_first = period.period_month
-        days_in_month = monthrange(m_first.year, m_first.month)[1]
-        m_last = date(m_first.year, m_first.month, days_in_month)
-        period_start_vn = datetime.combine(m_first, time.min, tzinfo=VN_TZ)
-        period_end_vn = datetime.combine(m_last + timedelta(days=1), time.min, tzinfo=VN_TZ)
+        m_first, m_last, period_start_vn, period_end_vn, days_in_month = self._month_bounds(period.period_month)
+        holidays = self._load_holidays(m_first, m_last)
 
-        # Holidays from annual_plan_rules
-        holiday_rules = list(self.db.scalars(select(AnnualPlanRule).where(
-            AnnualPlanRule.kind == "HOLIDAY",
-            AnnualPlanRule.start_date <= m_last,
-            AnnualPlanRule.end_date >= m_first,
-        )))
-        holidays: set[date] = set()
-        for hr_rule in holiday_rules:
-            d = max(hr_rule.start_date, m_first)
-            end_d = min(hr_rule.end_date, m_last)
-            while d <= end_d:
-                holidays.add(d)
-                d += timedelta(days=1)
-
-        employees = list(self.db.scalars(select(Employee).where(Employee.status == EmployeeStatus.ACTIVE)))
-        terms = list(self.db.scalars(select(EmploymentTerm).where(
-            EmploymentTerm.effective_from <= m_last,
-            (EmploymentTerm.effective_to.is_(None) | (EmploymentTerm.effective_to >= m_first)),
-        )))
+        # Include all employees whose employment window overlaps the period, including departed staff (#6)
+        employees = list(
+            self.db.scalars(
+                select(Employee).where(
+                    Employee.effective_from < period_end_vn,
+                    Employee.effective_to.is_(None) | (Employee.effective_to >= period_start_vn),
+                )
+            )
+        )
+        terms = list(
+            self.db.scalars(
+                select(EmploymentTerm).where(
+                    EmploymentTerm.effective_from <= m_last,
+                    EmploymentTerm.effective_to.is_(None) | (EmploymentTerm.effective_to >= m_first),
+                )
+            )
+        )
         terms_by_emp: dict[UUID, list[EmploymentTerm]] = defaultdict(list)
         for t in terms:
             terms_by_emp[t.employee_id].append(t)
 
-        # Published assignments overlapping this month
-        published_asgns = list(self.db.scalars(select(Assignment).join(
-            ScheduleVersion, Assignment.version_id == ScheduleVersion.id
-        ).where(
-            ScheduleVersion.status == ScheduleStatus.PUBLISHED,
-            Assignment.start_at < period_end_vn,
-            Assignment.end_at > period_start_vn,
-        )))
-        # Group contiguous segments of same (employee, shift) into full scheduled shift
+        # Load full published shifts that overlap this month (reconstruct all segments before clipping #9)
+        overlapping_shift_ids = list(
+            self.db.scalars(
+                select(Assignment.shift_id)
+                .distinct()
+                .join(ScheduleVersion, Assignment.version_id == ScheduleVersion.id)
+                .where(
+                    ScheduleVersion.status == ScheduleStatus.PUBLISHED,
+                    Assignment.start_at < period_end_vn,
+                    Assignment.end_at > period_start_vn,
+                )
+            )
+        )
+        published_asgns = (
+            list(
+                self.db.scalars(
+                    select(Assignment)
+                    .join(ScheduleVersion, Assignment.version_id == ScheduleVersion.id)
+                    .where(
+                        ScheduleVersion.status == ScheduleStatus.PUBLISHED,
+                        Assignment.shift_id.in_(overlapping_shift_ids),
+                    )
+                )
+            )
+            if overlapping_shift_ids
+            else []
+        )
         shift_asgns: dict[tuple[UUID, UUID], list[Assignment]] = defaultdict(list)
         for a in published_asgns:
             shift_asgns[(a.employee_id, a.shift_id)].append(a)
 
         # Attendance events in window (+/- 14h buffer for cross-midnight shifts)
-        events = list(self.db.scalars(select(AttendanceEvent).where(
-            AttendanceEvent.occurred_at >= period_start_vn - timedelta(hours=14),
-            AttendanceEvent.occurred_at <= period_end_vn + timedelta(hours=14),
-        ).order_by(AttendanceEvent.occurred_at.asc())))
+        events = list(
+            self.db.scalars(
+                select(AttendanceEvent)
+                .where(
+                    AttendanceEvent.occurred_at >= period_start_vn - timedelta(hours=14),
+                    AttendanceEvent.occurred_at <= period_end_vn + timedelta(hours=14),
+                )
+                .order_by(AttendanceEvent.occurred_at.asc())
+            )
+        )
         events_by_emp: dict[UUID, list[AttendanceEvent]] = defaultdict(list)
         for ev in events:
             events_by_emp[ev.employee_id].append(ev)
 
-        # Approved leaves in month
-        leaves = list(self.db.scalars(select(LeaveRequest).where(
-            LeaveRequest.status == LeaveStatus.APPROVED,
-            LeaveRequest.start_at < period_end_vn,
-            LeaveRequest.end_at > period_start_vn,
-        )))
+        # Approved leaves overlapping month
+        leaves = list(
+            self.db.scalars(
+                select(LeaveRequest).where(
+                    LeaveRequest.status == LeaveStatus.APPROVED,
+                    LeaveRequest.start_at < period_end_vn,
+                    LeaveRequest.end_at > period_start_vn,
+                )
+            )
+        )
         leaves_by_emp: dict[UUID, list[LeaveRequest]] = defaultdict(list)
         for lv in leaves:
             leaves_by_emp[lv.employee_id].append(lv)
 
-        # Clear previous draft entries & lines for this open period
-        self.db.execute(delete(AttendanceEntry).where(AttendanceEntry.period_id == period.id))
-        self.db.execute(delete(TimesheetLine).where(TimesheetLine.period_id == period.id))
-        self.db.flush()
+        # Load existing entries & lines for stable upsert (#2) — preserves confirmations & adjustment links!
+        existing_entries = list(self.db.scalars(select(AttendanceEntry).where(AttendanceEntry.period_id == period.id)))
+        existing_by_shift: dict[tuple[UUID, UUID], AttendanceEntry] = {}
+        existing_unscheduled: dict[tuple[UUID, date, UUID | None], AttendanceEntry] = {}
+        for ee in existing_entries:
+            if ee.shift_id is not None:
+                existing_by_shift[(ee.employee_id, ee.shift_id)] = ee
+            else:
+                existing_unscheduled[(ee.employee_id, ee.work_date, ee.check_in_event_id)] = ee
 
-        def resolve_term(emp_id: UUID, work_day: date) -> EmploymentTermRule:
-            for t in terms_by_emp.get(emp_id, []):
-                if t.effective_from <= work_day and (t.effective_to is None or t.effective_to >= work_day):
-                    return EmploymentTermRule(
-                        standard_daily_minutes=t.standard_daily_minutes,
-                        shift_break_minutes=t.shift_break_minutes,
-                        max_regular_shift_minutes=t.max_regular_shift_minutes,
-                        weekly_rest_weekday=t.weekly_rest_weekday,
-                        is_paid_break=t.is_paid_break,
-                    )
-            return EmploymentTermRule()
+        existing_lines = {
+            ln.employee_id: ln
+            for ln in self.db.scalars(select(TimesheetLine).where(TimesheetLine.period_id == period.id))
+        }
 
+        touched_entry_ids: set[UUID] = set()
         result_lines: list[TimesheetLine] = []
         current_time = now_utc()
         is_open_current_month = period.status == "OPEN" and m_first <= to_vn(current_time).date() <= m_last
+
+        def pick_event(
+            candidates: list[AttendanceEvent],
+            used: set[UUID],
+            ev_type: str,
+            shift_id: UUID,
+            win_start: datetime,
+            win_end: datetime,
+            after_dt: datetime | None = None,
+        ) -> AttendanceEvent | None:
+            """Prefer explicit shift_id & ADJUSTMENT events, and mark superseded punches used (#4, #5)."""
+            shift_scoped = [
+                e
+                for e in candidates
+                if e.id not in used
+                and e.event_type == ev_type
+                and e.shift_id == shift_id
+                and (after_dt is None or e.occurred_at > after_dt)
+            ]
+            eligible = shift_scoped or [
+                e
+                for e in candidates
+                if e.id not in used
+                and e.event_type == ev_type
+                and (e.shift_id is None or e.shift_id == shift_id)
+                and win_start <= e.occurred_at <= win_end
+                and (after_dt is None or e.occurred_at > after_dt)
+            ]
+            if not eligible:
+                return None
+            adj = [e for e in eligible if e.source == "ADJUSTMENT"]
+            if adj:
+                chosen = sorted(adj, key=lambda e: e.created_at, reverse=True)[0]
+                for sup in eligible:
+                    if sup.id != chosen.id:
+                        used.add(sup.id)
+                return chosen
+            return eligible[0]
+
         for emp in employees:
             emp_events = list(events_by_emp.get(emp.id, []))
+            emp_leaves = list(leaves_by_emp.get(emp.id, []))
+            emp_terms = terms_by_emp.get(emp.id, [])
             used_event_ids: set[UUID] = set()
             emp_entries: list[AttendanceEntry] = []
 
-            # Reconcile each published shift of this employee
+            # 1. Reconcile each published shift of this employee
             emp_shifts = [(sid, asgns) for (eid, sid), asgns in shift_asgns.items() if eid == emp.id]
             for sid, asgns in emp_shifts:
                 s_start = min(a.start_at for a in asgns)
                 s_end = max(a.end_at for a in asgns)
-                if is_open_current_month and s_end > current_time:
-                    # A future or ongoing shift is not an absence in a live month.
+                if overlap_minutes(s_start, s_end, period_start_vn, period_end_vn) <= 0:
                     continue
-                work_day = to_vn(s_start).date()
-                if work_day < m_first or work_day > m_last:
-                    # Still include if shift spills into this month
-                    if overlap_minutes(s_start, s_end, period_start_vn, period_end_vn) <= 0:
-                        continue
-                    work_day = max(m_first, min(m_last, work_day))
+                if is_open_current_month and s_end > current_time:
+                    continue
+                work_day = max(m_first, min(m_last, to_vn(s_start).date()))
 
-                # Match nearest CHECK_IN within [-4h, +6h] of s_start, CHECK_OUT within [-6h, +6h] of s_end
-                ci_ev = next(
-                    (e for e in emp_events if e.id not in used_event_ids and e.event_type == "CHECK_IN"
-                     and s_start - timedelta(hours=4) <= e.occurred_at <= s_start + timedelta(hours=6)),
-                    None,
-                )
-                co_ev = next(
-                    (e for e in emp_events if e.id not in used_event_ids and e.event_type == "CHECK_OUT"
-                     and s_end - timedelta(hours=6) <= e.occurred_at <= s_end + timedelta(hours=6)
-                     and (ci_ev is None or e.occurred_at > ci_ev.occurred_at)),
-                    None,
+                ci_ev = pick_event(emp_events, used_event_ids, "CHECK_IN", sid, s_start - timedelta(hours=4), s_start + timedelta(hours=6))
+                co_ev = pick_event(
+                    emp_events,
+                    used_event_ids,
+                    "CHECK_OUT",
+                    sid,
+                    s_end - timedelta(hours=6),
+                    s_end + timedelta(hours=6),
+                    after_dt=ci_ev.occurred_at if ci_ev else None,
                 )
                 if ci_ev:
                     used_event_ids.add(ci_ev.id)
                 if co_ev:
                     used_event_ids.add(co_ev.id)
 
-                term_rule = resolve_term(emp.id, work_day)
+                term_rule = self._resolve_term(emp_terms, work_day)
+                ot_intervals = [(a.start_at, a.end_at) for a in asgns if a.overtime_minutes > 0]
                 is_sched_ot = all(a.overtime_minutes > 0 for a in asgns)
                 rec = reconcile_shift_attendance(
                     scheduled_start=s_start,
@@ -355,75 +917,203 @@ class AttendanceViewModel:
                     term=term_rule,
                     holidays=holidays,
                     is_scheduled_ot=is_sched_ot,
+                    ot_intervals=ot_intervals,
                     period_start=period_start_vn,
                     period_end=period_end_vn,
                 )
-                entry = AttendanceEntry(
-                    period_id=period.id,
-                    employee_id=emp.id,
-                    work_date=work_day,
-                    shift_id=sid,
-                    assignment_id=asgns[0].id,
-                    check_in_event_id=ci_ev.id if ci_ev else None,
-                    check_out_event_id=co_ev.id if co_ev else None,
-                    check_in_at=ci_ev.occurred_at if ci_ev else None,
-                    check_out_at=co_ev.occurred_at if co_ev else None,
-                    scheduled_minutes=rec.scheduled_minutes,
-                    break_minutes=rec.break_minutes,
-                    actual_worked_minutes=rec.actual_worked_minutes,
-                    regular_minutes=rec.regular_minutes,
-                    night_minutes=rec.night_minutes,
-                    ot_weekday_minutes=rec.ot_weekday_minutes,
-                    ot_weekend_minutes=rec.ot_weekend_minutes,
-                    ot_holiday_minutes=rec.ot_holiday_minutes,
-                    ot_night_weekday_minutes=rec.ot_night_weekday_minutes,
-                    ot_night_weekend_minutes=rec.ot_night_weekend_minutes,
-                    ot_night_holiday_minutes=rec.ot_night_holiday_minutes,
-                    late_minutes=rec.late_minutes,
-                    early_leave_minutes=rec.early_leave_minutes,
-                    anomaly_code=rec.anomaly_code,
-                )
-                self.db.add(entry)
+
+                # Intersect approved leave with this shift (#10)
+                shift_paid_leave = 0
+                shift_unpaid_leave = 0
+                for lv in emp_leaves:
+                    lv_s = max(lv.start_at, s_start, period_start_vn)
+                    lv_e = min(lv.end_at, s_end, period_end_vn)
+                    if lv_e > lv_s:
+                        mins = min(int((lv_e - lv_s).total_seconds() // 60), term_rule.standard_daily_minutes)
+                        if lv.leave_type == LeaveType.PLANNED:
+                            shift_paid_leave += mins
+                        else:
+                            shift_unpaid_leave += mins
+
+                anomaly_code = rec.anomaly_code
+                if anomaly_code == "ABSENT_NO_PUNCH" and (shift_paid_leave > 0 or shift_unpaid_leave > 0):
+                    anomaly_code = None
+
+                entry = existing_by_shift.get((emp.id, sid))
+                if entry is None:
+                    entry = AttendanceEntry(
+                        period_id=period.id,
+                        employee_id=emp.id,
+                        work_date=work_day,
+                        shift_id=sid,
+                        assignment_id=asgns[0].id,
+                    )
+                    self.db.add(entry)
+                else:
+                    # Only invalidate confirmations if underlying punch facts changed (#2)
+                    facts_changed = (
+                        entry.check_in_at != (ci_ev.occurred_at if ci_ev else None)
+                        or entry.check_out_at != (co_ev.occurred_at if co_ev else None)
+                        or entry.anomaly_code != anomaly_code
+                    )
+                    if facts_changed:
+                        entry.confirmed_by_lead_id = None
+                        entry.confirmed_by_lead_at = None
+                        entry.confirmed_by_manager_id = None
+                        entry.confirmed_by_manager_at = None
+                        entry.anomaly_resolved = False
+                        entry.ot_approved = False
+                        entry.ot_confirmed_by_id = None
+                        entry.ot_confirmed_at = None
+
+                entry.work_date = work_day
+                entry.assignment_id = asgns[0].id
+                entry.scheduled_start_at = s_start
+                entry.scheduled_end_at = s_end
+                entry.check_in_event_id = ci_ev.id if ci_ev else None
+                entry.check_out_event_id = co_ev.id if co_ev else None
+                entry.check_in_at = ci_ev.occurred_at if ci_ev else None
+                entry.check_out_at = co_ev.occurred_at if co_ev else None
+                entry.paid_leave_minutes = shift_paid_leave
+                entry.unpaid_leave_minutes = shift_unpaid_leave
+                entry.anomaly_code = anomaly_code
+                self._apply_reconciled_to_entry(entry, rec)
+                self.db.flush()
+                touched_entry_ids.add(entry.id)
                 emp_entries.append(entry)
 
-            # Calculate monthly standard minutes from employee's actual calendar days minus weekly rest days
+            # 2. Reconcile unmatched events into UNSCHEDULED_WORK entries (#8)
+            remaining = [
+                e
+                for e in emp_events
+                if e.id not in used_event_ids and period_start_vn <= e.occurred_at < period_end_vn
+            ]
+            idx = 0
+            while idx < len(remaining):
+                ev = remaining[idx]
+                ci_ev: AttendanceEvent | None = None
+                co_ev: AttendanceEvent | None = None
+                if ev.event_type == "CHECK_IN":
+                    ci_ev = ev
+                    if (
+                        idx + 1 < len(remaining)
+                        and remaining[idx + 1].event_type == "CHECK_OUT"
+                        and remaining[idx + 1].occurred_at <= ev.occurred_at + timedelta(hours=18)
+                    ):
+                        co_ev = remaining[idx + 1]
+                        idx += 2
+                    else:
+                        idx += 1
+                else:
+                    co_ev = ev
+                    idx += 1
+
+                ref_dt = ci_ev.occurred_at if ci_ev else co_ev.occurred_at  # type: ignore[union-attr]
+                work_day = to_vn(ref_dt).date()
+                term_rule = self._resolve_term(emp_terms, work_day)
+                rec = reconcile_shift_attendance(
+                    scheduled_start=None,
+                    scheduled_end=None,
+                    check_in=ci_ev.occurred_at if ci_ev else None,
+                    check_out=co_ev.occurred_at if co_ev else None,
+                    term=term_rule,
+                    holidays=holidays,
+                    is_scheduled_ot=True,
+                    period_start=period_start_vn,
+                    period_end=period_end_vn,
+                )
+                key = (emp.id, work_day, ci_ev.id if ci_ev else None)
+                new_ci = ci_ev.occurred_at if ci_ev else None
+                new_co = co_ev.occurred_at if co_ev else None
+                new_anom = rec.anomaly_code or "UNSCHEDULED_WORK"
+                entry = existing_unscheduled.get(key)
+                if entry is None:
+                    entry = AttendanceEntry(
+                        period_id=period.id,
+                        employee_id=emp.id,
+                        work_date=work_day,
+                        shift_id=None,
+                        assignment_id=None,
+                    )
+                    self.db.add(entry)
+                elif entry.check_in_at != new_ci or entry.check_out_at != new_co or entry.anomaly_code != new_anom:
+                    entry.confirmed_by_lead_id = None
+                    entry.confirmed_by_lead_at = None
+                    entry.confirmed_by_manager_id = None
+                    entry.confirmed_by_manager_at = None
+                    entry.anomaly_resolved = False
+                    entry.ot_approved = False
+                    entry.ot_confirmed_by_id = None
+                    entry.ot_confirmed_at = None
+                entry.check_in_event_id = ci_ev.id if ci_ev else None
+                entry.check_out_event_id = co_ev.id if co_ev else None
+                entry.check_in_at = new_ci
+                entry.check_out_at = new_co
+                entry.anomaly_code = new_anom
+                self._apply_reconciled_to_entry(entry, rec)
+                self.db.flush()
+                touched_entry_ids.add(entry.id)
+                emp_entries.append(entry)
+
+            # 3. Compute monthly standard minutes only within employee's effective dates (#6)
+            emp_from_date = max(m_first, to_vn(emp.effective_from).date())
+            emp_to_date = min(m_last, to_vn(emp.effective_to).date()) if emp.effective_to else m_last
             standard_minutes = 0
-            cur_day = m_first
-            while cur_day <= m_last:
-                t_rule = resolve_term(emp.id, cur_day)
+            cur_day = emp_from_date
+            shift_leave_days = {e.work_date for e in emp_entries if e.paid_leave_minutes > 0 or e.unpaid_leave_minutes > 0}
+            extra_paid_leave = 0
+            extra_unpaid_leave = 0
+            while cur_day <= emp_to_date:
+                t_rule = self._resolve_term(emp_terms, cur_day)
                 if cur_day.isoweekday() != t_rule.weekly_rest_weekday:
                     standard_minutes += t_rule.standard_daily_minutes
+                    # Per-day approved leave on eligible non-shift workdays (#10)
+                    if cur_day not in shift_leave_days:
+                        day_start = datetime.combine(cur_day, time.min, tzinfo=VN_TZ)
+                        day_end = day_start + timedelta(days=1)
+                        for lv in emp_leaves:
+                            ov = overlap_minutes(lv.start_at, lv.end_at, day_start, day_end)
+                            if ov > 0:
+                                mins = min(ov, t_rule.standard_daily_minutes)
+                                if lv.leave_type == LeaveType.PLANNED:
+                                    extra_paid_leave += mins
+                                else:
+                                    extra_unpaid_leave += mins
                 cur_day += timedelta(days=1)
 
-            # Paid leave minutes (PLANNED leaves in month)
-            paid_leave_mins = 0
-            for lv in leaves_by_emp.get(emp.id, []):
-                ov = overlap_minutes(lv.start_at, lv.end_at, period_start_vn, period_end_vn)
-                if ov > 0:
-                    paid_leave_mins += min(ov, resolve_term(emp.id, to_vn(lv.start_at).date()).standard_daily_minutes)
+            line = existing_lines.get(emp.id)
+            if line is None:
+                line = TimesheetLine(period_id=period.id, employee_id=emp.id)
+                self.db.add(line)
 
-            line = TimesheetLine(
-                period_id=period.id,
-                employee_id=emp.id,
-                standard_minutes=standard_minutes,
-                actual_worked_minutes=sum(e.actual_worked_minutes for e in emp_entries),
-                regular_minutes=sum(e.regular_minutes for e in emp_entries),
-                paid_leave_minutes=paid_leave_mins,
-                unpaid_leave_minutes=sum(e.unpaid_leave_minutes for e in emp_entries),
-                night_minutes=sum(e.night_minutes for e in emp_entries),
-                ot_weekday_minutes=sum(e.ot_weekday_minutes for e in emp_entries),
-                ot_weekend_minutes=sum(e.ot_weekend_minutes for e in emp_entries),
-                ot_holiday_minutes=sum(e.ot_holiday_minutes for e in emp_entries),
-                ot_night_weekday_minutes=sum(e.ot_night_weekday_minutes for e in emp_entries),
-                ot_night_weekend_minutes=sum(e.ot_night_weekend_minutes for e in emp_entries),
-                ot_night_holiday_minutes=sum(e.ot_night_holiday_minutes for e in emp_entries),
-                late_minutes=sum(e.late_minutes for e in emp_entries),
-                early_leave_minutes=sum(e.early_leave_minutes for e in emp_entries),
-                unresolved_anomalies=sum(1 for e in emp_entries if e.anomaly_code and not e.anomaly_resolved),
-                snapshot_meta={"days_in_month": days_in_month, "reconciled_at": now_utc().isoformat()},
-            )
-            self.db.add(line)
+            line.standard_minutes = standard_minutes
+            line.actual_worked_minutes = sum(e.actual_worked_minutes for e in emp_entries)
+            line.regular_minutes = sum(e.regular_minutes for e in emp_entries)
+            line.paid_leave_minutes = sum(e.paid_leave_minutes for e in emp_entries) + extra_paid_leave
+            line.unpaid_leave_minutes = sum(e.unpaid_leave_minutes for e in emp_entries) + extra_unpaid_leave
+            line.night_minutes = sum(e.night_minutes for e in emp_entries)
+            line.ot_weekday_minutes = sum(e.ot_weekday_minutes for e in emp_entries)
+            line.ot_weekend_minutes = sum(e.ot_weekend_minutes for e in emp_entries)
+            line.ot_holiday_minutes = sum(e.ot_holiday_minutes for e in emp_entries)
+            line.ot_night_weekday_minutes = sum(e.ot_night_weekday_minutes for e in emp_entries)
+            line.ot_night_weekend_minutes = sum(e.ot_night_weekend_minutes for e in emp_entries)
+            line.ot_night_holiday_minutes = sum(e.ot_night_holiday_minutes for e in emp_entries)
+            line.pending_ot_minutes = sum(e.pending_ot_minutes for e in emp_entries)
+            line.late_minutes = sum(e.late_minutes for e in emp_entries)
+            line.early_leave_minutes = sum(e.early_leave_minutes for e in emp_entries)
+            line.unresolved_anomalies = sum(1 for e in emp_entries if e.anomaly_code and not e.anomaly_resolved)
+            line.snapshot_meta = {
+                "days_in_month": days_in_month,
+                "reconciled_at": current_time.isoformat(),
+                "extra_paid_leave_minutes": extra_paid_leave,
+                "extra_unpaid_leave_minutes": extra_unpaid_leave,
+            }
             result_lines.append(line)
+
+        # Clean up stale entries no longer belonging to any shift/event
+        for ee in existing_entries:
+            if ee.id not in touched_entry_ids:
+                self.db.delete(ee)
 
         period.revision += 1
         self.db.commit()
@@ -432,48 +1122,106 @@ class AttendanceViewModel:
         return result_lines
 
     def list_entries(self, actor: User, period_id: UUID) -> list[AttendanceEntry]:
-        query = select(AttendanceEntry).where(AttendanceEntry.period_id == period_id)
-        if actor.role == UserRole.EMPLOYEE:
-            emp = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
-            if not emp:
-                return []
-            query = query.where(AttendanceEntry.employee_id == emp.id)
-        elif actor.role == UserRole.TEAM_LEAD:
-            team_ids = list(self.db.scalars(select(Team.id).where(Team.lead_user_id == actor.id)))
-            emp_ids = list(self.db.scalars(select(Employee.id).where(Employee.team_id.in_(team_ids)))) if team_ids else []
-            if not emp_ids:
-                return []
-            query = query.where(AttendanceEntry.employee_id.in_(emp_ids))
+        query = self._scope(
+            select(AttendanceEntry).where(AttendanceEntry.period_id == period_id),
+            actor,
+            AttendanceEntry,
+            AttendanceEntry.work_date,
+        )
         return list(self.db.scalars(query.order_by(AttendanceEntry.work_date.asc())))
 
     def list_lines(self, actor: User, period_id: UUID) -> list[TimesheetLine]:
+        if actor.role not in {UserRole.HR, UserRole.MANAGER, UserRole.EMPLOYEE}:
+            raise ForbiddenError("Không có quyền xem tổng hợp bảng công.")
         query = select(TimesheetLine).where(TimesheetLine.period_id == period_id)
         if actor.role == UserRole.EMPLOYEE:
-            emp = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
-            if not emp:
-                return []
-            query = query.where(TimesheetLine.employee_id == emp.id)
+            query = self._scope(query, actor, TimesheetLine, TimesheetLine.created_at)
         return list(self.db.scalars(query))
 
-    def confirm_entry(self, actor: User, entry_id: UUID) -> AttendanceEntry:
+    def confirm_entry(
+        self,
+        actor: User,
+        entry_id: UUID,
+        payload: AttendanceEntryConfirm | None = None,
+    ) -> AttendanceEntry:
         if actor.role not in {UserRole.TEAM_LEAD, UserRole.SHIFT_LEAD, UserRole.MANAGER}:
             raise ForbiddenError("Chỉ Tổ trưởng, Trưởng ca hoặc Quản lý mới được xác nhận chấm công.")
-        entry = self.db.get(AttendanceEntry, entry_id, with_for_update=True)
+        payload = payload or AttendanceEntryConfirm()
+        query = self._scope(
+            select(AttendanceEntry).where(AttendanceEntry.id == entry_id),
+            actor,
+            AttendanceEntry,
+            AttendanceEntry.work_date,
+        )
+        entry = self.db.scalar(query)
         if not entry:
             raise NotFoundError("Không tìm thấy dòng chấm công.")
+        period = self._lock_open_period(entry.work_date, entry.period_id)
+        entry = self.db.scalar(query.with_for_update().execution_options(populate_existing=True))
+        if not entry:
+            raise ConflictError("Dòng công đã được đối soát lại; vui lòng tải lại.")
+
+        before = {
+            "anomaly_resolved": entry.anomaly_resolved,
+            "ot_approved": entry.ot_approved,
+            "pending_ot_minutes": entry.pending_ot_minutes,
+            "actual_worked_minutes": entry.actual_worked_minutes,
+        }
         now = now_utc()
         if actor.role in {UserRole.TEAM_LEAD, UserRole.SHIFT_LEAD}:
             entry.confirmed_by_lead_id = actor.id
             entry.confirmed_by_lead_at = now
+            if payload.note:
+                entry.resolution_note = payload.note.strip()
         else:
+            # Manager confirmation: guard minute-affecting anomalies (#14) and support OT approval (#11)
             entry.confirmed_by_manager_id = actor.id
             entry.confirmed_by_manager_at = now
-            entry.anomaly_resolved = True
+            if payload.approve_ot:
+                entry.ot_approved = True
+                entry.ot_confirmed_by_id = actor.id
+                entry.ot_confirmed_at = now
+                if period is not None:
+                    self._recalculate_single_entry(period, entry)
+            if entry.anomaly_code is not None:
+                if (
+                    entry.anomaly_code in MINUTE_AFFECTING_ANOMALIES
+                    and entry.actual_worked_minutes == 0
+                    and (not payload.note or not payload.note.strip())
+                ):
+                    raise BusinessRuleError(
+                        "ERR_RESOLUTION_NOTE_REQUIRED",
+                        "Ngoại lệ ảnh hưởng số công đang bằng 0 phút; cần duyệt giải trình bổ sung giờ hoặc nhập lý do xác nhận 0 công.",
+                    )
+                entry.anomaly_resolved = True
+                if payload.note:
+                    entry.resolution_note = payload.note.strip()
+
+        if period is not None:
+            self._refresh_employee_timesheet_line(period, entry.employee_id)
+
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.ATTENDANCE,
+                action="ATTENDANCE_ENTRY_CONFIRMED",
+                entity_type="attendance_entry",
+                entity_id=entry.id,
+                before_state=before,
+                after_state={
+                    "anomaly_resolved": entry.anomaly_resolved,
+                    "ot_approved": entry.ot_approved,
+                    "pending_ot_minutes": entry.pending_ot_minutes,
+                    "resolution_note": entry.resolution_note,
+                    "role": actor.role.value,
+                },
+            )
+        )
         self.db.commit()
         self.db.refresh(entry)
         return entry
 
-    # ---- Attendance Adjustments (with HR self-approval guard) ----
+    # ---- Attendance Adjustments (with HR self-approval guard & post-lock support) ----
     def create_adjustment(self, actor: User, payload: AttendanceAdjustmentCreate) -> AttendanceAdjustment:
         if actor.role == UserRole.EMPLOYEE:
             emp = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
@@ -486,13 +1234,41 @@ class AttendanceViewModel:
             emp_id = payload.employee_id
         else:
             raise ForbiddenError("Chỉ nhân viên hoặc HR mới được tạo yêu cầu điều chỉnh chấm công.")
+
+        period = self._get_period_for_date(payload.work_date)
+        if period and period.status == "APPROVED":
+            raise BusinessRuleError(
+                "ERR_TIMESHEET_APPROVED",
+                "Bảng công đang ở trạng thái Đã duyệt; cần HR trả lại Nháp hoặc hoàn tất Khóa kỳ trước khi điều chỉnh.",
+            )
+        is_post_lock = bool(period and period.status == "LOCKED")
+        if not is_post_lock:
+            self._lock_open_period(payload.work_date)
+
+        shift_id: UUID | None = None
+        module_id: UUID | None = None
+        if payload.entry_id:
+            entry = self.db.get(AttendanceEntry, payload.entry_id)
+            if not entry or entry.employee_id != emp_id or entry.work_date != payload.work_date:
+                raise NotFoundError("Dòng công không thuộc nhân viên/ngày yêu cầu.")
+            shift_id = entry.shift_id
+            if entry.shift_id:
+                sh = self.db.get(ShiftInstance, entry.shift_id)
+                module_id = sh.module_id if sh else None
+            if not is_post_lock:
+                self._lock_open_period(entry.work_date, entry.period_id)
+
         row = AttendanceAdjustment(
             entry_id=payload.entry_id,
+            period_id=period.id if period else None,
+            shift_id=shift_id,
+            module_id=module_id,
             employee_id=emp_id,
             work_date=payload.work_date,
             requested_check_in=payload.requested_check_in,
             requested_check_out=payload.requested_check_out,
             reason=payload.reason.strip(),
+            is_post_lock=is_post_lock,
             requested_by=actor.id,
         )
         self.db.add(row)
@@ -501,71 +1277,413 @@ class AttendanceViewModel:
         return row
 
     def list_adjustments(self, actor: User) -> list[AttendanceAdjustment]:
-        query = select(AttendanceAdjustment)
-        if actor.role == UserRole.EMPLOYEE:
-            emp = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
-            if not emp:
-                return []
-            query = query.where(AttendanceAdjustment.employee_id == emp.id)
+        query = self._scope(select(AttendanceAdjustment), actor, AttendanceAdjustment, AttendanceAdjustment.work_date)
         return list(self.db.scalars(query.order_by(AttendanceAdjustment.created_at.desc())))
 
-    def decide_adjustment(self, actor: User, adjustment_id: UUID, payload: AttendanceAdjustmentDecision) -> AttendanceAdjustment:
+    def decide_adjustment(
+        self,
+        actor: User,
+        adjustment_id: UUID,
+        payload: AttendanceAdjustmentDecision,
+    ) -> AttendanceAdjustment:
         if actor.role not in {UserRole.HR, UserRole.MANAGER}:
             raise ForbiddenError("Chỉ HR hoặc MANAGER mới được duyệt giải trình chấm công.")
-        row = self.db.get(AttendanceAdjustment, adjustment_id, with_for_update=True)
+        row = self.db.get(AttendanceAdjustment, adjustment_id)
         if not row:
+            raise NotFoundError("Không tìm thấy yêu cầu giải trình chấm công.")
+
+        target_period = self.db.get(TimesheetPeriod, row.period_id) if row.period_id else self._get_period_for_date(row.work_date)
+        if payload.approved and target_period and target_period.status == "APPROVED":
+            raise BusinessRuleError(
+                "ERR_TIMESHEET_APPROVED",
+                "Bảng công đang ở trạng thái Đã duyệt; cần HR trả lại Nháp hoặc hoàn tất Khóa kỳ trước khi duyệt điều chỉnh.",
+            )
+        is_post_lock = row.is_post_lock or bool(target_period and target_period.status == "LOCKED")
+
+        if payload.approved and not is_post_lock:
+            self._lock_open_period(row.work_date, target_period.id if target_period else None)
+
+        row = self.db.scalar(
+            select(AttendanceAdjustment)
+            .where(AttendanceAdjustment.id == adjustment_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if row is None:
             raise NotFoundError("Không tìm thấy yêu cầu giải trình chấm công.")
         if row.status != "PENDING":
             raise ConflictError("Yêu cầu giải trình này đã được xử lý.")
-        # Section 3.7.1: HR cannot self-approve their own adjustment; MANAGER approves instead
         if row.requested_by == actor.id:
             raise ForbiddenError("Không được tự phê duyệt yêu cầu điều chỉnh công do chính mình tạo (cần MANAGER duyệt thay).")
+
+        before_state: dict = {"status": row.status}
+        after_state: dict = {"status": "APPROVED" if payload.approved else "REJECTED", "note": payload.note}
+
         row.status = "APPROVED" if payload.approved else "REJECTED"
         row.reviewed_by = actor.id
         row.reviewed_at = now_utc()
-        row.review_note = payload.note
+        row.review_note = payload.note.strip() if payload.note else None
+
         if payload.approved:
-            if row.requested_check_in:
-                self.db.add(AttendanceEvent(
-                    employee_id=row.employee_id, event_type="CHECK_IN",
-                    occurred_at=row.requested_check_in, source="ADJUSTMENT",
-                    note=f"Approved adjustment {row.id}: {row.reason}", created_by=actor.id,
-                ))
-            if row.requested_check_out:
-                self.db.add(AttendanceEvent(
-                    employee_id=row.employee_id, event_type="CHECK_OUT",
-                    occurred_at=row.requested_check_out, source="ADJUSTMENT",
-                    note=f"Approved adjustment {row.id}: {row.reason}", created_by=actor.id,
-                ))
-            if row.entry_id:
-                entry = self.db.get(AttendanceEntry, row.entry_id)
-                if entry:
+            if is_post_lock:
+                # Append-only post-lock correction: resolve original entry and record exact category deltas (#10, #16)
+                row.is_post_lock = True
+                if target_period is not None and row.period_id is None:
+                    row.period_id = target_period.id
+                orig: AttendanceEntry | None = None
+                if row.entry_id:
+                    orig = self.db.get(AttendanceEntry, row.entry_id)
+                elif target_period is not None:
+                    orig = self.db.scalar(
+                        select(AttendanceEntry)
+                        .where(
+                            AttendanceEntry.period_id == target_period.id,
+                            AttendanceEntry.employee_id == row.employee_id,
+                            AttendanceEntry.work_date == row.work_date,
+                        )
+                        .limit(1)
+                    )
+                    if orig is not None:
+                        row.entry_id = orig.id
+                if orig is None or target_period is None:
+                    raise BusinessRuleError(
+                        "ERR_ADJUSTMENT_ENTRY",
+                        "Điều chỉnh sau khóa cần gắn với một dòng công gốc hợp lệ trong kỳ đã khóa.",
+                    )
+                m_first, m_last, ps_vn, pe_vn, _ = self._month_bounds(target_period.period_month)
+                holidays = self._load_holidays(m_first, m_last)
+                terms = list(
+                    self.db.scalars(
+                        select(EmploymentTerm).where(
+                            EmploymentTerm.employee_id == orig.employee_id,
+                            EmploymentTerm.effective_from <= m_last,
+                            EmploymentTerm.effective_to.is_(None) | (EmploymentTerm.effective_to >= m_first),
+                        )
+                    )
+                )
+                ot_intervals: list[tuple[datetime, datetime]] = []
+                is_sched_ot = orig.shift_id is None
+                if orig.shift_id is not None:
+                    asgns = list(
+                        self.db.scalars(
+                            select(Assignment)
+                            .join(ScheduleVersion, Assignment.version_id == ScheduleVersion.id)
+                            .where(
+                                ScheduleVersion.status == ScheduleStatus.PUBLISHED,
+                                Assignment.employee_id == orig.employee_id,
+                                Assignment.shift_id == orig.shift_id,
+                            )
+                        )
+                    )
+                    if asgns:
+                        ot_intervals = [(a.start_at, a.end_at) for a in asgns if a.overtime_minutes > 0]
+                        is_sched_ot = all(a.overtime_minutes > 0 for a in asgns)
+
+                # Compute incremental delta over previous approved post-lock adjustments on the same entry
+                prior_adjs = list(
+                    self.db.scalars(
+                        select(AttendanceAdjustment)
+                        .where(
+                            AttendanceAdjustment.entry_id == orig.id,
+                            AttendanceAdjustment.id != row.id,
+                            AttendanceAdjustment.is_post_lock.is_(True),
+                            AttendanceAdjustment.status == "APPROVED",
+                        )
+                        .order_by(AttendanceAdjustment.reviewed_at.asc(), AttendanceAdjustment.created_at.asc())
+                    )
+                )
+                eff_ci = orig.check_in_at
+                eff_co = orig.check_out_at
+                prior_breakdown = {
+                    "regular": 0,
+                    "night": 0,
+                    "ot_weekday": 0,
+                    "ot_weekend": 0,
+                    "ot_holiday": 0,
+                    "ot_night_weekday": 0,
+                    "ot_night_weekend": 0,
+                    "ot_night_holiday": 0,
+                }
+                for pa in prior_adjs:
+                    if pa.requested_check_in is not None:
+                        eff_ci = pa.requested_check_in
+                    if pa.requested_check_out is not None:
+                        eff_co = pa.requested_check_out
+                    bd = pa.delta_breakdown or {}
+                    for k in prior_breakdown:
+                        prior_breakdown[k] += int(bd.get(k, 0) or 0)
+
+                rec = reconcile_shift_attendance(
+                    scheduled_start=orig.scheduled_start_at,
+                    scheduled_end=orig.scheduled_end_at,
+                    check_in=row.requested_check_in or eff_ci,
+                    check_out=row.requested_check_out or eff_co,
+                    term=self._resolve_term(terms, orig.work_date),
+                    holidays=holidays,
+                    is_scheduled_ot=is_sched_ot,
+                    ot_intervals=ot_intervals,
+                    period_start=ps_vn,
+                    period_end=pe_vn,
+                )
+                cumulative_delta = {
+                    "regular": rec.regular_minutes - orig.regular_minutes,
+                    "night": rec.night_minutes - orig.night_minutes,
+                    "ot_weekday": rec.ot_weekday_minutes - orig.ot_weekday_minutes,
+                    "ot_weekend": rec.ot_weekend_minutes - orig.ot_weekend_minutes,
+                    "ot_holiday": rec.ot_holiday_minutes - orig.ot_holiday_minutes,
+                    "ot_night_weekday": rec.ot_night_weekday_minutes - orig.ot_night_weekday_minutes,
+                    "ot_night_weekend": rec.ot_night_weekend_minutes - orig.ot_night_weekend_minutes,
+                    "ot_night_holiday": rec.ot_night_holiday_minutes - orig.ot_night_holiday_minutes,
+                }
+                breakdown = {k: cumulative_delta[k] - prior_breakdown[k] for k in cumulative_delta}
+                orig_ot = (
+                    orig.ot_weekday_minutes
+                    + orig.ot_weekend_minutes
+                    + orig.ot_holiday_minutes
+                    + orig.ot_night_weekday_minutes
+                    + orig.ot_night_weekend_minutes
+                    + orig.ot_night_holiday_minutes
+                )
+                row.delta_regular_minutes = breakdown["regular"]
+                row.delta_ot_minutes = sum(
+                    breakdown[k]
+                    for k in (
+                        "ot_weekday",
+                        "ot_weekend",
+                        "ot_holiday",
+                        "ot_night_weekday",
+                        "ot_night_weekend",
+                        "ot_night_holiday",
+                    )
+                )
+                row.delta_breakdown = breakdown
+                before_state["orig_regular_minutes"] = orig.regular_minutes
+                before_state["orig_ot_minutes"] = orig_ot
+                after_state["delta_regular_minutes"] = row.delta_regular_minutes
+                after_state["delta_ot_minutes"] = row.delta_ot_minutes
+                after_state["delta_breakdown"] = breakdown
+                after_state["is_post_lock"] = True
+            else:
+                ci_event: AttendanceEvent | None = None
+                co_event: AttendanceEvent | None = None
+                if row.requested_check_in:
+                    ci_event = AttendanceEvent(
+                        employee_id=row.employee_id,
+                        event_type="CHECK_IN",
+                        occurred_at=row.requested_check_in,
+                        source="ADJUSTMENT",
+                        shift_id=row.shift_id,
+                        module_id=row.module_id,
+                        note=f"Approved adjustment {row.id}: {row.reason}",
+                        created_by=actor.id,
+                    )
+                    self.db.add(ci_event)
+                if row.requested_check_out:
+                    co_event = AttendanceEvent(
+                        employee_id=row.employee_id,
+                        event_type="CHECK_OUT",
+                        occurred_at=row.requested_check_out,
+                        source="ADJUSTMENT",
+                        shift_id=row.shift_id,
+                        module_id=row.module_id,
+                        note=f"Approved adjustment {row.id}: {row.reason}",
+                        created_by=actor.id,
+                    )
+                    self.db.add(co_event)
+                self.db.flush()
+
+                # Apply correction, recalculate entry & monthly line in the SAME transaction (#2, #3, #4, #6)
+                entry: AttendanceEntry | None = None
+                if row.entry_id:
+                    entry = self.db.get(AttendanceEntry, row.entry_id)
+                elif target_period is not None:
+                    entry = self.db.scalar(
+                        select(AttendanceEntry)
+                        .where(
+                            AttendanceEntry.period_id == target_period.id,
+                            AttendanceEntry.employee_id == row.employee_id,
+                            AttendanceEntry.work_date == row.work_date,
+                        )
+                        .limit(1)
+                    )
+                    if entry is not None:
+                        row.entry_id = entry.id
+
+                if entry is not None and target_period is not None:
+                    before_state.update(
+                        {
+                            "check_in_at": entry.check_in_at.isoformat() if entry.check_in_at else None,
+                            "check_out_at": entry.check_out_at.isoformat() if entry.check_out_at else None,
+                            "actual_worked_minutes": entry.actual_worked_minutes,
+                            "regular_minutes": entry.regular_minutes,
+                            "pending_ot_minutes": entry.pending_ot_minutes,
+                        }
+                    )
+                    self.db.flush()
+                    try:
+                        with self.db.begin_nested():
+                            self.db.execute(text("SELECT slotsync.begin_adjustment_apply(:aid)"), {"aid": row.id})
+                    except DBAPIError:
+                        pass
+                    if ci_event is not None:
+                        entry.check_in_event_id = ci_event.id
+                        entry.check_in_at = ci_event.occurred_at
+                    if co_event is not None:
+                        entry.check_out_event_id = co_event.id
+                        entry.check_out_at = co_event.occurred_at
+                    if ci_event is not None or co_event is not None:
+                        entry.ot_approved = False
+                        entry.ot_confirmed_by_id = None
+                        entry.ot_confirmed_at = None
+                    self._recalculate_single_entry(target_period, entry)
                     entry.anomaly_resolved = True
-        self.db.add(AuditLog(
-            actor_user_id=actor.id,
-            audit_scope=AuditScope.ATTENDANCE,
-            action="ATTENDANCE_ADJUSTMENT_DECIDED",
-            entity_type="attendance_adjustment",
-            entity_id=row.id,
-            after_state={"status": row.status, "note": payload.note},
-        ))
+                    entry.resolution_note = payload.note.strip() if payload.note else row.reason
+                    self._refresh_employee_timesheet_line(target_period, entry.employee_id)
+                    after_state.update(
+                        {
+                            "check_in_at": entry.check_in_at.isoformat() if entry.check_in_at else None,
+                            "check_out_at": entry.check_out_at.isoformat() if entry.check_out_at else None,
+                            "actual_worked_minutes": entry.actual_worked_minutes,
+                            "regular_minutes": entry.regular_minutes,
+                            "pending_ot_minutes": entry.pending_ot_minutes,
+                        }
+                    )
+
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.ATTENDANCE,
+                action="ATTENDANCE_ADJUSTMENT_DECIDED",
+                entity_type="attendance_adjustment",
+                entity_id=row.id,
+                before_state=before_state,
+                after_state=after_state,
+            )
+        )
         self.db.commit()
         self.db.refresh(row)
         return row
 
+    # ---- Monthly Timesheet Workflow: OPEN -> REVIEW -> APPROVED -> LOCKED (+ return) ----
     def submit_period_review(self, actor: User, period_id: UUID, payload: TimesheetPeriodAction) -> TimesheetPeriod:
-        if actor.role != UserRole.HR:
-            raise ForbiddenError("Chỉ HR mới được chuyển bảng công sang REVIEW.")
+        if actor.role not in {UserRole.TEAM_LEAD, UserRole.SHIFT_LEAD, UserRole.MANAGER, UserRole.HR}:
+            raise ForbiddenError("Chỉ Tổ trưởng, Trưởng ca, Quản lý hoặc HR mới được gửi duyệt bảng công.")
         period = self.db.get(TimesheetPeriod, period_id, with_for_update=True)
         if not period:
             raise NotFoundError("Không tìm thấy kỳ bảng công.")
         if period.status != "OPEN":
-            raise BusinessRuleError("ERR_TIMESHEET_STATE", "Chỉ bảng công OPEN mới chuyển sang REVIEW.")
+            raise BusinessRuleError("ERR_TIMESHEET_STATE", "Chỉ bảng công ở trạng thái Nháp (OPEN) mới gửi sang Chờ HR duyệt (REVIEW).")
         if period.revision != payload.revision:
             raise ConflictError("Kỳ bảng công đã thay đổi; vui lòng tải lại.")
+        prev_status = period.status
         period.status = "REVIEW"
+        period.submitted_by = actor.id
+        period.submitted_at = now_utc()
+        period.return_reason = None
         period.note = payload.note or period.note
         period.revision += 1
+        self.db.add(
+            TimesheetPeriodHistory(
+                period_id=period.id,
+                action="SUBMIT_REVIEW",
+                from_status=prev_status,
+                to_status="REVIEW",
+                actor_user_id=actor.id,
+                note=payload.note,
+            )
+        )
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.ATTENDANCE,
+                action="TIMESHEET_PERIOD_SUBMITTED",
+                entity_type="timesheet_period",
+                entity_id=period.id,
+                before_state={"status": prev_status, "revision": payload.revision},
+                after_state={"status": period.status, "revision": period.revision},
+            )
+        )
+        self.db.commit()
+        self.db.refresh(period)
+        return period
+
+    def return_period(self, actor: User, period_id: UUID, payload: TimesheetPeriodReturn) -> TimesheetPeriod:
+        if actor.role != UserRole.HR:
+            raise ForbiddenError("Chỉ HR mới được trả lại kỳ bảng công.")
+        period = self.db.get(TimesheetPeriod, period_id, with_for_update=True)
+        if not period:
+            raise NotFoundError("Không tìm thấy kỳ bảng công.")
+        if period.status not in {"REVIEW", "APPROVED"}:
+            raise BusinessRuleError("ERR_TIMESHEET_STATE", "Chỉ có thể trả lại bảng công từ trạng thái Chờ duyệt hoặc Đã duyệt.")
+        if period.revision != payload.revision:
+            raise ConflictError("Kỳ bảng công đã thay đổi; vui lòng tải lại.")
+        prev_status = period.status
+        period.status = "OPEN"
+        period.return_reason = payload.reason.strip()
+        period.revision += 1
+        self.db.add(
+            TimesheetPeriodHistory(
+                period_id=period.id,
+                action="RETURNED",
+                from_status=prev_status,
+                to_status="OPEN",
+                actor_user_id=actor.id,
+                note=period.return_reason,
+            )
+        )
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.ATTENDANCE,
+                action="TIMESHEET_PERIOD_RETURNED",
+                entity_type="timesheet_period",
+                entity_id=period.id,
+                before_state={"status": prev_status, "revision": payload.revision},
+                after_state={"status": "OPEN", "reason": period.return_reason, "revision": period.revision},
+            )
+        )
+        self.db.commit()
+        self.db.refresh(period)
+        return period
+
+    def approve_period(self, actor: User, period_id: UUID, payload: TimesheetPeriodAction) -> TimesheetPeriod:
+        if actor.role != UserRole.HR:
+            raise ForbiddenError("Chỉ HR mới được phê duyệt kỳ bảng công.")
+        period = self.db.get(TimesheetPeriod, period_id, with_for_update=True)
+        if not period:
+            raise NotFoundError("Không tìm thấy kỳ bảng công.")
+        if period.status != "REVIEW":
+            raise BusinessRuleError("ERR_TIMESHEET_STATE", "Chỉ bảng công ở trạng thái Chờ HR duyệt (REVIEW) mới được duyệt.")
+        if period.revision != payload.revision:
+            raise ConflictError("Kỳ bảng công đã thay đổi; vui lòng tải lại.")
+        self._assert_period_ready_to_approve_or_lock(period)
+        prev_status = period.status
+        period.status = "APPROVED"
+        period.approved_by = actor.id
+        period.approved_at = now_utc()
+        period.note = payload.note or period.note
+        period.revision += 1
+        self.db.add(
+            TimesheetPeriodHistory(
+                period_id=period.id,
+                action="APPROVED",
+                from_status=prev_status,
+                to_status="APPROVED",
+                actor_user_id=actor.id,
+                note=payload.note,
+            )
+        )
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.ATTENDANCE,
+                action="TIMESHEET_PERIOD_APPROVED",
+                entity_type="timesheet_period",
+                entity_id=period.id,
+                before_state={"status": prev_status, "revision": payload.revision},
+                after_state={"status": "APPROVED", "revision": period.revision},
+            )
+        )
         self.db.commit()
         self.db.refresh(period)
         return period
@@ -576,35 +1694,42 @@ class AttendanceViewModel:
         period = self.db.get(TimesheetPeriod, period_id, with_for_update=True)
         if not period:
             raise NotFoundError("Không tìm thấy kỳ bảng công.")
-        if period.status not in {"OPEN", "REVIEW"}:
-            raise BusinessRuleError("ERR_TIMESHEET_STATE", f"Không thể khóa bảng công từ trạng thái {period.status}.")
+        if period.status != "APPROVED":
+            raise BusinessRuleError(
+                "ERR_TIMESHEET_STATE",
+                f"Chỉ được khóa bảng công đã ở trạng thái Đã duyệt (APPROVED), hiện tại là {period.status}.",
+            )
         if period.revision != payload.revision:
             raise ConflictError("Kỳ bảng công đã thay đổi; vui lòng tải lại.")
-        unresolved = self.db.scalar(select(AttendanceEntry).where(
-            AttendanceEntry.period_id == period.id,
-            AttendanceEntry.anomaly_code.is_not(None),
-            AttendanceEntry.anomaly_resolved.is_(False),
-        ))
-        if unresolved is not None:
-            raise BusinessRuleError(
-                "ERR_UNRESOLVED_ANOMALIES",
-                "Còn ngoại lệ chấm công chưa được xử lý; không thể khóa bảng công.",
-            )
+        self._assert_period_ready_to_approve_or_lock(period)
+
         before_state = {"status": period.status, "revision": period.revision}
         period.status = "LOCKED"
         period.locked_by = actor.id
         period.locked_at = now_utc()
         period.note = payload.note or period.note
         period.revision += 1
-        self.db.add(AuditLog(
-            actor_user_id=actor.id,
-            audit_scope=AuditScope.ATTENDANCE,
-            action="TIMESHEET_PERIOD_LOCKED",
-            entity_type="timesheet_period",
-            entity_id=period.id,
-            before_state=before_state,
-            after_state={"status": period.status, "revision": period.revision},
-        ))
+        self.db.add(
+            TimesheetPeriodHistory(
+                period_id=period.id,
+                action="LOCKED",
+                from_status=before_state["status"],
+                to_status="LOCKED",
+                actor_user_id=actor.id,
+                note=payload.note,
+            )
+        )
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.ATTENDANCE,
+                action="TIMESHEET_PERIOD_LOCKED",
+                entity_type="timesheet_period",
+                entity_id=period.id,
+                before_state=before_state,
+                after_state={"status": period.status, "revision": period.revision},
+            )
+        )
         self.db.commit()
         self.db.refresh(period)
         return period

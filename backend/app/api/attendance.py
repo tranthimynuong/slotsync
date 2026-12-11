@@ -4,13 +4,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 
-from app.core.deps import CurrentUserDep, DbDep, require_roles
+from app.core.deps import DbDep, require_roles
 from app.models.enums import UserRole
 from app.models.identity import User
 from app.schemas.attendance import (
     AttendanceAdjustmentCreate,
     AttendanceAdjustmentDecision,
     AttendanceAdjustmentOut,
+    AttendanceEntryConfirm,
     AttendanceEntryOut,
     AttendanceEventCreate,
     AttendanceEventOut,
@@ -22,7 +23,9 @@ from app.schemas.attendance import (
     TimesheetLineOut,
     TimesheetPeriodAction,
     TimesheetPeriodCreate,
+    TimesheetPeriodHistoryOut,
     TimesheetPeriodOut,
+    TimesheetPeriodReturn,
 )
 from app.viewmodels.attendance_vm import AttendanceViewModel
 
@@ -38,6 +41,7 @@ OpsConfirmDep = Annotated[
     Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD, UserRole.TEAM_LEAD)),
 ]
 AdjustReviewDep = Annotated[User, Depends(require_roles(UserRole.HR, UserRole.MANAGER))]
+TimesheetTotalsDep = Annotated[User, Depends(require_roles(UserRole.HR, UserRole.MANAGER, UserRole.EMPLOYEE))]
 
 
 @router.get("/geofence", response_model=GeofenceOut | None)
@@ -105,13 +109,18 @@ def list_period_entries(period_id: UUID, actor: AttendanceReadDep, db: DbDep):
 
 
 @router.get("/periods/{period_id}/lines", response_model=list[TimesheetLineOut])
-def list_period_lines(period_id: UUID, actor: AttendanceReadDep, db: DbDep):
+def list_period_lines(period_id: UUID, actor: TimesheetTotalsDep, db: DbDep):
     return AttendanceViewModel(db).list_lines(actor, period_id)
 
 
 @router.post("/entries/{entry_id}/confirm", response_model=AttendanceEntryOut)
-def confirm_attendance_entry(entry_id: UUID, actor: OpsConfirmDep, db: DbDep):
-    return AttendanceViewModel(db).confirm_entry(actor, entry_id)
+def confirm_attendance_entry(
+    entry_id: UUID,
+    actor: OpsConfirmDep,
+    db: DbDep,
+    payload: AttendanceEntryConfirm | None = None,
+):
+    return AttendanceViewModel(db).confirm_entry(actor, entry_id, payload)
 
 
 @router.get("/adjustments", response_model=list[AttendanceAdjustmentOut])
@@ -138,9 +147,29 @@ def decide_attendance_adjustment(
     return AttendanceViewModel(db).decide_adjustment(actor, adjustment_id, payload)
 
 
+@router.get("/periods/{period_id}/history", response_model=list[TimesheetPeriodHistoryOut])
+def list_timesheet_period_history(period_id: UUID, _actor: AttendanceReadDep, db: DbDep):
+    return AttendanceViewModel(db).list_period_history(period_id)
+
+
 @router.post("/periods/{period_id}/review", response_model=TimesheetPeriodOut)
-def submit_timesheet_review(period_id: UUID, payload: TimesheetPeriodAction, actor: HRDep, db: DbDep):
+def submit_timesheet_review(
+    period_id: UUID,
+    payload: TimesheetPeriodAction,
+    actor: Annotated[User, Depends(require_roles(UserRole.TEAM_LEAD, UserRole.SHIFT_LEAD, UserRole.MANAGER, UserRole.HR))],
+    db: DbDep,
+):
     return AttendanceViewModel(db).submit_period_review(actor, period_id, payload)
+
+
+@router.post("/periods/{period_id}/return", response_model=TimesheetPeriodOut)
+def return_timesheet_period(period_id: UUID, payload: TimesheetPeriodReturn, actor: HRDep, db: DbDep):
+    return AttendanceViewModel(db).return_period(actor, period_id, payload)
+
+
+@router.post("/periods/{period_id}/approve", response_model=TimesheetPeriodOut)
+def approve_timesheet_period(period_id: UUID, payload: TimesheetPeriodAction, actor: HRDep, db: DbDep):
+    return AttendanceViewModel(db).approve_period(actor, period_id, payload)
 
 
 @router.post("/periods/{period_id}/lock", response_model=TimesheetPeriodOut)
