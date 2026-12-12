@@ -1,13 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, MapPin, RefreshCw, Send } from "lucide-react";
+import { AlertTriangle, MapPin, QrCode, RefreshCw, Send, ShieldAlert, Wifi } from "lucide-react";
 import {
   api,
   type AttendanceAdjustment,
   type AttendanceEntry,
   type AttendanceGeofence,
   type AttendancePunchEvent,
+  type GpsSamplePayload,
+  type LocationCheckResult,
   type TimesheetLine,
   type TimesheetPeriod,
 } from "@/lib/api";
@@ -29,45 +31,100 @@ const ADJUSTMENT_STATUS_LABEL: Record<AttendanceAdjustment["status"], string> = 
   CANCELLED: "Đã hủy",
 };
 
-const LOCATION_SAMPLE_WINDOW_MS = 12_000;
+const LOCATION_SAMPLE_WINDOW_MS = 10_000;
+const LOCATION_MAX_AGE_MS = 15_000;
+const DEVICE_ID_STORAGE_KEY = "slotsync_device_id";
+
+function getOrCreateDeviceId(): string {
+  try {
+    const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (existing && existing.length >= 8) return existing;
+    const generated =
+      typeof crypto.randomUUID === "function"
+        ? `dev-${crypto.randomUUID()}`
+        : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return `dev-ephemeral-${Date.now()}`;
+  }
+}
+
+interface SampledLocation {
+  best: GeolocationPosition;
+  samples: GpsSamplePayload[];
+}
 
 function sampleLocation(
   maxAccuracy: number,
   signal: AbortSignal,
   reportAccuracy: (accuracy: number) => void,
-): Promise<GeolocationPosition> {
+): Promise<SampledLocation> {
   return new Promise((resolve, reject) => {
     let best: GeolocationPosition | undefined;
+    const collected: GpsSamplePayload[] = [];
     let watchId: number | undefined;
     let settled = false;
+    let settleEarlyTimer: number | undefined;
 
     const finish = (position?: GeolocationPosition, message?: string) => {
       if (settled) return;
       settled = true;
       if (watchId !== undefined) navigator.geolocation.clearWatch(watchId);
       window.clearTimeout(timer);
+      if (settleEarlyTimer !== undefined) window.clearTimeout(settleEarlyTimer);
       signal.removeEventListener("abort", cancel);
-      if (position) resolve(position);
+      if (position) resolve({ best: position, samples: collected.slice(-5) });
       else reject(new Error(message));
     };
+
     const cancel = () => finish(undefined, "Đã dừng kiểm tra vị trí.");
     const timer = window.setTimeout(() => {
-      finish(best, "Edge chưa trả vị trí. Hãy thử lại khi kết nối Wi-Fi tại trường.");
+      finish(
+        best,
+        "Trình duyệt chưa lấy được tín hiệu GPS hợp lệ. Hãy bật dịch vụ vị trí chính xác và thử lại gần khu vực thoáng hoặc kết nối Wi-Fi xưởng.",
+      );
     }, LOCATION_SAMPLE_WINDOW_MS);
 
     signal.addEventListener("abort", cancel, { once: true });
     watchId = navigator.geolocation.watchPosition(
       (position) => {
-        const accuracy = position.coords.accuracy;
-        if (settled || !Number.isFinite(accuracy) || accuracy < 0) return;
+        const { latitude, longitude, accuracy, altitude, speed } = position.coords;
+        if (settled || !Number.isFinite(accuracy) || accuracy <= 0) return;
+        const fixAge = Date.now() - position.timestamp;
+        if (Number.isFinite(fixAge) && fixAge > LOCATION_MAX_AGE_MS && best) return;
+
+        collected.push({
+          latitude,
+          longitude,
+          accuracy_m: accuracy,
+          timestamp_ms: Math.round(position.timestamp || Date.now()),
+          altitude_m: altitude ?? null,
+          speed_mps: speed ?? null,
+        });
+
         if (!best || accuracy < best.coords.accuracy) {
           best = position;
           reportAccuracy(accuracy);
         }
-        if (accuracy <= maxAccuracy) finish(position);
+
+        if (best.coords.accuracy <= maxAccuracy) {
+          if (collected.length >= 2) {
+            finish(best);
+          } else if (settleEarlyTimer === undefined) {
+            // Wait up to 2.5s for a second corroborating sample; finish if device emits single fix.
+            settleEarlyTimer = window.setTimeout(() => finish(best), 2500);
+          }
+        }
       },
       (geoErr) => {
-        if (geoErr.code === 1) finish(undefined, "Edge chưa được cấp quyền vị trí cho trang này.");
+        if (geoErr.code === 1) {
+          finish(undefined, "Trình duyệt chưa được cấp quyền truy cập vị trí cho trang này.");
+        } else if (geoErr.code === 2 && !best) {
+          finish(undefined, "Không xác định được vị trí thiết bị. Hãy kiểm tra GPS/Wi-Fi trên điện thoại.");
+        } else if (geoErr.code === 3 && !best) {
+          finish(undefined, "Hết thời gian chờ tín hiệu GPS. Vui lòng thử lại.");
+        }
       },
       { enableHighAccuracy: true, timeout: LOCATION_SAMPLE_WINDOW_MS, maximumAge: 0 },
     );
@@ -98,6 +155,8 @@ export default function EmployeeAttendancePage() {
   const [locationAccuracy, setLocationAccuracy] = useState<number | null>(null);
   const [locationSampling, setLocationSampling] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
+  const [locationCheck, setLocationCheck] = useState<LocationCheckResult | null>(null);
+  const [qrToken, setQrToken] = useState("");
   const locationRequest = useRef<AbortController | null>(null);
 
   useEffect(() => () => locationRequest.current?.abort(), []);
@@ -237,32 +296,70 @@ export default function EmployeeAttendancePage() {
       setLocationError("Thiết bị hoặc trình duyệt này không hỗ trợ định vị trên trang.");
       return;
     }
+    if (event_type && fence.require_gate_qr && !qrToken.trim()) {
+      setLocationError("Xưởng yêu cầu nhập/quét mã QR động tại cổng trước khi chấm công.");
+      toast("Vui lòng nhập hoặc quét mã QR động tại cổng xưởng.", "error");
+      return;
+    }
     const request = new AbortController();
     locationRequest.current = request;
     setPunchBusy(true);
     setLocationSampling(true);
     setLocationAccuracy(null);
     setLocationError(null);
+    setLocationCheck(null);
 
     try {
-      const { coords } = await sampleLocation(fence.max_accuracy_m, request.signal, setLocationAccuracy);
+      const { best, samples } = await sampleLocation(fence.max_accuracy_m, request.signal, setLocationAccuracy);
       if (request.signal.aborted) return;
       setLocationSampling(false);
-      if (coords.accuracy > fence.max_accuracy_m || !event_type) return;
+      const { coords, timestamp } = best;
 
-      const idempotencyKey = typeof crypto.randomUUID === "function"
-        ? "punch-" + event_type + "-" + crypto.randomUUID()
-        : "punch-" + event_type + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
+      if (!event_type) {
+        const result = await api.checkAttendanceLocation({
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          accuracy_m: coords.accuracy,
+          gps_timestamp_ms: Math.round(timestamp || Date.now()),
+        });
+        if (request.signal.aborted) return;
+        setLocationCheck(result);
+        return;
+      }
+
+      if (coords.accuracy > fence.max_accuracy_m) {
+        setLocationError(
+          `Sai số GPS (${Math.ceil(coords.accuracy)} m) vượt ngưỡng cho phép (≤ ${fence.max_accuracy_m} m). Hãy di chuyển ra nơi thoáng hoặc bật Wi-Fi xưởng.`,
+        );
+        return;
+      }
+
+      const idempotencyKey =
+        typeof crypto.randomUUID === "function"
+          ? "punch-" + event_type + "-" + crypto.randomUUID()
+          : "punch-" + event_type + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
       const event = await api.attendancePunch({
         event_type,
         latitude: coords.latitude,
         longitude: coords.longitude,
         accuracy_m: coords.accuracy,
         idempotency_key: idempotencyKey,
+        qr_token: qrToken.trim() || undefined,
+        device_id: getOrCreateDeviceId(),
+        gps_timestamp_ms: Math.round(timestamp || Date.now()),
+        samples,
       });
       if (request.signal.aborted) return;
       setPunches((prev) => (prev.some((p) => p.id === event.id) ? prev : [event, ...prev]));
-      toast(event_type === "CHECK_IN" ? "Đã chấm vào." : "Đã chấm ra.", "success");
+      if (fence.require_gate_qr) setQrToken("");
+      toast(
+        event.risk_level && event.risk_level !== "LOW"
+          ? `${event_type === "CHECK_IN" ? "Đã chấm vào" : "Đã chấm ra"} (có cờ rà soát: ${event.risk_level}).`
+          : event_type === "CHECK_IN"
+            ? "Đã chấm vào."
+            : "Đã chấm ra.",
+        event.risk_level === "HIGH" ? "info" : "success",
+      );
     } catch (e) {
       if (!request.signal.aborted) setLocationError((e as Error).message);
     } finally {
@@ -323,6 +420,19 @@ export default function EmployeeAttendancePage() {
               <p>{fence ? `Khu vực: ${fence.name}. Bật vị trí chính xác trước khi bấm.` : "HR chưa thiết lập khuôn viên chấm công."}</p>
             </div>
           </div>
+          {fence?.require_gate_qr && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+              <QrCode size={16} />
+              <input
+                className="input"
+                style={{ flex: "1 1 240px", fontFamily: "var(--font-mono)" }}
+                placeholder="Nhập hoặc quét mã QR động tại cổng xưởng (v1.GATE-...)"
+                value={qrToken}
+                onChange={(e) => setQrToken(e.target.value)}
+                aria-label="Mã QR động tại cổng xưởng"
+              />
+            </div>
+          )}
           <div className="employee-punch__actions">
             <button className="btn btn--primary" type="button" disabled={!fence || punchBusy} onClick={() => checkLocation("CHECK_IN")}>
               Chấm vào (Check-in)
@@ -334,22 +444,56 @@ export default function EmployeeAttendancePage() {
               Kiểm tra vị trí
             </button>
           </div>
-          {(locationSampling || locationAccuracy !== null || locationError) && (
-            <p className="employee-punch__note" role="status">
-              {locationSampling && "Đang đo vị trí… "}
-              {locationAccuracy !== null && fence && (
-                <>Sai số tốt nhất trình duyệt báo: <strong>{Math.ceil(locationAccuracy)} m</strong>
-                  {" · "}Yêu cầu: <strong>≤ {fence.max_accuracy_m} m</strong>.
-                  {!locationSampling && locationAccuracy > fence.max_accuracy_m && " Chưa đủ chính xác để chấm công."}
-                </>
+          {(locationSampling || locationAccuracy !== null || locationCheck || locationError) && (
+            <div className="employee-punch__note" role="status" style={{ display: "grid", gap: 6 }}>
+              <div>
+                {locationSampling && "Đang thu mẫu GPS đa điểm… "}
+                {locationAccuracy !== null && fence && (
+                  <>
+                    Sai số tốt nhất: <strong>{Math.ceil(locationAccuracy)} m</strong>
+                    {" · "}Ngưỡng: <strong>≤ {fence.max_accuracy_m} m</strong>
+                    {fence.edge_tolerance_m > 0 && (
+                      <>
+                        {" · "}Dung sai biên: <strong>{fence.edge_tolerance_m} m</strong>
+                      </>
+                    )}
+                    .
+                  </>
+                )}
+              </div>
+              {locationCheck && (
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  <Badge tone={locationCheck.allowed ? (locationCheck.near_boundary ? "warn" : "ok") : "danger"}>
+                    {locationCheck.allowed
+                      ? locationCheck.near_boundary
+                        ? "Gần ranh giới (hợp lệ)"
+                        : "Trong khuôn viên"
+                      : "Chưa đạt điều kiện"}
+                  </Badge>
+                  {locationCheck.on_factory_network !== null && (
+                    <Badge tone={locationCheck.on_factory_network ? "ok" : "warn"}>
+                      <Wifi size={12} style={{ marginRight: 4 }} />
+                      {locationCheck.on_factory_network ? "Wi-Fi xưởng" : "Ngoài Wi-Fi xưởng"}
+                    </Badge>
+                  )}
+                  <span>{locationCheck.message}</span>
+                </div>
               )}
-              {locationError && <> {locationError}</>}
-            </p>
+              {locationError && <div style={{ color: "var(--danger, #dc2626)" }}>{locationError}</div>}
+            </div>
           )}
           {punches[0] && (
-            <p className="employee-punch__last">
-              Trạng thái gần nhất: <strong>{punches[0].event_type === "CHECK_IN" ? "Đang trong ca (Đã vào)" : "Đã ra ca"}</strong> ·{" "}
-              {fmtDateTime(punches[0].occurred_at)}
+            <p className="employee-punch__last" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <span>
+                Trạng thái gần nhất: <strong>{punches[0].event_type === "CHECK_IN" ? "Đang trong ca (Đã vào)" : "Đã ra ca"}</strong> ·{" "}
+                {fmtDateTime(punches[0].occurred_at)}
+              </span>
+              {punches[0].risk_level && punches[0].risk_level !== "LOW" && (
+                <Badge tone={punches[0].risk_level === "HIGH" ? "danger" : "warn"}>
+                  <ShieldAlert size={12} style={{ marginRight: 4 }} />
+                  Rà soát ({punches[0].risk_level})
+                </Badge>
+              )}
             </p>
           )}
           <p className="employee-punch__note">

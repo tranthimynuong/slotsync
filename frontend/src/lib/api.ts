@@ -1939,15 +1939,32 @@ export const api = {
   }) => rawRequest<{ id: string }>("POST", "/attendance/events", { body }),
 
   attendanceGeofence: () => rawRequest<AttendanceGeofence | null>("GET", "/attendance/geofence"),
-  configureAttendanceGeofence: (body: Omit<AttendanceGeofence, "id" | "is_active">) =>
+  configureAttendanceGeofence: (body: AttendanceGeofenceConfigInput) =>
     rawRequest<AttendanceGeofence>("PUT", "/attendance/geofence", { body }),
+  listAttendanceGates: () => rawRequest<AttendanceGate[]>("GET", "/attendance/gates"),
+  createAttendanceGate: (body: { gate_code: string; name: string }) =>
+    rawRequest<AttendanceGate>("POST", "/attendance/gates", { body }),
+  deactivateAttendanceGate: (gateId: string) =>
+    rawRequest<AttendanceGate>("DELETE", `/attendance/gates/${gateId}`),
+  getAttendanceGateQr: (gateId: string) =>
+    rawRequest<GateQrToken>("GET", `/attendance/gates/${gateId}/qr`),
   myAttendanceEvents: () => rawRequest<AttendancePunchEvent[]>("GET", "/attendance/events"),
+  checkAttendanceLocation: (body: {
+    latitude: number;
+    longitude: number;
+    accuracy_m: number;
+    gps_timestamp_ms?: number;
+  }) => rawRequest<LocationCheckResult>("POST", "/attendance/me/location-check", { body }),
   attendancePunch: (body: {
     event_type: "CHECK_IN" | "CHECK_OUT";
     latitude: number;
     longitude: number;
     accuracy_m: number;
     idempotency_key?: string;
+    qr_token?: string;
+    device_id?: string;
+    gps_timestamp_ms?: number;
+    samples?: GpsSamplePayload[];
   }) => rawRequest<AttendancePunchEvent>("POST", "/attendance/me/punch", { body }),
 
   confirmAttendanceEntry: (entryId: string, body?: { note?: string; approve_ot?: boolean }) =>
@@ -2086,15 +2103,75 @@ export interface TimesheetPeriodReadiness {
   blockers: TimesheetPeriodBlocker[];
 }
 
-export interface AttendanceGeofence {
-  id: string;
+export type GeofenceNetworkMode = "OFF" | "SIGNAL" | "STRICT";
+
+export interface AttendanceGeofenceConfigInput {
   name: string;
   latitude: number;
   longitude: number;
   radius_m: number;
   max_accuracy_m: number;
+  edge_tolerance_m?: number;
+  allowed_cidrs?: string[];
+  network_mode?: GeofenceNetworkMode;
+  require_gate_qr?: boolean;
+  qr_window_seconds?: number;
+  boundary?: [number, number][] | null;
+}
+
+export interface AttendanceGeofence {
+  id: string;
+  name: string;
+  latitude?: number;
+  longitude?: number;
+  radius_m?: number;
+  max_accuracy_m: number;
+  edge_tolerance_m: number;
+  allowed_cidrs?: string[];
+  network_mode: GeofenceNetworkMode;
+  require_gate_qr: boolean;
+  qr_window_seconds?: number;
   boundary?: [number, number][] | null;
   is_active: boolean;
+}
+
+export interface AttendanceGate {
+  id: string;
+  geofence_id: string;
+  gate_code: string;
+  name: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface GateQrToken {
+  gate_id: string;
+  gate_code: string;
+  gate_name: string;
+  qr_token: string;
+  window_seconds: number;
+  expires_at: string;
+}
+
+export interface GpsSamplePayload {
+  latitude: number;
+  longitude: number;
+  accuracy_m: number;
+  timestamp_ms: number;
+  altitude_m?: number | null;
+  speed_mps?: number | null;
+}
+
+export interface LocationCheckResult {
+  status: "INSIDE" | "INSIDE_NEAR_EDGE" | "EDGE_TOLERANCE" | "OUTSIDE" | "LOW_ACCURACY" | "INVALID_ACCURACY";
+  allowed: boolean;
+  near_boundary: boolean;
+  accuracy_m: number;
+  max_accuracy_m: number;
+  on_factory_network: boolean | null;
+  network_mode: GeofenceNetworkMode;
+  require_gate_qr: boolean;
+  message: string;
 }
 
 export interface AttendancePunchEvent {
@@ -2102,6 +2179,10 @@ export interface AttendancePunchEvent {
   event_type: "CHECK_IN" | "CHECK_OUT";
   occurred_at: string;
   source: string;
+  risk_score?: number;
+  risk_level?: "LOW" | "MEDIUM" | "HIGH";
+  fraud_flags?: string[];
+  gate_id?: string | null;
 }
 
 export interface AttendanceEntry {

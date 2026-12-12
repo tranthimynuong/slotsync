@@ -105,9 +105,15 @@ def get_request_meta(
     x_request_id: Annotated[str | None, Header(alias="X-Request-Id")] = None,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=128)] = None,
 ) -> RequestMeta:
+    forwarded_for = request.headers.get("x-forwarded-for")
+    client_ip = (
+        forwarded_for.split(",")[0].strip()
+        if forwarded_for and forwarded_for.split(",")[0].strip()
+        else (request.client.host if request.client else None)
+    )
     return RequestMeta(
         request_id=x_request_id,
-        ip_address=request.client.host if request.client else None,
+        ip_address=client_ip,
         user_agent=request.headers.get("user-agent"),
         idempotency_key=idempotency_key,
     )

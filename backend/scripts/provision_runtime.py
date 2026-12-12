@@ -1,8 +1,8 @@
 """Provision non-owner API/worker logins after alembic upgrade head.
 
-python -m scripts.provision_runtime --write-env .env
+python -m scripts.provision_runtime
 Passwords may be supplied with SLOTSYNC_API_DB_PASSWORD/SLOTSYNC_WORKER_DB_PASSWORD;
-otherwise cryptographically random passwords are generated and written only to .env.
+otherwise cryptographically random passwords are generated and written only to the root .env.
 """
 import argparse
 import os
@@ -14,11 +14,11 @@ from dotenv import set_key
 from psycopg import sql
 from sqlalchemy.engine import make_url
 
-from app.core.config import get_settings
+from app.core.config import ROOT_ENV_FILE, get_settings, to_psycopg_dsn
 
 
 def provision(admin_url, api_password, worker_password):
-    with psycopg.connect(admin_url.replace("postgresql+psycopg://", "postgresql://", 1)) as conn:
+    with psycopg.connect(to_psycopg_dsn(admin_url)) as conn:
         database = conn.execute("SELECT current_database()").fetchone()[0]
         for role, password in (("slotsync_api", api_password), ("slotsync_worker", worker_password)):
             row = conn.execute("SELECT oid,rolsuper,rolbypassrls,rolcreaterole,rolcreatedb,rolinherit "
@@ -52,7 +52,7 @@ def provision(admin_url, api_password, worker_password):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--write-env", type=Path, required=True)
+    parser.add_argument("--write-env", type=Path, default=ROOT_ENV_FILE)
     args = parser.parse_args()
     settings = get_settings()
     try:

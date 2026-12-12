@@ -5,6 +5,8 @@ from pathlib import Path
 
 from dotenv import dotenv_values, set_key
 
+from app.core.config import ROOT_ENV_FILE
+
 
 def configure(destination):
     values = dotenv_values(destination) if destination.exists() else {}
@@ -17,5 +19,5 @@ def configure(destination):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--env-file", type=Path, default=Path(__file__).resolve().parents[2] / ".env")
+    parser.add_argument("--env-file", type=Path, default=ROOT_ENV_FILE)
     configure(parser.parse_args().env_file.resolve())

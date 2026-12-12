@@ -10,7 +10,7 @@ from pathlib import Path
 
 import psycopg
 
-from app.core.config import get_settings
+from app.core.config import get_settings, to_psycopg_dsn
 
 
 def main() -> None:
@@ -23,7 +23,7 @@ def main() -> None:
     args = parser.parse_args()
 
     settings = get_settings()
-    dsn = settings.maintenance_database_url.replace("postgresql+psycopg://", "postgresql://")
+    dsn = to_psycopg_dsn(settings.maintenance_database_url)
     sql_dir = Path(__file__).resolve().parents[1] / "migrations" / "sql"
     sql_files = sorted(sql_dir.glob("*.sql"))
 

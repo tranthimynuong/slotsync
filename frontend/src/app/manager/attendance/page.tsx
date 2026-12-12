@@ -1,12 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Check, CheckCircle2, Clock, Lock, Plus, RefreshCw, RotateCcw, Send, X } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, Clock, Copy, Lock, Plus, QrCode, RefreshCw, RotateCcw, Send, Trash2, X } from "lucide-react";
 import {
   api,
   type AttendanceAdjustment,
   type AttendanceEntry,
+  type AttendanceGate,
   type AttendanceGeofence,
+  type GateQrToken,
+  type GeofenceNetworkMode,
   type TimesheetLine,
   type TimesheetPeriod,
   type TimesheetPeriodHistory,
@@ -30,6 +33,7 @@ export default function ManagerAttendancePage() {
   const isHR = hasPermission(user, "attendance.manage");
   const canConfirm = hasPermission(user, "attendance.confirm");
   const canReadTotals = isHR || user?.role === "manager";
+  const canViewGateKiosk = isHR || user?.role === "manager" || user?.role === "shift_lead";
   const canSubmitReview = canConfirm || isHR;
 
   const [periods, setPeriods] = useState<TimesheetPeriod[]>([]);
@@ -58,31 +62,56 @@ export default function ManagerAttendancePage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [geofence, setGeofence] = useState<AttendanceGeofence | null>(null);
-  const [site, setSite] = useState({ name: "", latitude: "", longitude: "", radius_m: "150", max_accuracy_m: "50" });
+  const [site, setSite] = useState({
+    name: "",
+    latitude: "",
+    longitude: "",
+    radius_m: "150",
+    max_accuracy_m: "60",
+    edge_tolerance_m: "20",
+    network_mode: "SIGNAL" as GeofenceNetworkMode,
+    allowed_cidrs: "",
+    require_gate_qr: false,
+    qr_window_seconds: "30",
+  });
+  const [captureAccuracy, setCaptureAccuracy] = useState<number | null>(null);
+  const [gates, setGates] = useState<AttendanceGate[]>([]);
+  const [newGateCode, setNewGateCode] = useState("");
+  const [newGateName, setNewGateName] = useState("");
+  const [activeKioskGateId, setActiveKioskGateId] = useState<string | null>(null);
+  const [kioskQr, setKioskQr] = useState<GateQrToken | null>(null);
+  const [kioskRemainingSec, setKioskRemainingSec] = useState<number>(0);
 
-  // 1. Load static catalog ONCE (periods, employees, teams, geofence) — never re-fetched on period switch
+  // 1. Load static catalog ONCE (periods, employees, teams, geofence, gates) — never re-fetched on period switch
   const loadCatalog = useCallback(async () => {
     setCatalogLoading(true);
     setError(null);
     try {
-      const [ps, emps, ts, geo] = await Promise.all([
+      const [ps, emps, ts, geo, gateRows] = await Promise.all([
         api.listTimesheetPeriods(),
         api.employeeDirectory(),
         api.teams(),
         isHR ? api.attendanceGeofence() : Promise.resolve(null),
+        canViewGateKiosk ? api.listAttendanceGates().catch(() => []) : Promise.resolve([]),
       ]);
       setPeriods(ps);
       setEmployees(emps.items);
       setTeams(ts.items);
+      setGates(gateRows);
       if (isHR) {
         setGeofence(geo);
         if (geo) {
           setSite({
             name: geo.name,
-            latitude: String(geo.latitude),
-            longitude: String(geo.longitude),
-            radius_m: String(geo.radius_m),
+            latitude: geo.latitude !== undefined ? String(geo.latitude) : "",
+            longitude: geo.longitude !== undefined ? String(geo.longitude) : "",
+            radius_m: geo.radius_m !== undefined ? String(geo.radius_m) : "150",
             max_accuracy_m: String(geo.max_accuracy_m),
+            edge_tolerance_m: String(geo.edge_tolerance_m ?? 20),
+            network_mode: geo.network_mode ?? "SIGNAL",
+            allowed_cidrs: (geo.allowed_cidrs ?? []).join(", "),
+            require_gate_qr: Boolean(geo.require_gate_qr),
+            qr_window_seconds: String(geo.qr_window_seconds ?? 30),
           });
         }
       }
@@ -92,7 +121,7 @@ export default function ManagerAttendancePage() {
     } finally {
       setCatalogLoading(false);
     }
-  }, [isHR]);
+  }, [isHR, canViewGateKiosk]);
 
   // 2. Load ONLY selected period detail when switching period or after period mutations
   const loadPeriodDetail = useCallback(
@@ -181,15 +210,24 @@ export default function ManagerAttendancePage() {
     e.preventDefault();
     setBusy(true);
     try {
+      const cidrs = site.allowed_cidrs
+        .split(/[,\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       const row = await api.configureAttendanceGeofence({
         name: site.name.trim(),
         latitude: Number(site.latitude),
         longitude: Number(site.longitude),
         radius_m: Number(site.radius_m),
         max_accuracy_m: Number(site.max_accuracy_m),
+        edge_tolerance_m: Number(site.edge_tolerance_m),
+        network_mode: site.network_mode,
+        allowed_cidrs: cidrs,
+        require_gate_qr: site.require_gate_qr,
+        qr_window_seconds: Number(site.qr_window_seconds),
       });
       setGeofence(row);
-      toast("Đã cập nhật khuôn viên chấm công.", "success");
+      toast("Đã cập nhật khuôn viên & chính sách chống gian lận chấm công.", "success");
     } catch (err) {
       toast((err as Error).message, "error");
     } finally {
@@ -203,15 +241,86 @@ export default function ManagerAttendancePage() {
       return;
     }
     navigator.geolocation.getCurrentPosition(
-      (position) =>
+      (position) => {
+        const acc = Math.round(position.coords.accuracy);
+        setCaptureAccuracy(acc);
         setSite((prev) => ({
           ...prev,
           latitude: String(position.coords.latitude),
           longitude: String(position.coords.longitude),
-        })),
+        }));
+        if (acc > 30) {
+          toast(`Cảnh báo: Sai số GPS hiện tại là ${acc} m (có thể do máy tính định vị qua IP/Wi-Fi). Nên kiểm tra lại tọa độ trên bản đồ.`, "info");
+        }
+      },
       () => toast("Không lấy được vị trí. Hãy bật GPS hoặc nhập tọa độ thủ công.", "error"),
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
     );
+  };
+
+  useEffect(() => {
+    if (!activeKioskGateId) {
+      setKioskQr(null);
+      setKioskRemainingSec(0);
+      return;
+    }
+    let cancelled = false;
+    let refreshTimer: number | undefined;
+    const fetchQr = async () => {
+      try {
+        const token = await api.getAttendanceGateQr(activeKioskGateId);
+        if (cancelled) return;
+        setKioskQr(token);
+        const msLeft = Math.max(1000, new Date(token.expires_at).getTime() - Date.now() + 250);
+        setKioskRemainingSec(Math.ceil(msLeft / 1000));
+        refreshTimer = window.setTimeout(fetchQr, msLeft);
+      } catch (err) {
+        if (!cancelled) toast((err as Error).message, "error");
+      }
+    };
+    void fetchQr();
+    const tick = window.setInterval(() => {
+      setKioskRemainingSec((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => {
+      cancelled = true;
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+      window.clearInterval(tick);
+    };
+  }, [activeKioskGateId, toast]);
+
+  const createGate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newGateCode.trim() || !newGateName.trim()) return;
+    setBusy(true);
+    try {
+      const created = await api.createAttendanceGate({
+        gate_code: newGateCode.trim().toUpperCase(),
+        name: newGateName.trim(),
+      });
+      setGates((prev) => [...prev.filter((g) => g.id !== created.id), created]);
+      setNewGateCode("");
+      setNewGateName("");
+      toast(`Đã tạo cổng chấm công ${created.gate_code}.`, "success");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deactivateGate = async (gateId: string) => {
+    setBusy(true);
+    try {
+      await api.deactivateAttendanceGate(gateId);
+      setGates((prev) => prev.filter((g) => g.id !== gateId));
+      if (activeKioskGateId === gateId) setActiveKioskGateId(null);
+      toast("Đã tắt cổng chấm công.", "info");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const createPeriod = async () => {
@@ -406,6 +515,51 @@ export default function ManagerAttendancePage() {
               Sai số GPS tối đa (m)
               <input className="input" type="number" min="10" max="500" required value={site.max_accuracy_m} onChange={(e) => setSite({ ...site, max_accuracy_m: e.target.value })} />
             </label>
+            <label>
+              Dung sai biên trong xưởng (m)
+              <input className="input" type="number" min="0" max="100" required value={site.edge_tolerance_m} onChange={(e) => setSite({ ...site, edge_tolerance_m: e.target.value })} />
+            </label>
+            <label>
+              Kiểm tra Wi-Fi xưởng (IP)
+              <select
+                className="select"
+                value={site.network_mode}
+                onChange={(e) => setSite({ ...site, network_mode: e.target.value as GeofenceNetworkMode })}
+              >
+                <option value="OFF">Tắt</option>
+                <option value="SIGNAL">Cảnh báo rủi ro (SIGNAL)</option>
+                <option value="STRICT">Bắt buộc đúng IP xưởng (STRICT)</option>
+              </select>
+            </label>
+            <label style={{ gridColumn: "1 / -1" }}>
+              Dải IP / CIDR Wi-Fi xưởng (phân tách dấu phẩy, VD: 203.162.4.190/32, 10.0.0.0/8)
+              <input
+                className="input"
+                placeholder="Để trống nếu chưa giới hạn IP"
+                value={site.allowed_cidrs}
+                onChange={(e) => setSite({ ...site, allowed_cidrs: e.target.value })}
+              />
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <input
+                type="checkbox"
+                checked={site.require_gate_qr}
+                onChange={(e) => setSite({ ...site, require_gate_qr: e.target.checked })}
+              />
+              Bắt buộc quét QR động tại cổng
+            </label>
+            <label>
+              Chu kỳ đổi QR (giây)
+              <input
+                className="input"
+                type="number"
+                min="15"
+                max="120"
+                required
+                value={site.qr_window_seconds}
+                onChange={(e) => setSite({ ...site, qr_window_seconds: e.target.value })}
+              />
+            </label>
             {!geofence?.boundary && (
               <button type="button" className="btn btn--secondary" onClick={useCurrentLocation}>
                 Lấy vị trí hiện tại
@@ -414,7 +568,119 @@ export default function ManagerAttendancePage() {
             <button type="submit" className="btn btn--primary" disabled={busy}>
               Lưu khuôn viên
             </button>
+            {captureAccuracy !== null && (
+              <p style={{ gridColumn: "1 / -1", fontSize: 12.5, color: captureAccuracy > 30 ? "var(--warn, #b45309)" : "var(--ink-muted)" }}>
+                Sai số tọa độ vừa lấy: <strong>{captureAccuracy} m</strong>
+                {captureAccuracy > 30 && " — Sai số lớn (> 30 m), khuyến nghị đối chiếu tọa độ trên bản đồ trước khi lưu."}
+              </p>
+            )}
           </form>
+        </section>
+      )}
+
+      {canViewGateKiosk && (
+        <section className="panel" aria-label="Cổng chấm công và QR động" style={{ marginBottom: 14 }}>
+          <div className="panel-head">
+            <div>
+              <h2 className="panel-title">Cổng chấm công & Kiosk QR động</h2>
+              <p className="panel-sub">
+                Mã QR động đổi liên tục theo chu kỳ HMAC-SHA256 để chống giả lập GPS từ xa.
+              </p>
+            </div>
+          </div>
+          <div className="panel-body" style={{ display: "grid", gap: 12 }}>
+            {isHR && (
+              <form onSubmit={createGate} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <input
+                  className="input"
+                  style={{ width: 160 }}
+                  placeholder="Mã cổng (VD: GATE-A)"
+                  value={newGateCode}
+                  onChange={(e) => setNewGateCode(e.target.value)}
+                  required
+                />
+                <input
+                  className="input"
+                  style={{ flex: "1 1 220px" }}
+                  placeholder="Tên cổng (VD: Cổng chính xưởng 1)"
+                  value={newGateName}
+                  onChange={(e) => setNewGateName(e.target.value)}
+                  required
+                />
+                <button type="submit" className="btn btn--secondary btn--sm" disabled={busy || !geofence}>
+                  <Plus size={14} /> Thêm cổng QR
+                </button>
+              </form>
+            )}
+            {gates.length === 0 ? (
+              <p style={{ fontSize: 13, color: "var(--ink-muted)" }}>Chưa có cổng chấm công QR nào đang hoạt động.</p>
+            ) : (
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {gates.map((g) => (
+                  <div
+                    key={g.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      padding: "6px 10px",
+                      border: "1px solid var(--line)",
+                      borderRadius: 8,
+                    }}
+                  >
+                    <strong>{g.gate_code}</strong>
+                    <span style={{ fontSize: 13, color: "var(--ink-muted)" }}>{g.name}</span>
+                    <button
+                      type="button"
+                      className={activeKioskGateId === g.id ? "btn btn--primary btn--sm" : "btn btn--secondary btn--sm"}
+                      onClick={() => setActiveKioskGateId(activeKioskGateId === g.id ? null : g.id)}
+                    >
+                      <QrCode size={14} /> {activeKioskGateId === g.id ? "Ẩn Kiosk" : "Hiện QR động"}
+                    </button>
+                    {isHR && (
+                      <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => deactivateGate(g.id)} title="Tắt cổng">
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {kioskQr && (
+              <div
+                style={{
+                  padding: 14,
+                  border: "1px dashed var(--line)",
+                  borderRadius: 10,
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 12,
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>
+                    Kiosk cổng <strong>{kioskQr.gate_code}</strong> ({kioskQr.gate_name}) · Đổi mã sau{" "}
+                    <strong className="tabular">{kioskRemainingSec}s</strong>
+                  </div>
+                  <div style={{ fontFamily: "var(--font-mono)", fontSize: 16, fontWeight: 600, marginTop: 4 }}>
+                    {kioskQr.qr_token}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(kioskQr.qr_token);
+                    toast("Đã sao chép mã QR động.", "success");
+                  }}
+                >
+                  <Copy size={14} /> Sao chép mã
+                </button>
+              </div>
+            )}
+          </div>
         </section>
       )}
 
