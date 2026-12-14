@@ -1,13 +1,15 @@
 from calendar import monthrange
-from collections import defaultdict
-from datetime import date, datetime, time, timedelta
-from math import asin, cos, radians, sin, sqrt
+from collections import defaultdict, deque
+from datetime import date, datetime, time, timedelta, timezone
+import threading
+import time as monotonic_time
 from uuid import UUID
 
 from sqlalchemy import Date, cast, func, or_, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.deps import RequestMeta
 from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
 from app.core.time import VN_TZ, now_utc, overlap_minutes, to_vn
 from app.models.enums import AuditScope, EmployeeStatus, LeaveStatus, LeaveType, ScheduleStatus, UserRole
@@ -18,6 +20,7 @@ from app.models.payroll import (
     AttendanceAdjustment,
     AttendanceEntry,
     AttendanceEvent,
+    AttendanceGate,
     AttendanceGeofence,
     EmploymentTerm,
     TimesheetLine,
@@ -28,17 +31,37 @@ from app.models.planning import AnnualPlanRule, EmployeeModule, Module
 from app.models.requests import LeaveRequest
 from app.models.scheduling import Assignment, ScheduleVersion
 from app.models.shifts import ShiftInstance
+from app.scheduling.attendance_antifraud import (
+    GpsSample,
+    evaluate_punch_risk,
+    generate_gate_qr_token,
+    generate_gate_secret,
+    hash_coordinates,
+    hash_device_identifier,
+    is_ip_in_cidrs,
+    parse_gate_qr_token,
+    verify_gate_qr_token,
+)
 from app.scheduling.attendance_engine import EmploymentTermRule, ReconciledAttendance, reconcile_shift_attendance
+from app.scheduling.geofence import evaluate_geofence, polygon_centroid
 from app.schemas.attendance import (
     AttendanceAdjustmentCreate,
     AttendanceAdjustmentDecision,
     AttendanceEntryConfirm,
     AttendanceEventCreate,
+    AttendanceGateCreate,
+    EmployeeGeofenceOut,
+    EmployeeLocationCheck,
     EmployeePunch,
     EmploymentTermCreate,
+    GateQrTokenOut,
     GeofenceConfig,
+    GeofenceOut,
+    LocationCheckOut,
     TimesheetPeriodAction,
+    TimesheetPeriodBlocker,
     TimesheetPeriodCreate,
+    TimesheetPeriodReadinessOut,
     TimesheetPeriodReturn,
 )
 
@@ -48,6 +71,31 @@ MINUTE_AFFECTING_ANOMALIES = {
     "MISSING_CHECK_OUT",
     "UNSCHEDULED_WORK",
 }
+
+PUNCH_RATE_LIMIT_MAX = 5
+PUNCH_RATE_LIMIT_WINDOW_SEC = 60.0
+_punch_rate_buckets: dict[UUID, deque[float]] = defaultdict(deque)
+_punch_rate_lock = threading.Lock()
+
+
+def reset_punch_rate_limiter() -> None:
+    with _punch_rate_lock:
+        _punch_rate_buckets.clear()
+
+
+def _enforce_punch_rate_limit(user_id: UUID) -> None:
+    now_mono = monotonic_time.monotonic()
+    with _punch_rate_lock:
+        bucket = _punch_rate_buckets[user_id]
+        while bucket and now_mono - bucket[0] > PUNCH_RATE_LIMIT_WINDOW_SEC:
+            bucket.popleft()
+        if len(bucket) >= PUNCH_RATE_LIMIT_MAX:
+            raise BusinessRuleError(
+                "ERR_RATE_LIMITED",
+                "Bạn thao tác chấm công quá nhanh. Vui lòng chờ 1 phút rồi thử lại.",
+                status_code=429,
+            )
+        bucket.append(now_mono)
 
 
 class AttendanceViewModel:
@@ -351,6 +399,126 @@ class AttendanceViewModel:
         self._apply_reconciled_to_entry(entry, rec)
         entry.anomaly_code = rec.anomaly_code
 
+    def get_period_readiness(self, actor: User, period_id: UUID) -> TimesheetPeriodReadinessOut:
+        """Compute exact approval/lock readiness counts & blockers for HR and Manager."""
+        if actor.role not in {UserRole.HR, UserRole.MANAGER}:
+            raise ForbiddenError("Chỉ HR hoặc Quản lý mới được xem trạng thái sẵn sàng duyệt kỳ công.")
+        period = self.db.get(TimesheetPeriod, period_id)
+        if not period:
+            raise NotFoundError("Không tìm thấy kỳ bảng công.")
+
+        m_first, m_last, period_start_vn, period_end_vn, _ = self._month_bounds(period.period_month)
+        blockers: list[TimesheetPeriodBlocker] = []
+
+        sample_line = self.db.scalar(
+            select(TimesheetLine).where(TimesheetLine.period_id == period.id).limit(1)
+        )
+        reconciled = sample_line is not None
+        is_stale = False
+        if not reconciled:
+            blockers.append(
+                TimesheetPeriodBlocker(
+                    code="ERR_TIMESHEET_NOT_RECONCILED",
+                    message="Kỳ bảng công chưa được đối soát hoặc chưa có dòng công.",
+                    count=1,
+                )
+            )
+        else:
+            reconciled_iso = (sample_line.snapshot_meta or {}).get("reconciled_at")
+            if reconciled_iso:
+                reconciled_at = datetime.fromisoformat(reconciled_iso)
+                newer_event = self.db.scalar(
+                    select(AttendanceEvent.id)
+                    .where(
+                        AttendanceEvent.occurred_at >= period_start_vn - timedelta(hours=14),
+                        AttendanceEvent.occurred_at <= period_end_vn + timedelta(hours=14),
+                        AttendanceEvent.created_at > reconciled_at,
+                    )
+                    .limit(1)
+                )
+                if newer_event is not None:
+                    is_stale = True
+                    blockers.append(
+                        TimesheetPeriodBlocker(
+                            code="ERR_TIMESHEET_STALE",
+                            message="Có dữ liệu chấm công mới sau lần đối soát gần nhất; cần chạy đối soát lại.",
+                            count=1,
+                        )
+                    )
+
+        unresolved_anomalies_count, pending_ot_entries_count, pending_ot_minutes = self.db.execute(
+            select(
+                select(func.count(AttendanceEntry.id))
+                .where(
+                    AttendanceEntry.period_id == period.id,
+                    AttendanceEntry.anomaly_code.is_not(None),
+                    AttendanceEntry.anomaly_resolved.is_(False),
+                )
+                .scalar_subquery(),
+                select(func.count(AttendanceEntry.id))
+                .where(
+                    AttendanceEntry.period_id == period.id,
+                    AttendanceEntry.pending_ot_minutes > 0,
+                    AttendanceEntry.ot_approved.is_(False),
+                )
+                .scalar_subquery(),
+                select(func.coalesce(func.sum(AttendanceEntry.pending_ot_minutes), 0))
+                .where(
+                    AttendanceEntry.period_id == period.id,
+                    AttendanceEntry.pending_ot_minutes > 0,
+                    AttendanceEntry.ot_approved.is_(False),
+                )
+                .scalar_subquery(),
+            )
+        ).one()
+        unresolved_count = int(unresolved_anomalies_count or 0)
+        pending_ot_entries = int(pending_ot_entries_count or 0)
+        pending_ot_mins = int(pending_ot_minutes or 0)
+
+        if unresolved_count > 0:
+            blockers.append(
+                TimesheetPeriodBlocker(
+                    code="ERR_UNRESOLVED_ANOMALIES",
+                    message=f"Còn {unresolved_count} ngoại lệ chấm công chưa được xử lý.",
+                    count=unresolved_count,
+                )
+            )
+        if pending_ot_entries > 0:
+            blockers.append(
+                TimesheetPeriodBlocker(
+                    code="ERR_UNCONFIRMED_OT",
+                    message=f"Còn {pending_ot_entries} ca ({pending_ot_mins} phút) tăng ca thực tế chờ Quản lý xác nhận.",
+                    count=pending_ot_entries,
+                )
+            )
+
+        pending_adjustments_count = int(
+            self.db.scalar(
+                select(func.count(AttendanceAdjustment.id)).where(
+                    AttendanceAdjustment.status == "PENDING",
+                    or_(
+                        AttendanceAdjustment.period_id == period.id,
+                        (AttendanceAdjustment.work_date >= m_first) & (AttendanceAdjustment.work_date <= m_last),
+                    ),
+                )
+            )
+            or 0
+        )
+
+        return TimesheetPeriodReadinessOut(
+            period_id=period.id,
+            status=period.status,
+            reconciled=reconciled,
+            is_stale=is_stale,
+            unresolved_anomalies_count=unresolved_count,
+            pending_ot_entries_count=pending_ot_entries,
+            pending_ot_minutes=pending_ot_mins,
+            pending_adjustments_count=pending_adjustments_count,
+            can_approve=(period.status == "REVIEW" and len(blockers) == 0),
+            can_lock=(period.status == "APPROVED" and len(blockers) == 0),
+            blockers=blockers,
+        )
+
     def _assert_period_ready_to_approve_or_lock(self, period: TimesheetPeriod) -> None:
         """Ensure period has reconciled lines, is fresh against latest events, and has no unresolved issues (#11, #13)."""
         lines = list(self.db.scalars(select(TimesheetLine).where(TimesheetLine.period_id == period.id)))
@@ -405,17 +573,44 @@ class AttendanceViewModel:
     def get_geofence(self, actor: User) -> AttendanceGeofence | None:
         return self.db.scalar(select(AttendanceGeofence).where(AttendanceGeofence.is_active.is_(True)))
 
+    def get_geofence_for_actor(self, actor: User) -> GeofenceOut | EmployeeGeofenceOut | None:
+        fence = self.get_geofence(actor)
+        if fence is None:
+            return None
+        if actor.role == UserRole.HR:
+            return GeofenceOut.model_validate(fence)
+        return EmployeeGeofenceOut.model_validate(fence)
+
     def configure_geofence(self, actor: User, payload: GeofenceConfig) -> AttendanceGeofence:
         if actor.role != UserRole.HR:
             raise ForbiddenError()
         self.db.execute(text("SELECT pg_advisory_xact_lock(70124)"))
         current = self.get_geofence(actor)
+        values = payload.model_dump(mode="json")
         if current:
+            if current.boundary is not None and "boundary" not in payload.model_fields_set:
+                values["boundary"] = current.boundary
             current.is_active = False
             self.db.flush()
-        row = AttendanceGeofence(**payload.model_dump(), is_active=True, created_by=actor.id)
+        if values.get("boundary"):
+            c_lon, c_lat = polygon_centroid([tuple(p) for p in values["boundary"]])
+            values["longitude"] = round(c_lon, 7)
+            values["latitude"] = round(c_lat, 7)
+        row = AttendanceGeofence(**values, is_active=True, created_by=actor.id)
         self.db.add(row)
         self.db.flush()
+        if current:
+            active_gates = list(
+                self.db.scalars(
+                    select(AttendanceGate).where(
+                        AttendanceGate.geofence_id == current.id,
+                        AttendanceGate.is_active.is_(True),
+                    )
+                )
+            )
+            for gate in active_gates:
+                gate.geofence_id = row.id
+            self.db.flush()
         self.db.add(
             AuditLog(
                 actor_user_id=actor.id,
@@ -423,21 +618,217 @@ class AttendanceViewModel:
                 action="ATTENDANCE_GEOFENCE_CONFIGURED",
                 entity_type="attendance_geofence",
                 entity_id=row.id,
-                after_state={"name": row.name, "radius_m": row.radius_m},
+                after_state={
+                    "name": row.name,
+                    "radius_m": row.radius_m if row.boundary is None else None,
+                    "boundary_vertices": len(row.boundary) - 1 if row.boundary else None,
+                    "max_accuracy_m": row.max_accuracy_m,
+                    "edge_tolerance_m": row.edge_tolerance_m,
+                    "network_mode": row.network_mode,
+                    "allowed_cidrs_count": len(row.allowed_cidrs or []),
+                    "require_gate_qr": row.require_gate_qr,
+                    "qr_window_seconds": row.qr_window_seconds,
+                },
             )
         )
         self.db.commit()
         self.db.refresh(row)
         return row
 
-    def punch(self, actor: User, payload: EmployeePunch) -> AttendanceEvent:
+    def list_gates(self, actor: User) -> list[AttendanceGate]:
+        if actor.role not in {UserRole.HR, UserRole.MANAGER, UserRole.SHIFT_LEAD}:
+            raise ForbiddenError()
+        fence = self.get_geofence(actor)
+        if not fence:
+            return []
+        return list(
+            self.db.scalars(
+                select(AttendanceGate)
+                .where(AttendanceGate.geofence_id == fence.id, AttendanceGate.is_active.is_(True))
+                .order_by(AttendanceGate.gate_code.asc())
+            )
+        )
+
+    def create_gate(self, actor: User, payload: AttendanceGateCreate) -> AttendanceGate:
+        if actor.role != UserRole.HR:
+            raise ForbiddenError("Chỉ HR được tạo cổng chấm công QR.")
+        fence = self.get_geofence(actor)
+        if not fence:
+            raise BusinessRuleError("ERR_GEOFENCE_NOT_CONFIGURED", "Cần cấu hình khuôn viên trước khi tạo cổng QR.")
+        code = payload.gate_code.strip().upper()
+        existing = self.db.scalar(select(AttendanceGate).where(AttendanceGate.gate_code == code))
+        if existing is not None:
+            if existing.is_active:
+                raise ConflictError(f"Mã cổng {code} đã tồn tại.")
+            existing.geofence_id = fence.id
+            existing.name = payload.name.strip()
+            existing.secret_key = generate_gate_secret()
+            existing.is_active = True
+            row = existing
+        else:
+            row = AttendanceGate(
+                geofence_id=fence.id,
+                gate_code=code,
+                name=payload.name.strip(),
+                secret_key=generate_gate_secret(),
+                is_active=True,
+                created_by=actor.id,
+            )
+            self.db.add(row)
+        self.db.flush()
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.ATTENDANCE,
+                action="ATTENDANCE_GATE_CREATED",
+                entity_type="attendance_gate",
+                entity_id=row.id,
+                after_state={"gate_code": row.gate_code, "name": row.name},
+            )
+        )
+        self.db.commit()
+        self.db.refresh(row)
+        return row
+
+    def deactivate_gate(self, actor: User, gate_id: UUID) -> AttendanceGate:
+        if actor.role != UserRole.HR:
+            raise ForbiddenError("Chỉ HR được tắt cổng chấm công QR.")
+        gate = self.db.get(AttendanceGate, gate_id)
+        if not gate:
+            raise NotFoundError("Không tìm thấy cổng chấm công.")
+        gate.is_active = False
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.ATTENDANCE,
+                action="ATTENDANCE_GATE_DEACTIVATED",
+                entity_type="attendance_gate",
+                entity_id=gate.id,
+                after_state={"gate_code": gate.gate_code, "is_active": False},
+            )
+        )
+        self.db.commit()
+        self.db.refresh(gate)
+        return gate
+
+    def get_gate_qr(self, actor: User, gate_id: UUID) -> GateQrTokenOut:
+        if actor.role not in {UserRole.HR, UserRole.MANAGER, UserRole.SHIFT_LEAD}:
+            raise ForbiddenError()
+        gate = self.db.get(AttendanceGate, gate_id)
+        if not gate or not gate.is_active:
+            raise NotFoundError("Không tìm thấy cổng chấm công đang hoạt động.")
+        fence = self.db.get(AttendanceGeofence, gate.geofence_id)
+        window_seconds = fence.qr_window_seconds if fence else 30
+        now_epoch = int(now_utc().timestamp())
+        token, expires_epoch = generate_gate_qr_token(
+            gate.gate_code, gate.secret_key, now_epoch=now_epoch, window_seconds=window_seconds
+        )
+        return GateQrTokenOut(
+            gate_id=gate.id,
+            gate_code=gate.gate_code,
+            gate_name=gate.name,
+            qr_token=token,
+            window_seconds=window_seconds,
+            expires_at=datetime.fromtimestamp(expires_epoch, tz=timezone.utc),
+        )
+
+    def _lookup_gate_material(self, gate_code: str) -> tuple[UUID, UUID, str] | None:
+        try:
+            with self.db.begin_nested():
+                rec = self.db.execute(
+                    text("SELECT gate_id, geofence_id, secret_key FROM slotsync.get_gate_verification_material(:code)"),
+                    {"code": gate_code},
+                ).first()
+            if rec is not None:
+                return rec[0], rec[1], rec[2]
+            return None
+        except DBAPIError:
+            gate = self.db.scalar(
+                select(AttendanceGate).where(AttendanceGate.gate_code == gate_code, AttendanceGate.is_active.is_(True))
+            )
+            if gate is None:
+                return None
+            return gate.id, gate.geofence_id, gate.secret_key
+
+    def _count_other_employees_on_device(self, device_hash: str, employee_id: UUID, since: datetime) -> int:
+        try:
+            with self.db.begin_nested():
+                cnt = self.db.scalar(
+                    text(
+                        "SELECT slotsync.count_other_employees_on_device(:dhash, :eid, :since)"
+                    ),
+                    {"dhash": device_hash, "eid": employee_id, "since": since},
+                )
+            return int(cnt or 0)
+        except DBAPIError:
+            cnt = self.db.scalar(
+                select(func.count(func.distinct(AttendanceEvent.employee_id))).where(
+                    AttendanceEvent.device_hash == device_hash,
+                    AttendanceEvent.employee_id != employee_id,
+                    AttendanceEvent.occurred_at >= since,
+                )
+            )
+            return int(cnt or 0)
+
+    def check_location(
+        self, actor: User, payload: EmployeeLocationCheck, meta: RequestMeta | None = None
+    ) -> LocationCheckOut:
+        fence = self.get_geofence(actor)
+        if not fence:
+            raise BusinessRuleError("ERR_GEOFENCE_NOT_CONFIGURED", "HR chưa cấu hình khuôn viên chấm công.")
+        boundary_pts = [tuple(p) for p in fence.boundary] if fence.boundary else None
+        ev = evaluate_geofence(
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+            accuracy_m=payload.accuracy_m,
+            center_lat=fence.latitude,
+            center_lon=fence.longitude,
+            radius_m=fence.radius_m,
+            max_accuracy_m=fence.max_accuracy_m,
+            edge_tolerance_m=fence.edge_tolerance_m,
+            boundary=boundary_pts,
+        )
+        cidrs = list(fence.allowed_cidrs or [])
+        on_network: bool | None = None
+        if cidrs and fence.network_mode != "OFF":
+            on_network = is_ip_in_cidrs(meta.ip_address if meta else None, cidrs)
+
+        if ev.status == "INVALID_ACCURACY":
+            msg = "Sai số GPS không hợp lệ (0 m). Vui lòng tắt ứng dụng giả lập vị trí và thử lại."
+        elif ev.status == "LOW_ACCURACY":
+            msg = f"Sai số GPS ({round(payload.accuracy_m)} m) vượt ngưỡng cho phép (≤ {fence.max_accuracy_m} m). Hãy bật vị trí chính xác."
+        elif ev.status == "OUTSIDE":
+            msg = "Vị trí hiện tại đang ở ngoài khuôn viên chấm công."
+        elif ev.status == "EDGE_TOLERANCE":
+            msg = "Đang ở sát ranh giới khuôn viên (trong vùng dung sai). Có thể chấm công nhưng sẽ được gắn cờ rà soát."
+        elif ev.status == "INSIDE_NEAR_EDGE":
+            msg = "Đang trong khuôn viên (gần ranh giới). Có thể chấm công."
+        else:
+            msg = "Vị trí hợp lệ trong khuôn viên chấm công."
+
+        allowed = ev.allowed
+        if allowed and fence.network_mode == "STRICT" and cidrs and not on_network:
+            allowed = False
+            msg = "Thiết bị chưa kết nối mạng Wi-Fi nội bộ nhà xưởng (chế độ bắt buộc)."
+
+        return LocationCheckOut(
+            status=ev.status,
+            allowed=allowed,
+            near_boundary=ev.near_boundary,
+            accuracy_m=round(payload.accuracy_m, 1),
+            max_accuracy_m=fence.max_accuracy_m,
+            on_factory_network=on_network,
+            network_mode=fence.network_mode,
+            require_gate_qr=fence.require_gate_qr,
+            message=msg,
+        )
+
+    def punch(self, actor: User, payload: EmployeePunch, meta: RequestMeta | None = None) -> AttendanceEvent:
         emp = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
         if not emp or emp.status != EmployeeStatus.ACTIVE:
             raise ForbiddenError("Tài khoản chưa liên kết nhân viên đang làm việc.")
 
-        self.db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:employee_key))"), {"employee_key": str(emp.id)})
-
-        # Idempotent retry replay (#18)
+        # Idempotent retry replay (#18) — check before rate limit so legitimate retries succeed
         if payload.idempotency_key:
             existing = self.db.scalar(
                 select(AttendanceEvent).where(
@@ -448,18 +839,83 @@ class AttendanceViewModel:
             if existing is not None:
                 return existing
 
+        _enforce_punch_rate_limit(actor.id)
+        self.db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:employee_key))"), {"employee_key": str(emp.id)})
+
         fence = self.get_geofence(actor)
         if not fence:
             raise BusinessRuleError("ERR_GEOFENCE_NOT_CONFIGURED", "HR chưa cấu hình khuôn viên chấm công.")
-        if payload.accuracy_m > fence.max_accuracy_m:
-            raise BusinessRuleError("ERR_LOCATION_ACCURACY", "Vị trí chưa đủ chính xác. Hãy bật vị trí chính xác và thử lại.")
-        lat1, lon1, lat2, lon2 = map(radians, (payload.latitude, payload.longitude, fence.latitude, fence.longitude))
-        hav = sin((lat2 - lat1) / 2) ** 2 + cos(lat1) * cos(lat2) * sin((lon2 - lon1) / 2) ** 2
-        distance_m = 2 * 6371000 * asin(min(1, sqrt(hav)))
-        if distance_m + payload.accuracy_m > fence.radius_m:
-            raise BusinessRuleError("ERR_OUTSIDE_GEOFENCE", "Bạn cần ở trong khuôn viên công xưởng để chấm công.")
+
+        boundary_pts = [tuple(p) for p in fence.boundary] if fence.boundary else None
+        geo = evaluate_geofence(
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+            accuracy_m=payload.accuracy_m,
+            center_lat=fence.latitude,
+            center_lon=fence.longitude,
+            radius_m=fence.radius_m,
+            max_accuracy_m=fence.max_accuracy_m,
+            edge_tolerance_m=fence.edge_tolerance_m,
+            boundary=boundary_pts,
+        )
+        if geo.status == "INVALID_ACCURACY":
+            raise BusinessRuleError(
+                "ERR_INVALID_LOCATION_ACCURACY",
+                "Sai số GPS không hợp lệ (0 m). Vui lòng tắt ứng dụng giả lập vị trí và thử lại.",
+            )
+        if geo.status == "LOW_ACCURACY":
+            raise BusinessRuleError(
+                "ERR_LOCATION_ACCURACY",
+                f"Vị trí chưa đủ chính xác ({round(payload.accuracy_m)} m > {fence.max_accuracy_m} m). Hãy bật vị trí chính xác và thử lại.",
+            )
+        if not geo.allowed:
+            raise BusinessRuleError("ERR_OUTSIDE_GEOFENCE", "Vị trí đang ở ngoài khuôn viên chấm công.")
+
+        # Factory network allowlist check
+        cidrs = list(fence.allowed_cidrs or [])
+        client_ip = meta.ip_address if meta else None
+        off_factory_network = False
+        if cidrs and fence.network_mode != "OFF":
+            on_network = is_ip_in_cidrs(client_ip, cidrs)
+            if not on_network:
+                if fence.network_mode == "STRICT":
+                    raise BusinessRuleError(
+                        "ERR_OUTSIDE_FACTORY_NETWORK",
+                        "Bạn cần kết nối Wi-Fi nội bộ nhà xưởng để chấm công.",
+                    )
+                off_factory_network = True
 
         now = now_utc()
+        now_epoch = int(now.timestamp())
+
+        # Dynamic Gate QR verification
+        verified_gate_id: UUID | None = None
+        if fence.require_gate_qr or payload.qr_token:
+            if not payload.qr_token or not payload.qr_token.strip():
+                raise BusinessRuleError(
+                    "ERR_GATE_QR_REQUIRED",
+                    "Xưởng yêu cầu quét mã QR động tại cổng trước khi chấm công.",
+                )
+            parsed = parse_gate_qr_token(payload.qr_token)
+            if parsed is None:
+                raise BusinessRuleError("ERR_INVALID_GATE_QR", "Mã QR cổng xưởng không đúng định dạng.")
+            gate_code = parsed[0]
+            material = self._lookup_gate_material(gate_code)
+            if material is None or material[1] != fence.id:
+                raise BusinessRuleError("ERR_INVALID_GATE_QR", "Cổng chấm công không tồn tại hoặc đã ngừng hoạt động.")
+            gate_id, _, secret_key = material
+            ok, _ = verify_gate_qr_token(
+                payload.qr_token,
+                secret_key,
+                now_epoch=now_epoch,
+                window_seconds=fence.qr_window_seconds,
+            )
+            if not ok:
+                raise BusinessRuleError(
+                    "ERR_INVALID_GATE_QR",
+                    "Mã QR cổng xưởng đã hết hạn hoặc không hợp lệ. Vui lòng quét lại mã mới nhất tại cổng.",
+                )
+            verified_gate_id = gate_id
 
         # Derive eligibility from employee's contiguous published Assignment interval (#19)
         candidate_asgns = list(
@@ -478,11 +934,7 @@ class AttendanceViewModel:
         for a in candidate_asgns:
             by_shift[a.shift_id].append(a)
 
-        matched_shift_id: UUID | None = None
-        matched_module_id: UUID | None = None
-        matched_start: datetime | None = None
-        matched_end: datetime | None = None
-
+        in_window_shifts: list[tuple[UUID, UUID | None, datetime, datetime]] = []
         for sid, asgns in sorted(by_shift.items(), key=lambda kv: min(x.start_at for x in kv[1]), reverse=True):
             seg_start = min(x.start_at for x in asgns)
             seg_end = max(x.end_at for x in asgns)
@@ -492,11 +944,33 @@ class AttendanceViewModel:
                 else seg_start <= now <= seg_end + timedelta(hours=3)
             )
             if in_window:
-                matched_shift_id = sid
-                matched_module_id = asgns[0].module_id
-                matched_start = seg_start
-                matched_end = seg_end
-                break
+                in_window_shifts.append((sid, asgns[0].module_id, seg_start, seg_end))
+
+        matched_shift_id: UUID | None = None
+        matched_module_id: UUID | None = None
+        matched_start: datetime | None = None
+        matched_end: datetime | None = None
+        matched_last_event: AttendanceEvent | None = None
+
+        if payload.event_type == "CHECK_OUT" and in_window_shifts:
+            # Prefer a shift that already has an open CHECK_IN (prevents night->day handover mismatch)
+            for sid, mod_id, seg_start, seg_end in in_window_shifts:
+                last_ev = self.db.scalar(
+                    select(AttendanceEvent)
+                    .where(
+                        AttendanceEvent.employee_id == emp.id,
+                        AttendanceEvent.occurred_at >= seg_start - timedelta(minutes=90),
+                        AttendanceEvent.occurred_at <= seg_end + timedelta(hours=3),
+                    )
+                    .order_by(AttendanceEvent.occurred_at.desc())
+                    .limit(1)
+                )
+                if last_ev is not None and last_ev.event_type == "CHECK_IN":
+                    matched_shift_id, matched_module_id, matched_start, matched_end = sid, mod_id, seg_start, seg_end
+                    matched_last_event = last_ev
+                    break
+        if matched_shift_id is None and in_window_shifts:
+            matched_shift_id, matched_module_id, matched_start, matched_end = in_window_shifts[0]
 
         # Lock every month touched by this punch / overnight shift in chronological order (#12)
         lock_months: list[date] = [to_vn(now).date().replace(day=1)]
@@ -508,13 +982,12 @@ class AttendanceViewModel:
             self._lock_open_period(m_date)
 
         if matched_shift_id is not None and matched_start is not None and matched_end is not None:
-            last = self.db.scalar(
+            last = matched_last_event or self.db.scalar(
                 select(AttendanceEvent)
                 .where(
                     AttendanceEvent.employee_id == emp.id,
                     AttendanceEvent.occurred_at >= matched_start - timedelta(minutes=90),
                     AttendanceEvent.occurred_at <= matched_end + timedelta(hours=3),
-                    AttendanceEvent.source == "EMPLOYEE_GEOFENCE",
                 )
                 .order_by(AttendanceEvent.occurred_at.desc())
                 .limit(1)
@@ -532,7 +1005,6 @@ class AttendanceViewModel:
                 .where(
                     AttendanceEvent.employee_id == emp.id,
                     AttendanceEvent.occurred_at >= now - timedelta(hours=16),
-                    AttendanceEvent.source == "EMPLOYEE_GEOFENCE",
                 )
                 .order_by(AttendanceEvent.occurred_at.desc())
                 .limit(1)
@@ -541,6 +1013,63 @@ class AttendanceViewModel:
                 raise ConflictError("Bạn đang có lượt check-in chưa check-out.")
             if payload.event_type == "CHECK_OUT" and (not last_recent or last_recent.event_type != "CHECK_IN"):
                 raise BusinessRuleError("ERR_CHECK_IN_REQUIRED", "Cần check-in trước khi check-out.")
+
+        # Anti-fraud telemetry & composite risk scoring
+        coord_hash = hash_coordinates(payload.latitude, payload.longitude)
+        device_hash = hash_device_identifier(payload.device_id, meta.user_agent if meta else None)
+        exact_coord_replayed = (
+            self.db.scalar(
+                select(AttendanceEvent.id)
+                .where(
+                    AttendanceEvent.employee_id == emp.id,
+                    AttendanceEvent.coord_hash == coord_hash,
+                    AttendanceEvent.occurred_at >= now - timedelta(days=30),
+                )
+                .limit(1)
+            )
+            is not None
+        )
+        other_employees_on_device = (
+            self._count_other_employees_on_device(device_hash, emp.id, now - timedelta(hours=12))
+            if device_hash
+            else 0
+        )
+        month_start_vn = to_vn(now).date().replace(day=1)
+        monthly_adj_count = int(
+            self.db.scalar(
+                select(func.count(AttendanceAdjustment.id)).where(
+                    AttendanceAdjustment.employee_id == emp.id,
+                    AttendanceAdjustment.work_date >= month_start_vn,
+                )
+            )
+            or 0
+        )
+        gps_age_ms = (
+            max(0, int(now.timestamp() * 1000) - payload.gps_timestamp_ms)
+            if payload.gps_timestamp_ms is not None
+            else None
+        )
+        domain_samples = [
+            GpsSample(
+                latitude=s.latitude,
+                longitude=s.longitude,
+                accuracy_m=s.accuracy_m,
+                timestamp_ms=s.timestamp_ms,
+                altitude_m=s.altitude_m,
+                speed_mps=s.speed_mps,
+            )
+            for s in payload.samples
+        ]
+        risk = evaluate_punch_risk(
+            accuracy_m=payload.accuracy_m,
+            near_boundary=geo.near_boundary,
+            samples=domain_samples,
+            gps_age_ms=gps_age_ms,
+            exact_coord_replayed=exact_coord_replayed,
+            other_employees_on_device=other_employees_on_device,
+            off_factory_network=off_factory_network,
+            monthly_adjustments_count=monthly_adj_count,
+        )
 
         row = AttendanceEvent(
             employee_id=emp.id,
@@ -551,12 +1080,28 @@ class AttendanceViewModel:
             shift_id=matched_shift_id,
             module_id=matched_module_id,
             created_by=actor.id,
+            risk_score=risk.risk_score,
+            risk_level=risk.risk_level,
+            fraud_flags=list(risk.flags),
+            device_hash=device_hash,
+            coord_hash=coord_hash,
+            gate_id=verified_gate_id,
             raw_payload={
-                "accuracy_m": payload.accuracy_m,
-                "distance_m": round(distance_m),
+                "accuracy_m": round(payload.accuracy_m, 1),
+                "distance_m": round(geo.distance_m),
+                "boundary_clearance_m": round(geo.signed_clearance_m, 1),
+                "geofence_status": geo.status,
                 "geofence_id": str(fence.id),
+                "gate_id": str(verified_gate_id) if verified_gate_id else None,
                 "shift_id": str(matched_shift_id) if matched_shift_id else None,
                 "unscheduled": matched_shift_id is None,
+                "sample_count": len(payload.samples),
+                "gps_age_ms": gps_age_ms,
+                "client_ip": client_ip,
+                "off_factory_network": off_factory_network,
+                "risk_score": risk.risk_score,
+                "risk_level": risk.risk_level,
+                "fraud_flags": list(risk.flags),
             },
         )
         self.db.add(row)
@@ -586,6 +1131,11 @@ class AttendanceViewModel:
                     "employee_id": str(emp.id),
                     "shift_id": str(matched_shift_id) if matched_shift_id else None,
                     "unscheduled": matched_shift_id is None,
+                    "geofence_status": geo.status,
+                    "risk_score": risk.risk_score,
+                    "risk_level": risk.risk_level,
+                    "fraud_flags": list(risk.flags),
+                    "gate_id": str(verified_gate_id) if verified_gate_id else None,
                 },
             )
         )
@@ -958,6 +1508,7 @@ class AttendanceViewModel:
                     )
                     if facts_changed:
                         entry.confirmed_by_lead_id = None
+                        entry.confirmed_by_lead_role = None
                         entry.confirmed_by_lead_at = None
                         entry.confirmed_by_manager_id = None
                         entry.confirmed_by_manager_at = None
@@ -1038,6 +1589,7 @@ class AttendanceViewModel:
                     self.db.add(entry)
                 elif entry.check_in_at != new_ci or entry.check_out_at != new_co or entry.anomaly_code != new_anom:
                     entry.confirmed_by_lead_id = None
+                    entry.confirmed_by_lead_role = None
                     entry.confirmed_by_lead_at = None
                     entry.confirmed_by_manager_id = None
                     entry.confirmed_by_manager_at = None
@@ -1170,6 +1722,7 @@ class AttendanceViewModel:
         now = now_utc()
         if actor.role in {UserRole.TEAM_LEAD, UserRole.SHIFT_LEAD}:
             entry.confirmed_by_lead_id = actor.id
+            entry.confirmed_by_lead_role = actor.role.value
             entry.confirmed_by_lead_at = now
             if payload.note:
                 entry.resolution_note = payload.note.strip()
@@ -1276,8 +1829,19 @@ class AttendanceViewModel:
         self.db.refresh(row)
         return row
 
-    def list_adjustments(self, actor: User) -> list[AttendanceAdjustment]:
+    def list_adjustments(self, actor: User, period_id: UUID | None = None) -> list[AttendanceAdjustment]:
         query = self._scope(select(AttendanceAdjustment), actor, AttendanceAdjustment, AttendanceAdjustment.work_date)
+        if period_id is not None:
+            period = self.db.get(TimesheetPeriod, period_id)
+            if period is None:
+                return []
+            m_first, m_last, _, _, _ = self._month_bounds(period.period_month)
+            query = query.where(
+                or_(
+                    AttendanceAdjustment.period_id == period.id,
+                    (AttendanceAdjustment.work_date >= m_first) & (AttendanceAdjustment.work_date <= m_last),
+                )
+            )
         return list(self.db.scalars(query.order_by(AttendanceAdjustment.created_at.desc())))
 
     def decide_adjustment(

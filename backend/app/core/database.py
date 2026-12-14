@@ -8,14 +8,21 @@ from app.core.config import get_settings
 
 settings = get_settings()
 
-engine = create_engine(
+def _create_engine(url: str, **kwargs):
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 15},
+        future=True,
+        **kwargs,
+    )
+
+
+engine = _create_engine(
     settings.database_url,
-    pool_pre_ping=True,
     pool_recycle=300,
     pool_size=10,
     max_overflow=20,
-    connect_args={"connect_timeout": 15},
-    future=True,
 )
 
 
@@ -78,8 +85,7 @@ SessionLocal = sessionmaker(
 @lru_cache(maxsize=1)
 def maintenance_session_factory():
     # Called only by explicit migration/seed/backup commands, never request dependencies.
-    maintenance_engine = create_engine(settings.maintenance_database_url, pool_pre_ping=True,
-                                      connect_args={"connect_timeout": 15})
+    maintenance_engine = _create_engine(settings.maintenance_database_url)
     return sessionmaker(bind=maintenance_engine, expire_on_commit=False, autoflush=False)
 
 
@@ -87,8 +93,7 @@ def maintenance_session_factory():
 def worker_session_factory():
     if not settings.worker_database_url:
         raise RuntimeError("WORKER_DATABASE_URL must use the separate non-owner worker login")
-    worker_engine = create_engine(settings.worker_database_url, pool_pre_ping=True,
-                                  connect_args={"connect_timeout": 15})
+    worker_engine = _create_engine(settings.worker_database_url)
     return sessionmaker(bind=worker_engine, class_=RuntimeSession, expire_on_commit=False, autoflush=False)
 
 

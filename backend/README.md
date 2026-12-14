@@ -171,7 +171,7 @@ Script sẽ nạp:
 ### Chạy API Server
 
 ```bash
-uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+uv uvicorn app.main:app --reload --port 8000
 ```
 
 Hoặc trên Windows PowerShell (chạy chế độ không reload dùng `.venv`):

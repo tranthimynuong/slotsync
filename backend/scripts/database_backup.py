@@ -16,11 +16,7 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 
-from app.core.config import get_settings
-
-
-def dsn(value):
-    return value.replace("postgresql+psycopg://", "postgresql://", 1)
+from app.core.config import get_settings, to_psycopg_dsn as dsn
 
 
 def identity(value):

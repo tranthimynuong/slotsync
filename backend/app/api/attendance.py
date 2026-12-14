@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 
-from app.core.deps import DbDep, require_roles
+from app.core.deps import DbDep, RequestMetaDep, require_roles
 from app.models.enums import UserRole
 from app.models.identity import User
 from app.schemas.attendance import (
@@ -15,16 +15,23 @@ from app.schemas.attendance import (
     AttendanceEntryOut,
     AttendanceEventCreate,
     AttendanceEventOut,
+    AttendanceGateCreate,
+    AttendanceGateOut,
+    EmployeeGeofenceOut,
+    EmployeeLocationCheck,
     EmployeePunch,
     EmploymentTermCreate,
     EmploymentTermOut,
+    GateQrTokenOut,
     GeofenceConfig,
     GeofenceOut,
+    LocationCheckOut,
     TimesheetLineOut,
     TimesheetPeriodAction,
     TimesheetPeriodCreate,
     TimesheetPeriodHistoryOut,
     TimesheetPeriodOut,
+    TimesheetPeriodReadinessOut,
     TimesheetPeriodReturn,
 )
 from app.viewmodels.attendance_vm import AttendanceViewModel
@@ -44,9 +51,9 @@ AdjustReviewDep = Annotated[User, Depends(require_roles(UserRole.HR, UserRole.MA
 TimesheetTotalsDep = Annotated[User, Depends(require_roles(UserRole.HR, UserRole.MANAGER, UserRole.EMPLOYEE))]
 
 
-@router.get("/geofence", response_model=GeofenceOut | None)
+@router.get("/geofence", response_model=GeofenceOut | EmployeeGeofenceOut | None)
 def get_attendance_geofence(actor: Annotated[User, Depends(require_roles(UserRole.HR, UserRole.EMPLOYEE))], db: DbDep):
-    return AttendanceViewModel(db).get_geofence(actor)
+    return AttendanceViewModel(db).get_geofence_for_actor(actor)
 
 
 @router.put("/geofence", response_model=GeofenceOut)
@@ -54,9 +61,51 @@ def configure_attendance_geofence(payload: GeofenceConfig, actor: HRDep, db: DbD
     return AttendanceViewModel(db).configure_geofence(actor, payload)
 
 
+@router.get("/gates", response_model=list[AttendanceGateOut])
+def list_attendance_gates(
+    actor: Annotated[User, Depends(require_roles(UserRole.HR, UserRole.MANAGER, UserRole.SHIFT_LEAD))],
+    db: DbDep,
+):
+    return AttendanceViewModel(db).list_gates(actor)
+
+
+@router.post("/gates", response_model=AttendanceGateOut, status_code=status.HTTP_201_CREATED)
+def create_attendance_gate(payload: AttendanceGateCreate, actor: HRDep, db: DbDep):
+    return AttendanceViewModel(db).create_gate(actor, payload)
+
+
+@router.delete("/gates/{gate_id}", response_model=AttendanceGateOut)
+def deactivate_attendance_gate(gate_id: UUID, actor: HRDep, db: DbDep):
+    return AttendanceViewModel(db).deactivate_gate(actor, gate_id)
+
+
+@router.get("/gates/{gate_id}/qr", response_model=GateQrTokenOut)
+def get_attendance_gate_qr(
+    gate_id: UUID,
+    actor: Annotated[User, Depends(require_roles(UserRole.HR, UserRole.MANAGER, UserRole.SHIFT_LEAD))],
+    db: DbDep,
+):
+    return AttendanceViewModel(db).get_gate_qr(actor, gate_id)
+
+
+@router.post("/me/location-check", response_model=LocationCheckOut)
+def employee_location_check(
+    payload: EmployeeLocationCheck,
+    actor: Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))],
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return AttendanceViewModel(db).check_location(actor, payload, meta)
+
+
 @router.post("/me/punch", response_model=AttendanceEventOut, status_code=status.HTTP_201_CREATED)
-def employee_attendance_punch(payload: EmployeePunch, actor: Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))], db: DbDep):
-    return AttendanceViewModel(db).punch(actor, payload)
+def employee_attendance_punch(
+    payload: EmployeePunch,
+    actor: Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))],
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return AttendanceViewModel(db).punch(actor, payload, meta)
 
 
 @router.get("/employment-terms", response_model=list[EmploymentTermOut])
@@ -124,8 +173,12 @@ def confirm_attendance_entry(
 
 
 @router.get("/adjustments", response_model=list[AttendanceAdjustmentOut])
-def list_attendance_adjustments(actor: AttendanceReadDep, db: DbDep):
-    return AttendanceViewModel(db).list_adjustments(actor)
+def list_attendance_adjustments(
+    actor: AttendanceReadDep,
+    db: DbDep,
+    period_id: Annotated[UUID | None, Query()] = None,
+):
+    return AttendanceViewModel(db).list_adjustments(actor, period_id=period_id)
 
 
 @router.post("/adjustments", response_model=AttendanceAdjustmentOut, status_code=status.HTTP_201_CREATED)
@@ -150,6 +203,11 @@ def decide_attendance_adjustment(
 @router.get("/periods/{period_id}/history", response_model=list[TimesheetPeriodHistoryOut])
 def list_timesheet_period_history(period_id: UUID, _actor: AttendanceReadDep, db: DbDep):
     return AttendanceViewModel(db).list_period_history(period_id)
+
+
+@router.get("/periods/{period_id}/readiness", response_model=TimesheetPeriodReadinessOut)
+def get_timesheet_period_readiness(period_id: UUID, actor: AdjustReviewDep, db: DbDep):
+    return AttendanceViewModel(db).get_period_readiness(actor, period_id)
 
 
 @router.post("/periods/{period_id}/review", response_model=TimesheetPeriodOut)

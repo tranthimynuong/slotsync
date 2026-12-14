@@ -1,7 +1,14 @@
 from datetime import date, datetime
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.scheduling.attendance_antifraud import validate_cidrs
+from app.scheduling.geofence import validate_boundary
+
+Longitude = Annotated[float, Field(ge=-180, le=180)]
+Latitude = Annotated[float, Field(ge=-90, le=90)]
 
 
 class EmploymentTermCreate(BaseModel):
@@ -70,6 +77,10 @@ class AttendanceEventOut(BaseModel):
     shift_id: UUID | None = None
     module_id: UUID | None = None
     note: str | None = None
+    risk_score: int = 0
+    risk_level: Literal["LOW", "MEDIUM", "HIGH"] = "LOW"
+    fraud_flags: list[str] = Field(default_factory=list)
+    gate_id: UUID | None = None
     created_at: datetime
 
 
@@ -79,6 +90,24 @@ class GeofenceConfig(BaseModel):
     longitude: float = Field(ge=-180, le=180)
     radius_m: int = Field(ge=30, le=2000)
     max_accuracy_m: int = Field(default=100, ge=10, le=500)
+    edge_tolerance_m: int = Field(default=20, ge=0, le=100)
+    allowed_cidrs: list[str] = Field(default_factory=list, max_length=32)
+    network_mode: Literal["OFF", "SIGNAL", "STRICT"] = "SIGNAL"
+    require_gate_qr: bool = False
+    qr_window_seconds: int = Field(default=30, ge=15, le=120)
+    boundary: list[tuple[Longitude, Latitude]] | None = Field(default=None, min_length=4, max_length=121)
+
+    @field_validator("boundary")
+    @classmethod
+    def check_boundary(cls, boundary: list[tuple[float, float]] | None):
+        if boundary is not None:
+            validate_boundary(boundary)
+        return boundary
+
+    @field_validator("allowed_cidrs")
+    @classmethod
+    def check_cidrs(cls, cidrs: list[str]):
+        return validate_cidrs(cidrs)
 
 
 class GeofenceOut(GeofenceConfig):
@@ -87,18 +116,86 @@ class GeofenceOut(GeofenceConfig):
     is_active: bool
 
 
+class EmployeeGeofenceOut(BaseModel):
+    """Sanitized geofence metadata for EMPLOYEE role — never leaks factory coordinates."""
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    name: str
+    max_accuracy_m: int
+    edge_tolerance_m: int
+    network_mode: Literal["OFF", "SIGNAL", "STRICT"]
+    require_gate_qr: bool
+    is_active: bool
+
+
+class GpsSampleIn(BaseModel):
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy_m: float = Field(ge=0, le=5000)
+    timestamp_ms: int = Field(ge=0)
+    altitude_m: float | None = None
+    speed_mps: float | None = None
+
+
+class EmployeeLocationCheck(BaseModel):
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy_m: float = Field(ge=0, le=5000)
+    gps_timestamp_ms: int | None = Field(default=None, ge=0)
+
+
+class LocationCheckOut(BaseModel):
+    status: Literal["INSIDE", "INSIDE_NEAR_EDGE", "EDGE_TOLERANCE", "OUTSIDE", "LOW_ACCURACY", "INVALID_ACCURACY"]
+    allowed: bool
+    near_boundary: bool
+    accuracy_m: float
+    max_accuracy_m: int
+    on_factory_network: bool | None = None
+    network_mode: Literal["OFF", "SIGNAL", "STRICT"] = "SIGNAL"
+    require_gate_qr: bool = False
+    message: str
+
+
 class EmployeePunch(BaseModel):
     event_type: str
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
     accuracy_m: float = Field(ge=0, le=5000)
     idempotency_key: str | None = Field(default=None, min_length=4, max_length=128)
+    qr_token: str | None = Field(default=None, max_length=256)
+    device_id: str | None = Field(default=None, min_length=8, max_length=128)
+    gps_timestamp_ms: int | None = Field(default=None, ge=0)
+    samples: list[GpsSampleIn] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode="after")
     def validate_type(self):
         if self.event_type not in {"CHECK_IN", "CHECK_OUT"}:
             raise ValueError("event_type must be CHECK_IN or CHECK_OUT")
         return self
+
+
+class AttendanceGateCreate(BaseModel):
+    gate_code: str = Field(min_length=2, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
+    name: str = Field(min_length=2, max_length=120)
+
+
+class AttendanceGateOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    geofence_id: UUID
+    gate_code: str
+    name: str
+    is_active: bool
+    created_at: datetime
+
+
+class GateQrTokenOut(BaseModel):
+    gate_id: UUID
+    gate_code: str
+    gate_name: str
+    qr_token: str
+    window_seconds: int
+    expires_at: datetime
 
 
 class TimesheetPeriodCreate(BaseModel):
@@ -157,6 +254,26 @@ class TimesheetPeriodOut(BaseModel):
     created_at: datetime
 
 
+class TimesheetPeriodBlocker(BaseModel):
+    code: str
+    message: str
+    count: int = 0
+
+
+class TimesheetPeriodReadinessOut(BaseModel):
+    period_id: UUID
+    status: str
+    reconciled: bool
+    is_stale: bool
+    unresolved_anomalies_count: int
+    pending_ot_entries_count: int
+    pending_ot_minutes: int
+    pending_adjustments_count: int
+    can_approve: bool
+    can_lock: bool
+    blockers: list[TimesheetPeriodBlocker]
+
+
 class AttendanceEntryConfirm(BaseModel):
     note: str | None = Field(default=None, max_length=500)
     approve_ot: bool = False
@@ -196,6 +313,7 @@ class AttendanceEntryOut(BaseModel):
     anomaly_resolved: bool
     resolution_note: str | None = None
     confirmed_by_lead_id: UUID | None
+    confirmed_by_lead_role: Literal["TEAM_LEAD", "SHIFT_LEAD"] | None = None
     confirmed_by_manager_id: UUID | None
 
 

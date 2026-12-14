@@ -4,7 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, SmallInteger, Text, func
-from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import SCHEMA_NAME, Base, CreatedAtMixin, TimestampMixin, UUIDMixin
@@ -78,6 +78,14 @@ class AttendanceEvent(Base, UUIDMixin, CreatedAtMixin):
     )
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     raw_payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    risk_score: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    risk_level: Mapped[str] = mapped_column(Text, nullable=False, default="LOW")
+    fraud_flags: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, default=list)
+    device_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    coord_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    gate_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.attendance_gates.id", ondelete="SET NULL"), nullable=True
+    )
     created_by: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
     )
@@ -90,9 +98,31 @@ class AttendanceGeofence(Base, UUIDMixin, CreatedAtMixin):
     latitude: Mapped[float] = mapped_column(nullable=False)
     longitude: Mapped[float] = mapped_column(nullable=False)
     radius_m: Mapped[int] = mapped_column(Integer, nullable=False)
+    boundary: Mapped[list[list[float]] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     max_accuracy_m: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    edge_tolerance_m: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
+    allowed_cidrs: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, default=list)
+    network_mode: Mapped[str] = mapped_column(Text, nullable=False, default="SIGNAL")
+    require_gate_qr: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    qr_window_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+
+class AttendanceGate(Base, UUIDMixin, CreatedAtMixin):
+    __tablename__ = "attendance_gates"
+
+    geofence_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.attendance_geofences.id", ondelete="CASCADE"), nullable=False
+    )
+    gate_code: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    secret_key: Mapped[str] = mapped_column(Text, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
+    )
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
 
@@ -189,6 +219,7 @@ class AttendanceEntry(Base, UUIDMixin, TimestampMixin):
     confirmed_by_lead_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
     )
+    confirmed_by_lead_role: Mapped[str | None] = mapped_column(Text, nullable=True)
     confirmed_by_lead_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     confirmed_by_manager_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True

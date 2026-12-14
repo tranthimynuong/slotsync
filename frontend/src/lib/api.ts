@@ -715,6 +715,18 @@ export const api = {
     }),
 
   // ---- Dashboard ----
+  dashboardCounts: async (): Promise<{ role: string; pending_leaves: number; pending_consents: number; open_incidents: number; pending_proposals: number; metrics: Record<string, number> }> => {
+    const dash = await rawRequest<{ role: string; metrics: Record<string, number> }>("GET", "/dashboard");
+    return {
+      role: dash.role,
+      pending_leaves: dash.metrics.pending_leaves ?? 0,
+      pending_consents: dash.metrics.pending_ot_requests ?? 0,
+      open_incidents: dash.metrics.open_incidents ?? 0,
+      pending_proposals: dash.metrics.pending_proposals ?? 0,
+      metrics: dash.metrics,
+    };
+  },
+
   dashboard: async (weekStart: string): Promise<DashboardData> => {
     const [dash, schedules, shifts, rulesList] = await Promise.all([
       rawRequest<{ role: string; metrics: Record<string, number> }>("GET", "/dashboard"),
@@ -784,6 +796,18 @@ export const api = {
   createTeam: (body: Partial<Team>) => rawRequest<Team>("POST", "/teams", { body }),
   updateTeam: (id: string, body: Partial<Team>) => rawRequest<Team>("PATCH", `/teams/${id}`, { body }),
 
+  positionDirectory: async (): Promise<{ items: Position[] }> => {
+    const rows = await rawRequest<V5Position[]>("GET", "/positions");
+    return {
+      items: rows.map((p) => ({
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        required_certs: p.required_capability_ids,
+      })),
+    };
+  },
+
   positions: async (): Promise<{ items: Position[] }> => {
     const [rows, caps] = await Promise.all([
       rawRequest<V5Position[]>("GET", "/positions"),
@@ -801,6 +825,23 @@ export const api = {
   },
   createPosition: (body: Partial<Position>) => rawRequest<Position>("POST", "/positions", { body }),
   updatePosition: (id: string, body: Partial<Position>) => rawRequest<Position>("PATCH", `/positions/${id}`, { body }),
+
+  employeeDirectory: async (): Promise<{ items: Employee[] }> => {
+    const rows = await rawRequest<V5Employee[]>("GET", "/employees");
+    return {
+      items: rows.map((e) => ({
+        id: e.id,
+        code: e.emp_code,
+        name: e.full_name,
+        email: `${e.emp_code.toLowerCase()}@slotsync.vn`,
+        team_id: e.team_id,
+        active: e.status === "ACTIVE",
+        qualifications: [],
+        overtime_month_minutes: 0,
+        overtime_year_minutes: 0,
+      })),
+    };
+  },
 
   employees: async (
     params: { q?: string; team_id?: string; position_id?: string; active?: string } = {},
@@ -1927,21 +1968,42 @@ export const api = {
   }) => rawRequest<{ id: string }>("POST", "/attendance/events", { body }),
 
   attendanceGeofence: () => rawRequest<AttendanceGeofence | null>("GET", "/attendance/geofence"),
-  configureAttendanceGeofence: (body: Omit<AttendanceGeofence, "id" | "is_active">) =>
+  configureAttendanceGeofence: (body: AttendanceGeofenceConfigInput) =>
     rawRequest<AttendanceGeofence>("PUT", "/attendance/geofence", { body }),
+  listAttendanceGates: () => rawRequest<AttendanceGate[]>("GET", "/attendance/gates"),
+  createAttendanceGate: (body: { gate_code: string; name: string }) =>
+    rawRequest<AttendanceGate>("POST", "/attendance/gates", { body }),
+  deactivateAttendanceGate: (gateId: string) =>
+    rawRequest<AttendanceGate>("DELETE", `/attendance/gates/${gateId}`),
+  getAttendanceGateQr: (gateId: string) =>
+    rawRequest<GateQrToken>("GET", `/attendance/gates/${gateId}/qr`),
   myAttendanceEvents: () => rawRequest<AttendancePunchEvent[]>("GET", "/attendance/events"),
+  checkAttendanceLocation: (body: {
+    latitude: number;
+    longitude: number;
+    accuracy_m: number;
+    gps_timestamp_ms?: number;
+  }) => rawRequest<LocationCheckResult>("POST", "/attendance/me/location-check", { body }),
   attendancePunch: (body: {
     event_type: "CHECK_IN" | "CHECK_OUT";
     latitude: number;
     longitude: number;
     accuracy_m: number;
     idempotency_key?: string;
+    qr_token?: string;
+    device_id?: string;
+    gps_timestamp_ms?: number;
+    samples?: GpsSamplePayload[];
   }) => rawRequest<AttendancePunchEvent>("POST", "/attendance/me/punch", { body }),
 
   confirmAttendanceEntry: (entryId: string, body?: { note?: string; approve_ot?: boolean }) =>
     rawRequest<AttendanceEntry>("POST", `/attendance/entries/${entryId}/confirm`, body ? { body } : undefined),
 
-  listAttendanceAdjustments: () => rawRequest<AttendanceAdjustment[]>("GET", "/attendance/adjustments"),
+  listAttendanceAdjustments: (periodId?: string) =>
+    rawRequest<AttendanceAdjustment[]>(
+      "GET",
+      periodId ? `/attendance/adjustments?period_id=${encodeURIComponent(periodId)}` : "/attendance/adjustments",
+    ),
 
   createAttendanceAdjustment: (body: {
     work_date: string;
@@ -1957,6 +2019,9 @@ export const api = {
 
   listTimesheetPeriodHistory: (periodId: string) =>
     rawRequest<TimesheetPeriodHistory[]>("GET", `/attendance/periods/${periodId}/history`),
+
+  getTimesheetPeriodReadiness: (periodId: string) =>
+    rawRequest<TimesheetPeriodReadiness>("GET", `/attendance/periods/${periodId}/readiness`),
 
   submitTimesheetReview: (periodId: string, revision: number, note?: string) =>
     rawRequest<TimesheetPeriod>("POST", `/attendance/periods/${periodId}/review`, { body: { revision, note } }),
@@ -2047,14 +2112,95 @@ export interface TimesheetPeriodHistory {
   created_at: string;
 }
 
-export interface AttendanceGeofence {
-  id: string;
+export interface TimesheetPeriodBlocker {
+  code: string;
+  message: string;
+  count: number;
+}
+
+export interface TimesheetPeriodReadiness {
+  period_id: string;
+  status: "OPEN" | "REVIEW" | "APPROVED" | "LOCKED";
+  reconciled: boolean;
+  is_stale: boolean;
+  unresolved_anomalies_count: number;
+  pending_ot_entries_count: number;
+  pending_ot_minutes: number;
+  pending_adjustments_count: number;
+  can_approve: boolean;
+  can_lock: boolean;
+  blockers: TimesheetPeriodBlocker[];
+}
+
+export type GeofenceNetworkMode = "OFF" | "SIGNAL" | "STRICT";
+
+export interface AttendanceGeofenceConfigInput {
   name: string;
   latitude: number;
   longitude: number;
   radius_m: number;
   max_accuracy_m: number;
+  edge_tolerance_m?: number;
+  allowed_cidrs?: string[];
+  network_mode?: GeofenceNetworkMode;
+  require_gate_qr?: boolean;
+  qr_window_seconds?: number;
+  boundary?: [number, number][] | null;
+}
+
+export interface AttendanceGeofence {
+  id: string;
+  name: string;
+  latitude?: number;
+  longitude?: number;
+  radius_m?: number;
+  max_accuracy_m: number;
+  edge_tolerance_m: number;
+  allowed_cidrs?: string[];
+  network_mode: GeofenceNetworkMode;
+  require_gate_qr: boolean;
+  qr_window_seconds?: number;
+  boundary?: [number, number][] | null;
   is_active: boolean;
+}
+
+export interface AttendanceGate {
+  id: string;
+  geofence_id: string;
+  gate_code: string;
+  name: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface GateQrToken {
+  gate_id: string;
+  gate_code: string;
+  gate_name: string;
+  qr_token: string;
+  window_seconds: number;
+  expires_at: string;
+}
+
+export interface GpsSamplePayload {
+  latitude: number;
+  longitude: number;
+  accuracy_m: number;
+  timestamp_ms: number;
+  altitude_m?: number | null;
+  speed_mps?: number | null;
+}
+
+export interface LocationCheckResult {
+  status: "INSIDE" | "INSIDE_NEAR_EDGE" | "EDGE_TOLERANCE" | "OUTSIDE" | "LOW_ACCURACY" | "INVALID_ACCURACY";
+  allowed: boolean;
+  near_boundary: boolean;
+  accuracy_m: number;
+  max_accuracy_m: number;
+  on_factory_network: boolean | null;
+  network_mode: GeofenceNetworkMode;
+  require_gate_qr: boolean;
+  message: string;
 }
 
 export interface AttendancePunchEvent {
@@ -2062,6 +2208,10 @@ export interface AttendancePunchEvent {
   event_type: "CHECK_IN" | "CHECK_OUT";
   occurred_at: string;
   source: string;
+  risk_score?: number;
+  risk_level?: "LOW" | "MEDIUM" | "HIGH";
+  fraud_flags?: string[];
+  gate_id?: string | null;
 }
 
 export interface AttendanceEntry {
@@ -2097,6 +2247,7 @@ export interface AttendanceEntry {
   anomaly_resolved: boolean;
   resolution_note: string | null;
   confirmed_by_lead_id: string | null;
+  confirmed_by_lead_role?: "TEAM_LEAD" | "SHIFT_LEAD" | null;
   confirmed_by_manager_id: string | null;
 }
 

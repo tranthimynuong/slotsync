@@ -1,13 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { MapPin, RefreshCw, Send } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, MapPin, QrCode, RefreshCw, Send, ShieldAlert, Wifi } from "lucide-react";
 import {
   api,
   type AttendanceAdjustment,
   type AttendanceEntry,
   type AttendanceGeofence,
   type AttendancePunchEvent,
+  type GpsSamplePayload,
+  type LocationCheckResult,
   type TimesheetLine,
   type TimesheetPeriod,
 } from "@/lib/api";
@@ -21,6 +23,113 @@ const PERIOD_STATUS_LABEL: Record<TimesheetPeriod["status"], string> = {
   APPROVED: "Đã duyệt",
   LOCKED: "Đã khóa",
 };
+
+const ADJUSTMENT_STATUS_LABEL: Record<AttendanceAdjustment["status"], string> = {
+  PENDING: "Chờ duyệt",
+  APPROVED: "Đã duyệt",
+  REJECTED: "Bị từ chối / Trả lại",
+  CANCELLED: "Đã hủy",
+};
+
+const LOCATION_SAMPLE_WINDOW_MS = 10_000;
+const LOCATION_MAX_AGE_MS = 15_000;
+const DEVICE_ID_STORAGE_KEY = "slotsync_device_id";
+
+function getOrCreateDeviceId(): string {
+  try {
+    const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (existing && existing.length >= 8) return existing;
+    const generated =
+      typeof crypto.randomUUID === "function"
+        ? `dev-${crypto.randomUUID()}`
+        : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return `dev-ephemeral-${Date.now()}`;
+  }
+}
+
+interface SampledLocation {
+  best: GeolocationPosition;
+  samples: GpsSamplePayload[];
+}
+
+function sampleLocation(
+  maxAccuracy: number,
+  signal: AbortSignal,
+  reportAccuracy: (accuracy: number) => void,
+): Promise<SampledLocation> {
+  return new Promise((resolve, reject) => {
+    let best: GeolocationPosition | undefined;
+    const collected: GpsSamplePayload[] = [];
+    let watchId: number | undefined;
+    let settled = false;
+    let settleEarlyTimer: number | undefined;
+
+    const finish = (position?: GeolocationPosition, message?: string) => {
+      if (settled) return;
+      settled = true;
+      if (watchId !== undefined) navigator.geolocation.clearWatch(watchId);
+      window.clearTimeout(timer);
+      if (settleEarlyTimer !== undefined) window.clearTimeout(settleEarlyTimer);
+      signal.removeEventListener("abort", cancel);
+      if (position) resolve({ best: position, samples: collected.slice(-5) });
+      else reject(new Error(message));
+    };
+
+    const cancel = () => finish(undefined, "Đã dừng kiểm tra vị trí.");
+    const timer = window.setTimeout(() => {
+      finish(
+        best,
+        "Trình duyệt chưa lấy được tín hiệu GPS hợp lệ. Hãy bật dịch vụ vị trí chính xác và thử lại gần khu vực thoáng hoặc kết nối Wi-Fi xưởng.",
+      );
+    }, LOCATION_SAMPLE_WINDOW_MS);
+
+    signal.addEventListener("abort", cancel, { once: true });
+    watchId = navigator.geolocation.watchPosition(
+      (position) => {
+        const { latitude, longitude, accuracy, altitude, speed } = position.coords;
+        if (settled || !Number.isFinite(accuracy) || accuracy <= 0) return;
+        const fixAge = Date.now() - position.timestamp;
+        if (Number.isFinite(fixAge) && fixAge > LOCATION_MAX_AGE_MS && best) return;
+
+        collected.push({
+          latitude,
+          longitude,
+          accuracy_m: accuracy,
+          timestamp_ms: Math.round(position.timestamp || Date.now()),
+          altitude_m: altitude ?? null,
+          speed_mps: speed ?? null,
+        });
+
+        if (!best || accuracy < best.coords.accuracy) {
+          best = position;
+          reportAccuracy(accuracy);
+        }
+
+        if (best.coords.accuracy <= maxAccuracy) {
+          if (collected.length >= 2) {
+            finish(best);
+          } else if (settleEarlyTimer === undefined) {
+            // Wait up to 2.5s for a second corroborating sample; finish if device emits single fix.
+            settleEarlyTimer = window.setTimeout(() => finish(best), 2500);
+          }
+        }
+      },
+      (geoErr) => {
+        if (geoErr.code === 1) {
+          finish(undefined, "Trình duyệt chưa được cấp quyền truy cập vị trí cho trang này.");
+        } else if (geoErr.code === 2 && !best) {
+          finish(undefined, "Không xác định được vị trí thiết bị. Hãy kiểm tra GPS/Wi-Fi trên điện thoại.");
+        } else if (geoErr.code === 3 && !best) {
+          finish(undefined, "Hết thời gian chờ tín hiệu GPS. Vui lòng thử lại.");
+        }
+      },
+      { enableHighAccuracy: true, timeout: LOCATION_SAMPLE_WINDOW_MS, maximumAge: 0 },
+    );
+  });
+}
 
 export default function EmployeeAttendancePage() {
   const { toast } = useAuth();
@@ -36,47 +145,96 @@ export default function EmployeeAttendancePage() {
   const [outNextDay, setOutNextDay] = useState(false);
   const [explanationOnly, setExplanationOnly] = useState(false);
   const [reason, setReason] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fence, setFence] = useState<AttendanceGeofence | null>(null);
   const [punches, setPunches] = useState<AttendancePunchEvent[]>([]);
   const [punchBusy, setPunchBusy] = useState(false);
+  const [locationAccuracy, setLocationAccuracy] = useState<number | null>(null);
+  const [locationSampling, setLocationSampling] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [locationCheck, setLocationCheck] = useState<LocationCheckResult | null>(null);
+  const [qrToken, setQrToken] = useState("");
+  const locationRequest = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  useEffect(() => () => locationRequest.current?.abort(), []);
+
+  // 1. Load static catalog ONCE (periods, geofence, recent punches)
+  const loadCatalog = useCallback(async () => {
+    setCatalogLoading(true);
     setError(null);
     try {
-      const [ps, adjs, geo, events] = await Promise.all([
+      const [ps, geo, events] = await Promise.all([
         api.listTimesheetPeriods(),
-        api.listAttendanceAdjustments(),
         api.attendanceGeofence(),
         api.myAttendanceEvents(),
       ]);
       setFence(geo);
       setPunches(events.filter((event) => event.source === "EMPLOYEE_GEOFENCE"));
       setPeriods(ps);
-      setAdjustments(adjs);
-      const pid = selectedPeriod || ps[0]?.id || "";
-      setSelectedPeriod(pid);
-      if (pid) {
-        const [es, ls] = await Promise.all([api.listAttendanceEntries(pid), api.listTimesheetLines(pid)]);
-        setEntries(es);
-        setLines(ls);
-      } else {
-        setEntries([]);
-        setLines([]);
-      }
+      setSelectedPeriod((prev) => (prev && ps.some((p) => p.id === prev) ? prev : ps[0]?.id ?? ""));
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      setLoading(false);
+      setCatalogLoading(false);
     }
-  }, [selectedPeriod]);
+  }, []);
+
+  // 2. Load ONLY selected period detail when switching period
+  const loadPeriodDetail = useCallback(async (pid: string) => {
+    if (!pid) {
+      setEntries([]);
+      setLines([]);
+      setAdjustments([]);
+      return;
+    }
+    setDetailLoading(true);
+    setError(null);
+    try {
+      const [es, ls, adjs] = await Promise.all([
+        api.listAttendanceEntries(pid),
+        api.listTimesheetLines(pid),
+        api.listAttendanceAdjustments(pid),
+      ]);
+      setEntries(es);
+      setLines(ls);
+      setAdjustments(adjs);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setDetailLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    void loadCatalog();
+  }, [loadCatalog]);
+
+  useEffect(() => {
+    if (selectedPeriod) {
+      void loadPeriodDetail(selectedPeriod);
+    }
+  }, [selectedPeriod, loadPeriodDetail]);
+
+  const loading = catalogLoading || detailLoading;
+  const currentPeriod = useMemo(() => periods.find((p) => p.id === selectedPeriod) ?? null, [periods, selectedPeriod]);
+  const latestAdjByEntry = useMemo(() => {
+    const map = new Map<string, AttendanceAdjustment>();
+    for (const a of adjustments) {
+      if (a.entry_id && !map.has(a.entry_id)) map.set(a.entry_id, a);
+    }
+    return map;
+  }, [adjustments]);
+  const adjSummary = useMemo(
+    () => ({
+      pending: adjustments.filter((a) => a.status === "PENDING").length,
+      approved: adjustments.filter((a) => a.status === "APPROVED").length,
+      rejected: adjustments.filter((a) => a.status === "REJECTED").length,
+    }),
+    [adjustments],
+  );
 
   const handleSelectEntry = (entryId: string) => {
     setSelectedEntryId(entryId);
@@ -132,46 +290,85 @@ export default function EmployeeAttendancePage() {
 
   const myLine = lines[0];
 
-  const punch = (event_type: "CHECK_IN" | "CHECK_OUT") => {
-    if (!fence) return;
+  const checkLocation = async (event_type?: "CHECK_IN" | "CHECK_OUT") => {
+    if (!fence || locationRequest.current) return;
     if (!navigator.geolocation) {
-      toast("Thiết bị không hỗ trợ định vị. Vui lòng liên hệ HR.", "error");
+      setLocationError("Thiết bị hoặc trình duyệt này không hỗ trợ định vị trên trang.");
       return;
     }
-    const idempotencyKey =
-      typeof crypto !== "undefined" && crypto.randomUUID
-        ? `punch-${event_type}-${crypto.randomUUID()}`
-        : `punch-${event_type}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    if (event_type && fence.require_gate_qr && !qrToken.trim()) {
+      setLocationError("Xưởng yêu cầu nhập/quét mã QR động tại cổng trước khi chấm công.");
+      toast("Vui lòng nhập hoặc quét mã QR động tại cổng xưởng.", "error");
+      return;
+    }
+    const request = new AbortController();
+    locationRequest.current = request;
     setPunchBusy(true);
-    navigator.geolocation.getCurrentPosition(
-      async (position) => {
-        try {
-          const event = await api.attendancePunch({
-            event_type,
-            latitude: position.coords.latitude,
-            longitude: position.coords.longitude,
-            accuracy_m: position.coords.accuracy,
-            idempotency_key: idempotencyKey,
-          });
-          setPunches((prev) => (prev.some((p) => p.id === event.id) ? prev : [event, ...prev]));
-          toast(event_type === "CHECK_IN" ? "Đã check-in tại xưởng." : "Đã check-out tại xưởng.", "success");
-        } catch (e) {
-          toast((e as Error).message, "error");
-        } finally {
-          setPunchBusy(false);
-        }
-      },
-      (geoErr) => {
-        setPunchBusy(false);
-        toast(
-          geoErr.code === 1
-            ? "Hãy cấp quyền vị trí chính xác để chấm công."
-            : "Không lấy được vị trí. Hãy bật GPS và thử lại.",
-          "error",
+    setLocationSampling(true);
+    setLocationAccuracy(null);
+    setLocationError(null);
+    setLocationCheck(null);
+
+    try {
+      const { best, samples } = await sampleLocation(fence.max_accuracy_m, request.signal, setLocationAccuracy);
+      if (request.signal.aborted) return;
+      setLocationSampling(false);
+      const { coords, timestamp } = best;
+
+      if (!event_type) {
+        const result = await api.checkAttendanceLocation({
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          accuracy_m: coords.accuracy,
+          gps_timestamp_ms: Math.round(timestamp || Date.now()),
+        });
+        if (request.signal.aborted) return;
+        setLocationCheck(result);
+        return;
+      }
+
+      if (coords.accuracy > fence.max_accuracy_m) {
+        setLocationError(
+          `Sai số GPS (${Math.ceil(coords.accuracy)} m) vượt ngưỡng cho phép (≤ ${fence.max_accuracy_m} m). Hãy di chuyển ra nơi thoáng hoặc bật Wi-Fi xưởng.`,
         );
-      },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
-    );
+        return;
+      }
+
+      const idempotencyKey =
+        typeof crypto.randomUUID === "function"
+          ? "punch-" + event_type + "-" + crypto.randomUUID()
+          : "punch-" + event_type + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
+      const event = await api.attendancePunch({
+        event_type,
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        accuracy_m: coords.accuracy,
+        idempotency_key: idempotencyKey,
+        qr_token: qrToken.trim() || undefined,
+        device_id: getOrCreateDeviceId(),
+        gps_timestamp_ms: Math.round(timestamp || Date.now()),
+        samples,
+      });
+      if (request.signal.aborted) return;
+      setPunches((prev) => (prev.some((p) => p.id === event.id) ? prev : [event, ...prev]));
+      if (fence.require_gate_qr) setQrToken("");
+      toast(
+        event.risk_level && event.risk_level !== "LOW"
+          ? `${event_type === "CHECK_IN" ? "Đã chấm vào" : "Đã chấm ra"} (có cờ rà soát: ${event.risk_level}).`
+          : event_type === "CHECK_IN"
+            ? "Đã chấm vào."
+            : "Đã chấm ra.",
+        event.risk_level === "HIGH" ? "info" : "success",
+      );
+    } catch (e) {
+      if (!request.signal.aborted) setLocationError((e as Error).message);
+    } finally {
+      if (locationRequest.current === request) locationRequest.current = null;
+      if (!request.signal.aborted) {
+        setLocationSampling(false);
+        setPunchBusy(false);
+      }
+    }
   };
 
   return (
@@ -195,13 +392,24 @@ export default function EmployeeAttendancePage() {
               </option>
             ))}
           </select>
-          <button type="button" className="btn btn--secondary btn--sm" onClick={load}>
-            <RefreshCw size={14} /> Làm mới
+          <button type="button" className="btn btn--secondary btn--sm" onClick={() => selectedPeriod && void loadPeriodDetail(selectedPeriod)}>
+            <RefreshCw size={14} /> Làm mới kỳ
           </button>
         </div>
       </div>
 
-      {error && <ErrorPanel message={error} onRetry={load} />}
+      {error && <ErrorPanel message={error} onRetry={() => void loadCatalog()} />}
+
+      {currentPeriod?.return_reason && (
+        <section className="panel" style={{ marginBottom: 14, borderColor: "rgba(239, 68, 68, 0.4)" }}>
+          <div className="panel-body" style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--danger, #dc2626)", fontSize: 13.5 }}>
+            <AlertTriangle size={16} />
+            <span>
+              <strong>Kỳ công tháng {currentPeriod.period_month.slice(0, 7)} vừa được HR trả lại để bổ sung:</strong> {currentPeriod.return_reason}
+            </span>
+          </div>
+        </section>
+      )}
 
       <section className="panel employee-punch" aria-label="Chấm công tại khuôn viên">
         <div className="panel-body">
@@ -212,18 +420,80 @@ export default function EmployeeAttendancePage() {
               <p>{fence ? `Khu vực: ${fence.name}. Bật vị trí chính xác trước khi bấm.` : "HR chưa thiết lập khuôn viên chấm công."}</p>
             </div>
           </div>
+          {fence?.require_gate_qr && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+              <QrCode size={16} />
+              <input
+                className="input"
+                style={{ flex: "1 1 240px", fontFamily: "var(--font-mono)" }}
+                placeholder="Nhập hoặc quét mã QR động tại cổng xưởng (v1.GATE-...)"
+                value={qrToken}
+                onChange={(e) => setQrToken(e.target.value)}
+                aria-label="Mã QR động tại cổng xưởng"
+              />
+            </div>
+          )}
           <div className="employee-punch__actions">
-            <button className="btn btn--primary" type="button" disabled={!fence || punchBusy} onClick={() => punch("CHECK_IN")}>
+            <button className="btn btn--primary" type="button" disabled={!fence || punchBusy} onClick={() => checkLocation("CHECK_IN")}>
               Chấm vào (Check-in)
             </button>
-            <button className="btn btn--secondary" type="button" disabled={!fence || punchBusy} onClick={() => punch("CHECK_OUT")}>
+            <button className="btn btn--secondary" type="button" disabled={!fence || punchBusy} onClick={() => checkLocation("CHECK_OUT")}>
               Chấm ra (Check-out)
             </button>
+            <button className="btn btn--secondary" type="button" disabled={!fence || punchBusy} onClick={() => checkLocation()}>
+              Kiểm tra vị trí
+            </button>
           </div>
+          {(locationSampling || locationAccuracy !== null || locationCheck || locationError) && (
+            <div className="employee-punch__note" role="status" style={{ display: "grid", gap: 6 }}>
+              <div>
+                {locationSampling && "Đang thu mẫu GPS đa điểm… "}
+                {locationAccuracy !== null && fence && (
+                  <>
+                    Sai số tốt nhất: <strong>{Math.ceil(locationAccuracy)} m</strong>
+                    {" · "}Ngưỡng: <strong>≤ {fence.max_accuracy_m} m</strong>
+                    {fence.edge_tolerance_m > 0 && (
+                      <>
+                        {" · "}Dung sai biên: <strong>{fence.edge_tolerance_m} m</strong>
+                      </>
+                    )}
+                    .
+                  </>
+                )}
+              </div>
+              {locationCheck && (
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  <Badge tone={locationCheck.allowed ? (locationCheck.near_boundary ? "warn" : "ok") : "danger"}>
+                    {locationCheck.allowed
+                      ? locationCheck.near_boundary
+                        ? "Gần ranh giới (hợp lệ)"
+                        : "Trong khuôn viên"
+                      : "Chưa đạt điều kiện"}
+                  </Badge>
+                  {locationCheck.on_factory_network !== null && (
+                    <Badge tone={locationCheck.on_factory_network ? "ok" : "warn"}>
+                      <Wifi size={12} style={{ marginRight: 4 }} />
+                      {locationCheck.on_factory_network ? "Wi-Fi xưởng" : "Ngoài Wi-Fi xưởng"}
+                    </Badge>
+                  )}
+                  <span>{locationCheck.message}</span>
+                </div>
+              )}
+              {locationError && <div style={{ color: "var(--danger, #dc2626)" }}>{locationError}</div>}
+            </div>
+          )}
           {punches[0] && (
-            <p className="employee-punch__last">
-              Trạng thái gần nhất: <strong>{punches[0].event_type === "CHECK_IN" ? "Đang trong ca (Đã vào)" : "Đã ra ca"}</strong> ·{" "}
-              {fmtDateTime(punches[0].occurred_at)}
+            <p className="employee-punch__last" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <span>
+                Trạng thái gần nhất: <strong>{punches[0].event_type === "CHECK_IN" ? "Đang trong ca (Đã vào)" : "Đã ra ca"}</strong> ·{" "}
+                {fmtDateTime(punches[0].occurred_at)}
+              </span>
+              {punches[0].risk_level && punches[0].risk_level !== "LOW" && (
+                <Badge tone={punches[0].risk_level === "HIGH" ? "danger" : "warn"}>
+                  <ShieldAlert size={12} style={{ marginRight: 4 }} />
+                  Rà soát ({punches[0].risk_level})
+                </Badge>
+              )}
             </p>
           )}
           <p className="employee-punch__note">
@@ -380,13 +650,29 @@ export default function EmployeeAttendancePage() {
                         {approvedOt === 0 && en.pending_ot_minutes === 0 ? "—" : null}
                       </td>
                       <td>
-                        {en.anomaly_code ? (
-                          <Badge tone={en.anomaly_resolved ? "ok" : "warn"}>
-                            {en.anomaly_code} {en.anomaly_resolved ? "(Đã xử lý)" : "(Cần giải trình)"}
-                          </Badge>
-                        ) : (
-                          <Badge tone="ok">Hợp lệ</Badge>
-                        )}
+                        <div style={{ display: "grid", gap: 4 }}>
+                          {en.anomaly_code ? (
+                            <Badge tone={en.anomaly_resolved ? "ok" : "warn"}>
+                              {en.anomaly_code} {en.anomaly_resolved ? "(Đã xử lý)" : "(Cần giải trình)"}
+                            </Badge>
+                          ) : (
+                            <Badge tone="ok">Hợp lệ</Badge>
+                          )}
+                          {(() => {
+                            const linkedAdj = latestAdjByEntry.get(en.id);
+                            if (!linkedAdj) return null;
+                            return (
+                              <div style={{ fontSize: 12, display: "grid", gap: 2 }}>
+                                <Badge tone={linkedAdj.status === "APPROVED" ? "ok" : linkedAdj.status === "REJECTED" ? "danger" : "warn"}>
+                                  Giải trình: {ADJUSTMENT_STATUS_LABEL[linkedAdj.status]}
+                                </Badge>
+                                {linkedAdj.status === "REJECTED" && linkedAdj.review_note && (
+                                  <span style={{ color: "var(--danger, #dc2626)" }}>Lý do trả lại: {linkedAdj.review_note}</span>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -415,11 +701,16 @@ export default function EmployeeAttendancePage() {
 
       {adjustments.length > 0 && (
         <section className="panel">
-          <div className="panel-head">
+          <div className="panel-head" style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
             <h2 className="panel-title">Yêu cầu giải trình đã gửi ({adjustments.length})</h2>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <Badge tone="warn">Chờ duyệt: {adjSummary.pending}</Badge>
+              <Badge tone="ok">Đã duyệt: {adjSummary.approved}</Badge>
+              {adjSummary.rejected > 0 && <Badge tone="danger">Bị trả lại: {adjSummary.rejected}</Badge>}
+            </div>
           </div>
           {adjustments.map((a) => (
-            <div key={a.id} className="panel-row" style={{ flexWrap: "wrap" }}>
+            <div key={a.id} className="panel-row" style={{ flexWrap: "wrap", gap: 10 }}>
               <div>
                 <strong>{a.work_date}</strong> — {a.reason}
                 {(a.requested_check_in || a.requested_check_out) && (
@@ -433,9 +724,29 @@ export default function EmployeeAttendancePage() {
                     Điều chỉnh sau khóa · Chênh lệch: {a.delta_regular_minutes}p thường / {a.delta_ot_minutes}p OT
                   </div>
                 )}
-                {a.review_note && <div style={{ fontSize: 12, color: "var(--text-3)" }}>Phản hồi: {a.review_note}</div>}
+                {a.status === "REJECTED" && a.review_note && (
+                  <div style={{ fontSize: 12.5, color: "var(--danger, #dc2626)", fontWeight: 500 }}>
+                    Lý do trả lại / từ chối: {a.review_note}
+                  </div>
+                )}
+                {a.status !== "REJECTED" && a.review_note && (
+                  <div style={{ fontSize: 12, color: "var(--text-3)" }}>Phản hồi duyệt: {a.review_note}</div>
+                )}
               </div>
-              <Badge tone={a.status === "APPROVED" ? "ok" : a.status === "REJECTED" ? "danger" : "warn"}>{a.status}</Badge>
+              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                <Badge tone={a.status === "APPROVED" ? "ok" : a.status === "REJECTED" ? "danger" : "warn"}>
+                  {ADJUSTMENT_STATUS_LABEL[a.status]}
+                </Badge>
+                {a.status === "REJECTED" && a.entry_id && (
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={() => handleSelectEntry(a.entry_id!)}
+                  >
+                    Gửi lại giải trình
+                  </button>
+                )}
+              </div>
             </div>
           ))}
         </section>

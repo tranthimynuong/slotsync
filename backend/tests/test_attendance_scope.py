@@ -369,3 +369,97 @@ def test_attendance_http_role_and_scope(context, role):
         asyncio.run(check_routes())
     finally:
         app.dependency_overrides.clear()
+
+
+def test_two_shift_leads_isolated_across_two_modules(context):
+    """Verify two distinct SHIFT_LEAD users owning two modules cannot see or confirm each other's attendance."""
+    from sqlalchemy import text
+
+    from app.core.deps import apply_rls_context
+    from app.models.payroll import AttendanceAdjustment
+
+    db, actors, employees, period, entries, mod_a = context
+    shift_lead_a = actors[UserRole.SHIFT_LEAD]
+    shift_lead_b = User(
+        id=uuid4(),
+        email=f"{uuid4().hex[:10]}-shift-lead-b@example.com",
+        role=UserRole.SHIFT_LEAD,
+        is_active=True,
+        token_version=1,
+    )
+    db.add(shift_lead_b)
+    db.flush()
+
+    mod_b = Module(
+        code=f"{uuid4().hex[:8]}-MOD-B",
+        name="Module B (other Shift Lead)",
+        shift_lead_user_id=shift_lead_b.id,
+        is_active=True,
+    )
+    db.add(mod_b)
+    db.flush()
+
+    # Bind employee[1] to mod_b (employee[0] is already bound to mod_a)
+    db.add(
+        EmployeeModule(
+            employee_id=employees[1].id,
+            module_id=mod_b.id,
+            valid_from=date(2041, 2, 1),
+            valid_to=date(2041, 2, 28),
+        )
+    )
+    adj_a = AttendanceAdjustment(
+        entry_id=entries[0].id,
+        period_id=period.id,
+        employee_id=employees[0].id,
+        module_id=mod_a.id,
+        work_date=entries[0].work_date,
+        requested_check_out=datetime(2041, 2, 10, 19, tzinfo=VN_TZ),
+        reason="Giải trình module A",
+        requested_by=actors[UserRole.EMPLOYEE].id,
+        status="PENDING",
+    )
+    adj_b = AttendanceAdjustment(
+        entry_id=entries[1].id,
+        period_id=period.id,
+        employee_id=employees[1].id,
+        module_id=mod_b.id,
+        work_date=entries[1].work_date,
+        requested_check_out=datetime(2041, 2, 10, 19, tzinfo=VN_TZ),
+        reason="Giải trình module B",
+        requested_by=actors[UserRole.HR].id,
+        status="PENDING",
+    )
+    db.add_all([adj_a, adj_b])
+    db.flush()
+
+    vm = AttendanceViewModel(db)
+
+    # Shift Lead A sees ONLY Module A
+    assert [e.id for e in vm.list_entries(shift_lead_a, period.id)] == [entries[0].id]
+    assert {e.employee_id for e in vm.list_events(shift_lead_a, month=period.period_month)} == {employees[0].id}
+    assert [a.id for a in vm.list_adjustments(shift_lead_a, period_id=period.id)] == [adj_a.id]
+    with pytest.raises(NotFoundError):
+        vm.confirm_entry(shift_lead_a, entries[1].id)
+    confirmed_a = vm.confirm_entry(shift_lead_a, entries[0].id)
+    assert confirmed_a.confirmed_by_lead_id == shift_lead_a.id
+    assert confirmed_a.confirmed_by_lead_role == "SHIFT_LEAD"
+
+    # Shift Lead B sees ONLY Module B
+    assert [e.id for e in vm.list_entries(shift_lead_b, period.id)] == [entries[1].id]
+    assert {e.employee_id for e in vm.list_events(shift_lead_b, month=period.period_month)} == {employees[1].id}
+    assert [a.id for a in vm.list_adjustments(shift_lead_b, period_id=period.id)] == [adj_b.id]
+    with pytest.raises(NotFoundError):
+        vm.confirm_entry(shift_lead_b, entries[0].id)
+    confirmed_b = vm.confirm_entry(shift_lead_b, entries[1].id)
+    assert confirmed_b.confirmed_by_lead_id == shift_lead_b.id
+    assert confirmed_b.confirmed_by_lead_role == "SHIFT_LEAD"
+
+    # PostgreSQL RLS function can_read_attendance enforces the same isolation
+    apply_rls_context(db, shift_lead_a)
+    assert bool(db.scalar(text("SELECT slotsync.can_read_attendance(:emp, :day)"), {"emp": employees[0].id, "day": entries[0].work_date})) is True
+    assert bool(db.scalar(text("SELECT slotsync.can_read_attendance(:emp, :day)"), {"emp": employees[1].id, "day": entries[1].work_date})) is False
+
+    apply_rls_context(db, shift_lead_b)
+    assert bool(db.scalar(text("SELECT slotsync.can_read_attendance(:emp, :day)"), {"emp": employees[0].id, "day": entries[0].work_date})) is False
+    assert bool(db.scalar(text("SELECT slotsync.can_read_attendance(:emp, :day)"), {"emp": employees[1].id, "day": entries[1].work_date})) is True
