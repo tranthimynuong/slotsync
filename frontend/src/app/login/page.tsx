@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertCircle, ArrowRight, CalendarClock, Check, ChevronDown, Eye, EyeOff, Factory, Layers, Lock, Mail, ShieldCheck, Users, Wrench } from "lucide-react";
 import { useAuth } from "@/lib/auth";
@@ -63,12 +64,20 @@ export default function LoginPage() {
           <div className={styles.inputWrap}><Lock size={18}/><input id="login-password" type={visible?"text":"password"} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Nhập mật khẩu" autoComplete="current-password" required/><button className={styles.reveal} type="button" aria-label={visible?"Ẩn mật khẩu":"Hiện mật khẩu"} onClick={()=>setVisible(v=>!v)}>{visible?<EyeOff size={18}/>:<Eye size={18}/>}</button></div>
           <button type="submit" className={`btn btn--primary ${styles.submit}`} disabled={submitting}>{submitting?"Đang đăng nhập…":"Đăng nhập"}<ArrowRight size={18}/></button>
         </form>
-        <details className={styles.demo}>
-          <summary><span>Trải nghiệm tài khoản demo</span><ChevronDown size={16}/></summary>
-          <div className={styles.roles}>{DEMO_USERS.map(({email:account,role,icon:Icon})=><button type="button" key={account} className={email===account?styles.roleActive:styles.role} onClick={()=>{setEmail(account);setPassword(DEMO_PASSWORD);setError(null);}}><Icon size={17}/><span>{role}</span>{email===account&&<Check size={14}/>}</button>)}</div>
-        </details>
+        {process.env.NEXT_PUBLIC_ENABLE_DEMO_ACCOUNTS !== "false" && (
+          <details className={styles.demo}>
+            <summary><span>Trải nghiệm tài khoản demo</span><ChevronDown size={16}/></summary>
+            <div className={styles.roles}>{DEMO_USERS.map(({email:account,role,icon:Icon})=><button type="button" key={account} className={email===account?styles.roleActive:styles.role} onClick={()=>{setEmail(account);setPassword(DEMO_PASSWORD);setError(null);}}><Icon size={17}/><span>{role}</span>{email===account&&<Check size={14}/>}</button>)}</div>
+          </details>
+        )}
       </div>
-      <footer className={styles.footer}><span>© SlotSync</span><span><ShieldCheck size={14}/> Hệ thống lập lịch nhân sự</span></footer>
+      <footer className={styles.footer}>
+        <span>© SlotSync</span>
+        <Link href="/privacy" style={{ color: "inherit", textDecoration: "underline", fontSize: "inherit" }}>
+          Chính sách bảo vệ dữ liệu cá nhân
+        </Link>
+        <span><ShieldCheck size={14}/> Hệ thống lập lịch nhân sự</span>
+      </footer>
     </div>
     <section className={styles.visual} aria-label="Giới thiệu SlotSync">
       <div className={styles.visualTop}><span className={styles.pill}><Factory size={15}/> SẢN XUẤT 24/7</span><span className={styles.visualIndex}>01 / OPERATIONS</span></div>

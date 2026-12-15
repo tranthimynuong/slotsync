@@ -27,6 +27,8 @@ import {
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { DEMO_ACCOUNTS, DEMO_PASSWORD, type DemoAccount } from "@/lib/demoAccounts";
+
+const SHOW_DEMO_ACCOUNTS = process.env.NEXT_PUBLIC_ENABLE_DEMO_ACCOUNTS !== "false";
 import { defaultRouteForUser, hasAnyPermission, hasPermission, ROLE_LABELS } from "@/lib/rbac";
 import { BrandLogo } from "@/components/BrandLogo";
 
@@ -334,6 +336,7 @@ export function AppShell({
             </div>
           </div>
 
+          {SHOW_DEMO_ACCOUNTS && (
           <div className="demo-bar" role="group" aria-label="Chuyển nhanh tài khoản demo">
             <span className="demo-bar__tag">Demo</span>
             <div className="demo-bar__pills">
@@ -375,6 +378,7 @@ export function AppShell({
               ))}
             </select>
           </div>
+          )}
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
             <Link

@@ -346,7 +346,29 @@ interface V5RuleVersion {
   ot_daily_limit_minutes: number;
   ot_monthly_limit_minutes: number;
   ot_yearly_limit_minutes: number;
+  ot_response_ttl_hours: number;
+  ot_min_lead_hours: number;
+  effective_from: string;
   is_active: boolean;
+  created_at: string;
+}
+
+interface V5DiffItem {
+  change_type: "ADDED" | "REMOVED";
+  employee_id: string;
+  shift_id: string;
+  position_id: string;
+  slot_no: number;
+  segment_no: number;
+  start_at: string;
+  end_at: string;
+}
+
+interface V5Diff {
+  version_id: string;
+  compare_to_id: string;
+  changed_count: number;
+  items: V5DiffItem[];
 }
 
 interface V5User {
@@ -453,7 +475,12 @@ function mapAssignment(a: V5Assignment, otStatusByAssign?: Map<string, V5OTReque
   };
 }
 
-function mapScheduleToDraft(ver: V5ScheduleDetail, demands: V5Demand[], otReqs: V5OTRequest[]): Draft {
+function mapScheduleToDraft(
+  ver: V5ScheduleDetail,
+  demands: V5Demand[],
+  otReqs: V5OTRequest[],
+  diff?: V5Diff | null,
+): Draft {
   const otMap = new Map(otReqs.map((r) => [r.assignment_id, r]));
   const requirements: Requirement[] = demands.map((d) => ({
     id: `${d.shift_id}:${d.position_id}`,
@@ -462,9 +489,25 @@ function mapScheduleToDraft(ver: V5ScheduleDetail, demands: V5Demand[], otReqs: 
     team_id: "",
     required_count: d.required_count,
   }));
+  const changes = (diff?.items ?? []).map((item, idx) => {
+    const asg: Assignment = {
+      id: `diff-${idx}-${item.shift_id}-${item.employee_id}-${item.segment_no}`,
+      requirement_id: `${item.shift_id}:${item.position_id}`,
+      employee_id: item.employee_id,
+      starts_at: item.start_at,
+      ends_at: item.end_at,
+      overtime_minutes: 0,
+      consent_status: "not_required",
+      locked: false,
+    };
+    return item.change_type === "ADDED"
+      ? { type: "added" as const, before: null, after: asg }
+      : { type: "removed" as const, before: asg, after: null };
+  });
   return {
     id: ver.id,
     week_start: ver.week_start,
+    status: ver.status,
     revision: ver.revision,
     base_version_id: ver.parent_version_id,
     leave_request_id: ver.leave_request_id ?? null,
@@ -478,7 +521,7 @@ function mapScheduleToDraft(ver: V5ScheduleDetail, demands: V5Demand[], otReqs: 
       ends_at: ver.week_start,
       missing_count: sh.missing_count,
     })),
-    changes: [],
+    changes,
     solver: {
       solver_status: ver.readiness === "READY" ? "OPTIMAL" : "FEASIBLE",
       elapsed_ms: 0,
@@ -764,8 +807,6 @@ export const api = {
       })),
     };
   },
-  createTeam: (body: Partial<Team>) => rawRequest<Team>("POST", "/teams", { body }),
-  updateTeam: (id: string, body: Partial<Team>) => rawRequest<Team>("PATCH", `/teams/${id}`, { body }),
 
   positionDirectory: async (): Promise<{ items: Position[] }> => {
     const rows = await rawRequest<V5Position[]>("GET", "/positions");
@@ -794,8 +835,6 @@ export const api = {
       })),
     };
   },
-  createPosition: (body: Partial<Position>) => rawRequest<Position>("POST", "/positions", { body }),
-  updatePosition: (id: string, body: Partial<Position>) => rawRequest<Position>("PATCH", `/positions/${id}`, { body }),
 
   employeeDirectory: async (): Promise<{ items: Employee[] }> => {
     const rows = await rawRequest<V5Employee[]>("GET", "/employees");
@@ -962,10 +1001,6 @@ export const api = {
       })),
     };
   },
-  createShiftTemplate: (body: Omit<ShiftTemplate, "id">) => rawRequest<ShiftTemplate>("POST", "/shift-templates", { body }),
-  updateShiftTemplate: (id: string, body: Partial<ShiftTemplate>) =>
-    rawRequest<ShiftTemplate>("PATCH", `/shift-templates/${id}`, { body }),
-  deleteShiftTemplate: (id: string) => rawRequest<void>("DELETE", `/shift-templates/${id}`),
 
   shifts: async (weekStart: string): Promise<{ items: Shift[] }> => {
     const [rows, templates] = await Promise.all([
@@ -1063,13 +1098,17 @@ export const api = {
     };
   },
 
-  createDraft: async (weekStart: string, leaveRequestId?: string | null): Promise<Draft> => {
+  createDraft: async (
+    weekStart: string,
+    leaveRequestId?: string | null,
+    algorithm: "CP_SAT" | "GREEDY" = "CP_SAT",
+  ): Promise<Draft> => {
     const versions = await rawRequest<V5ScheduleSummary[]>("GET", `/schedules?week_start=${encodeURIComponent(weekStart)}`);
     const published = versions.find(v=>v.status==="PUBLISHED");
     const run = await rawRequest<{ target_version_id: string | null; error_message?: string; status: string }>("POST", "/optimization-runs", {
       body: {
         week_start: weekStart,
-        algorithm: "CP_SAT",
+        algorithm,
         mode: published ? "REPLAN" : "INITIAL",
         base_version_id: published?.id ?? null,
         leave_request_id: leaveRequestId ?? null,
@@ -1091,6 +1130,7 @@ export const api = {
         .map((d) => ({
           id: d.id,
           week_start: d.week_start,
+          status: d.status,
           revision: d.revision,
           base_version_id: d.parent_version_id,
           leave_request_id: d.leave_request_id ?? null,
@@ -1105,11 +1145,22 @@ export const api = {
 
   draft: async (id: string): Promise<Draft> => {
     const detail = await rawRequest<V5ScheduleDetail>("GET", `/schedules/${id}`);
-    const [demands, otReqs] = await Promise.all([
+    const [demands, otReqs, diff] = await Promise.all([
       rawRequest<V5Demand[]>("GET", `/demands?week_start=${encodeURIComponent(detail.week_start)}`).catch(() => []),
       rawRequest<V5OTRequest[]>("GET", `/overtime-requests?version_id=${encodeURIComponent(id)}`).catch(() => []),
+      detail.parent_version_id
+        ? rawRequest<V5Diff>(
+            "GET",
+            `/schedules/${id}/diff?compare_to=${encodeURIComponent(detail.parent_version_id)}`,
+          ).catch(() => null)
+        : Promise.resolve(null),
     ]);
-    return mapScheduleToDraft(detail, demands, otReqs);
+    return mapScheduleToDraft(detail, demands, otReqs, diff);
+  },
+
+  submitDraftReview: async (id: string, revision: number): Promise<Draft> => {
+    await rawRequest<V5ScheduleSummary>("POST", `/schedules/${id}/review`, { body: { revision } });
+    return api.draft(id);
   },
 
   deleteDraft: (id: string) => rawRequest<void>("DELETE", `/schedules/${id}`),
@@ -1223,7 +1274,11 @@ export const api = {
     return api.draft(id);
   },
 
-  optimizeDraft: async (id: string, _expectedRevision: number): Promise<OptimizeResult> => {
+  optimizeDraft: async (
+    id: string,
+    _expectedRevision: number,
+    algorithm: "CP_SAT" | "GREEDY" = "CP_SAT",
+  ): Promise<OptimizeResult> => {
     const existing = await rawRequest<V5ScheduleDetail>("GET", `/schedules/${id}`);
     const run = await rawRequest<{
       target_version_id: string | null;
@@ -1235,7 +1290,7 @@ export const api = {
     }>("POST", "/optimization-runs", {
       body: {
         week_start: existing.week_start,
-        algorithm: "CP_SAT",
+        algorithm,
         mode: existing.parent_version_id ? "REPLAN" : "INITIAL",
         base_version_id: existing.parent_version_id,
         leave_request_id: existing.leave_request_id ?? null,
@@ -1462,22 +1517,38 @@ export const api = {
   },
 
   myShifts: async (weekStart: string): Promise<{ week_start: string; items: (MyShift & { open: boolean })[] }> => {
-    const [shiftsRes, prefs] = await Promise.all([
+    const [shiftsRes, prefs, cutoff] = await Promise.all([
       api.shifts(weekStart),
-      rawRequest<{ shift_id: string; preference_type: string }[]>(
+      rawRequest<{ shift_id: string; preference_type: "PREFER" | "AVOID" }[]>(
         "GET",
         `/preferences?week_start=${encodeURIComponent(weekStart)}`,
       ).catch(() => []),
+      rawRequest<WeeklyCutoff>("GET", `/planning/weekly-cutoff?week_start=${encodeURIComponent(weekStart)}`).catch(
+        () => null,
+      ),
     ]);
-    const prefSet = new Set(prefs.filter((p) => p.preference_type === "PREFER").map((p) => p.shift_id));
+    const prefMap = new Map(prefs.map((p) => [p.shift_id, p.preference_type]));
+    const now = Date.now();
+    const cutoffMs = cutoff ? Date.parse(cutoff.employee_cutoff_exclusive) : Number.POSITIVE_INFINITY;
     return {
       week_start: weekStart,
-      items: shiftsRes.items.map((shift) => ({
-        shift,
-        preferred: prefSet.has(shift.id),
-        open: true,
-      })),
+      items: shiftsRes.items.map((shift) => {
+        const prefType = prefMap.get(shift.id) ?? null;
+        return {
+          shift,
+          preferred: prefType === "PREFER",
+          preference_type: prefType,
+          open: now < cutoffMs && Date.parse(shift.starts_at) > now,
+        };
+      }),
     };
+  },
+
+  setPreference: async (shiftId: string, preferenceType: "PREFER" | "AVOID") => {
+    await rawRequest("PUT", "/preferences", {
+      body: { items: [{ shift_id: shiftId, preference_type: preferenceType }] },
+    });
+    return { shift_id: shiftId, preference_type: preferenceType };
   },
 
   addPreference: async (shiftId: string) => {
@@ -1491,6 +1562,22 @@ export const api = {
     await rawRequest("PUT", "/preferences", {
       body: { items: [{ shift_id: shiftId, preference_type: "AVOID" }] },
     });
+  },
+
+  cancelLeave: async (id: string): Promise<LeaveRequest> => {
+    const lv = await rawRequest<V5Leave>("POST", `/leave-requests/${id}/cancel`);
+    return {
+      id: lv.id,
+      employee_id: lv.employee_id,
+      starts_at: lv.start_at,
+      ends_at: lv.end_at,
+      reason: lv.reason || "",
+      status: lv.status.toLowerCase() as LeaveRequest["status"],
+      created_at: lv.created_at,
+      decided_at: lv.reviewed_at,
+      affected: [],
+      affected_weeks: [],
+    };
   },
 
   myLeaves: async () => api.leaveRequests(),
@@ -1680,6 +1767,7 @@ export const api = {
       inactive_users: users.filter((u) => !u.is_active).length,
       admins: users.filter((u) => u.role === "ADMIN").length,
       managers: users.filter((u) => u.role === "MANAGER").length,
+      shift_leads: users.filter((u) => u.role === "SHIFT_LEAD").length,
       team_leads: users.filter((u) => u.role === "TEAM_LEAD").length,
       hrs: users.filter((u) => u.role === "HR").length,
       employees: users.filter((u) => u.role === "EMPLOYEE").length,
@@ -1795,8 +1883,8 @@ export const api = {
           key: "admin.rbac",
           module: "admin",
           module_label: "Quản trị & Bảo mật",
-          label: "Quản lý ma trận phân quyền RBAC",
-          description: "Xem và cập nhật cấu hình phân quyền 5 vai trò và quy tắc an toàn lõi của hệ thống.",
+          label: "Xem ma trận phân quyền RBAC 6 vai trò",
+          description: "Xem cấu hình phân quyền cố định của 6 vai trò và quy tắc an toàn lõi của hệ thống.",
           endpoints: ["GET /api/v1/rbac/permissions"],
         },
         {
@@ -1821,12 +1909,52 @@ export const api = {
           module_label: "Nhân sự & Năng lực",
           label: "Cập nhật nhân sự, chứng nhận & Work Plan",
           description: "Thêm/sửa hồ sơ nhân viên, cấp chứng nhận, sinh Work Plan 42 ngày và nạp quỹ OT đầu kỳ.",
-          endpoints: ["POST/PATCH /api/v1/employees", "PUT /api/v1/employees/{id}/capabilities"],
+          endpoints: ["POST/PATCH /api/v1/employees", "PUT /api/v1/employees/{id}/capabilities", "POST /api/v1/overtime-balances"],
+        },
+        {
+          key: "planning.annual.read",
+          module: "planning",
+          module_label: "Kế hoạch Năm / Tháng",
+          label: "Xem lịch vận hành năm theo module",
+          description: "Tra cứu quy tắc ngày chạy, ngày nghỉ và định biên năm trong phạm vi quyền.",
+          endpoints: ["GET /api/v1/planning/annual", "GET /api/v1/planning/annual/{id}/days"],
+        },
+        {
+          key: "planning.annual",
+          module: "planning",
+          module_label: "Kế hoạch Năm / Tháng",
+          label: "Tạo & cấu hình lịch vận hành năm",
+          description: "Khởi tạo lịch năm, quy tắc ngày vận hành và định biên chuẩn theo module.",
+          endpoints: ["POST /api/v1/planning/annual", "POST /api/v1/planning/annual/{id}/rules"],
+        },
+        {
+          key: "planning.monthly.read",
+          module: "planning",
+          module_label: "Kế hoạch Năm / Tháng",
+          label: "Xem kế hoạch tháng theo module",
+          description: "Tra cứu ngày làm việc và định biên theo ca của kế hoạch tháng.",
+          endpoints: ["GET /api/v1/planning/monthly", "GET /api/v1/planning/monthly/{id}/requirements"],
+        },
+        {
+          key: "planning.monthly",
+          module: "planning",
+          module_label: "Kế hoạch Năm / Tháng",
+          label: "Lập, sửa kế hoạch tháng & sinh ca tuần",
+          description: "Tạo/đồng bộ kế hoạch tháng, cập nhật ngày nghỉ/định biên và gửi duyệt REVIEW.",
+          endpoints: ["POST /api/v1/planning/monthly", "POST /api/v1/planning/weekly/generate"],
+        },
+        {
+          key: "planning.publish",
+          module: "planning",
+          module_label: "Kế hoạch Năm / Tháng",
+          label: "Công bố lịch Năm / Tháng (ACTIVE)",
+          description: "Phê duyệt và công bố lịch năm và kế hoạch tháng chính thức.",
+          endpoints: ["POST /api/v1/planning/annual/{id}/publish", "POST /api/v1/planning/monthly/{id}/publish"],
         },
         {
           key: "shifts.read",
           module: "shifts",
-          module_label: "Ca làm việc & Định biên",
+          module_label: "Ca làm việc & Quy tắc",
           label: "Xem mẫu ca, lịch ca tuần & định biên",
           description: "Tra cứu danh sách ca ngày/đêm 12h và số lượng định biên yêu cầu theo vị trí.",
           endpoints: ["GET /api/v1/shifts", "GET /api/v1/demands"],
@@ -1834,10 +1962,10 @@ export const api = {
         {
           key: "shifts.manage",
           module: "shifts",
-          module_label: "Ca làm việc & Định biên",
-          label: "Khởi tạo ca tuần & điều chỉnh định biên",
-          description: "Sinh ca theo múi giờ Asia/Ho_Chi_Minh và cập nhật định biên (tự đánh dấu nháp STALE).",
-          endpoints: ["POST /api/v1/shifts/generate-week", "PATCH /api/v1/demands/{id}"],
+          module_label: "Ca làm việc & Quy tắc",
+          label: "Khởi tạo ca tuần, định biên & quy tắc nghiệp vụ",
+          description: "Sinh ca theo múi giờ Asia/Ho_Chi_Minh, sửa định biên và ban hành rule_versions (FR22).",
+          endpoints: ["POST /api/v1/shifts/generate-week", "PATCH /api/v1/demands/{id}", "POST /api/v1/rule-versions"],
         },
         {
           key: "schedule.read",
@@ -1856,6 +1984,14 @@ export const api = {
           endpoints: ["POST /api/v1/optimization-runs", "PATCH /api/v1/schedules/{id}/assignments"],
         },
         {
+          key: "schedule.review",
+          module: "scheduling",
+          module_label: "Lập lịch & Công bố",
+          label: "Gửi duyệt bản nháp lịch tuần (DRAFT → REVIEW)",
+          description: "Chuyển bản nháp tuần sang trạng thái chờ Quản lý rà soát và công bố.",
+          endpoints: ["POST /api/v1/schedules/{id}/review"],
+        },
+        {
           key: "schedule.publish",
           module: "scheduling",
           module_label: "Lập lịch & Công bố",
@@ -1866,26 +2002,122 @@ export const api = {
         {
           key: "leave.read",
           module: "requests",
-          module_label: "Nghỉ phép, OT & Sự cố",
-          label: "Xem đơn nghỉ phép, OT & sự cố trong ca",
-          description: "Theo dõi danh sách đơn nghỉ kế hoạch/khẩn cấp, đề nghị OT và sự cố vận hành.",
-          endpoints: ["GET /api/v1/leave-requests", "GET /api/v1/incidents"],
+          module_label: "Nghỉ phép, OT, Điều chuyển & Sự cố",
+          label: "Xem đơn nghỉ phép trong phạm vi",
+          description: "Theo dõi danh sách đơn nghỉ kế hoạch và nghỉ khẩn cấp.",
+          endpoints: ["GET /api/v1/leave-requests"],
         },
         {
           key: "leave.decide",
           module: "requests",
-          module_label: "Nghỉ phép, OT & Sự cố",
-          label: "Phê duyệt đơn nghỉ, sự cố & đề xuất hỗ trợ",
-          description: "Duyệt/từ chối đơn nghỉ (kèm tái lập nếu trùng lịch công bố), xử lý sự cố trong ca.",
-          endpoints: ["POST /api/v1/leave-requests/{id}/decision", "PATCH /api/v1/incidents/{id}/resolve"],
+          module_label: "Nghỉ phép, OT, Điều chuyển & Sự cố",
+          label: "Phê duyệt đơn nghỉ phép",
+          description: "Duyệt/từ chối đơn nghỉ (kèm tái lập nếu trùng lịch công bố).",
+          endpoints: ["POST /api/v1/leave-requests/{id}/decision"],
+        },
+        {
+          key: "overtime.decide",
+          module: "requests",
+          module_label: "Nghỉ phép, OT, Điều chuyển & Sự cố",
+          label: "Xét duyệt đăng ký tăng ca tuần sau",
+          description: "Duyệt/từ chối đăng ký OT (kể cả đơn ngoại lệ sau hạn 23:59 Thứ Năm).",
+          endpoints: ["GET /api/v1/planning/overtime-registrations", "POST /api/v1/planning/overtime-registrations/{id}/decision"],
+        },
+        {
+          key: "transfer.read",
+          module: "requests",
+          module_label: "Nghỉ phép, OT, Điều chuyển & Sự cố",
+          label: "Xem đề xuất điều chuyển hỗ trợ",
+          description: "Theo dõi đề xuất điều chuyển chéo tổ/ca trong phạm vi tổ hoặc bộ phận.",
+          endpoints: ["GET /api/v1/transfer-proposals"],
+        },
+        {
+          key: "transfer.propose",
+          module: "requests",
+          module_label: "Nghỉ phép, OT, Điều chuyển & Sự cố",
+          label: "Tạo đề xuất điều chuyển nhân sự hỗ trợ",
+          description: "Tổ trưởng đề xuất điều chuyển nhân sự tổ mình sang hỗ trợ ca thiếu (BR05).",
+          endpoints: ["POST /api/v1/transfer-proposals"],
+        },
+        {
+          key: "transfer.decide",
+          module: "requests",
+          module_label: "Nghỉ phép, OT, Điều chuyển & Sự cố",
+          label: "Phê duyệt đề xuất điều chuyển",
+          description: "Quản lý phê duyệt hoặc từ chối đề xuất điều chuyển từ Tổ trưởng.",
+          endpoints: ["PATCH /api/v1/transfer-proposals/{id}"],
+        },
+        {
+          key: "incidents.manage",
+          module: "requests",
+          module_label: "Nghỉ phép, OT, Điều chuyển & Sự cố",
+          label: "Ghi nhận & xử lý sự cố trong ca (BR09)",
+          description: "Ghi nhận sự cố mất khả dụng khi ca đã chạy và cập nhật kết quả xử lý.",
+          endpoints: ["GET/POST /api/v1/incidents", "PATCH /api/v1/incidents/{id}/resolve"],
+        },
+        {
+          key: "attendance.read",
+          module: "attendance",
+          module_label: "Chấm công & Bảng công",
+          label: "Xem sự kiện chấm công & bảng công theo phạm vi",
+          description: "Xem dữ liệu chấm công, ngoại lệ công và giải trình theo quyền tổ/module/toàn bộ.",
+          endpoints: ["GET /api/v1/attendance/periods", "GET /api/v1/attendance/periods/{id}/entries"],
+        },
+        {
+          key: "attendance.confirm",
+          module: "attendance",
+          module_label: "Chấm công & Bảng công",
+          label: "Xác nhận hiện diện & công/OT vận hành",
+          description: "Tổ trưởng xác nhận hiện diện tổ; Trưởng ca/Quản lý xác nhận công và OT.",
+          endpoints: ["POST /api/v1/attendance/entries/{id}/confirm"],
+        },
+        {
+          key: "attendance.manage",
+          module: "attendance",
+          module_label: "Chấm công & Bảng công",
+          label: "Quản trị khuôn viên, đối soát & khóa kỳ công",
+          description: "Cấu hình geofence/QR cổng, quản lý hợp đồng, đối soát và khóa kỳ công (LOCKED).",
+          endpoints: ["PUT /api/v1/attendance/geofence", "POST /api/v1/attendance/periods/{id}/lock"],
+        },
+        {
+          key: "payroll.read",
+          module: "payroll",
+          module_label: "Bảng lương & Phiếu lương",
+          label: "Xem chính sách lương, kỳ lương & phiếu lương (Chỉ HR)",
+          description: "Cô lập nghiêm ngặt dữ liệu lương; Admin/Manager/Shift Lead/Team Lead bị chặn hoàn toàn.",
+          endpoints: ["GET /api/v1/payroll/periods", "GET /api/v1/payroll/payslips"],
+        },
+        {
+          key: "payroll.manage",
+          module: "payroll",
+          module_label: "Bảng lương & Phiếu lương",
+          label: "Quản lý điều khoản lương, tính & chốt lương tháng",
+          description: "Thiết lập điều khoản lương, chạy tính nháp, chốt kỳ lương (FINALIZED) và xác nhận trả lương (PAID).",
+          endpoints: ["POST /api/v1/payroll/compensation-terms", "POST /api/v1/payroll/runs/{id}/finalize"],
         },
         {
           key: "employee.self_service",
           module: "employee",
           module_label: "Cổng tự phục vụ Nhân viên",
           label: "Lịch cá nhân, nguyện vọng, nghỉ phép & phản hồi OT",
-          description: "Chỉ thao tác trên dữ liệu của chính mình: xem lịch đã công bố, gửi đơn nghỉ, đồng ý/từ chối OT.",
+          description: "Chỉ thao tác trên dữ liệu của chính mình: xem lịch công bố, gửi/hủy đơn nghỉ, đồng ý/từ chối OT.",
           endpoints: ["GET /api/v1/me/schedule", "POST /api/v1/overtime-requests/{id}/respond"],
+        },
+        {
+          key: "attendance.self",
+          module: "employee",
+          module_label: "Cổng tự phục vụ Nhân viên",
+          label: "Chấm công GPS/QR & gửi giải trình cá nhân",
+          description: "Quản lý đồng ý GPS (NĐ 356/2025), tự check-in/out tại xưởng và gửi đơn giải trình công.",
+          endpoints: ["POST /api/v1/attendance/me/punch", "POST /api/v1/attendance/adjustments"],
+        },
+        {
+          key: "payroll.self",
+          module: "employee",
+          module_label: "Cổng tự phục vụ Nhân viên",
+          label: "Xem ước tính công cơ bản & phiếu lương cá nhân",
+          description: "Chỉ xem phiếu lương đã chốt/đã trả và ước tính công cơ bản của chính mình.",
+          endpoints: ["GET /api/v1/payroll/me/accrual", "GET /api/v1/payroll/payslips"],
         },
       ],
       matrix: {
@@ -1948,6 +2180,9 @@ export const api = {
     rawRequest<AttendanceGate>("DELETE", `/attendance/gates/${gateId}`),
   getAttendanceGateQr: (gateId: string) =>
     rawRequest<GateQrToken>("GET", `/attendance/gates/${gateId}/qr`),
+  getGpsConsent: () => rawRequest<GpsConsentStatus>("GET", "/attendance/me/gps-consent"),
+  recordGpsConsent: (body: { granted: boolean; policy_version: string; consent_text_snapshot: string }) =>
+    rawRequest<GpsConsentStatus>("POST", "/attendance/me/gps-consent", { body }),
   myAttendanceEvents: () => rawRequest<AttendancePunchEvent[]>("GET", "/attendance/events"),
   checkAttendanceLocation: (body: {
     latitude: number;
@@ -2031,7 +2266,93 @@ export const api = {
   listPayslips: (runId?: string) =>
     rawRequest<Payslip[]>("GET", runId ? `/payroll/payslips?run_id=${encodeURIComponent(runId)}` : "/payroll/payslips"),
   myAccrual: () => rawRequest<EmployeeAccrual>("GET", "/payroll/me/accrual"),
+
+  // ---- Rule Versions (FR22) ----
+  ruleVersions: () => rawRequest<RuleVersion[]>("GET", "/rule-versions"),
+  createRuleVersion: (body: RuleVersionInput) => rawRequest<RuleVersion>("POST", "/rule-versions", { body }),
+
+  // ---- HR Employment Terms, Compensation Terms & Initial OT Balance ----
+  listEmploymentTerms: (employeeId?: string) =>
+    rawRequest<EmploymentTerm[]>(
+      "GET",
+      employeeId ? `/attendance/employment-terms?employee_id=${encodeURIComponent(employeeId)}` : "/attendance/employment-terms",
+    ),
+  createEmploymentTerm: (body: EmploymentTermInput) =>
+    rawRequest<EmploymentTerm>("POST", "/attendance/employment-terms", { body }),
+  listCompensationTerms: (employeeId?: string) =>
+    rawRequest<CompensationTerm[]>(
+      "GET",
+      employeeId ? `/payroll/compensation-terms?employee_id=${encodeURIComponent(employeeId)}` : "/payroll/compensation-terms",
+    ),
+  createCompensationTerm: (body: CompensationTermInput) =>
+    rawRequest<CompensationTerm>("POST", "/payroll/compensation-terms", { body }),
+  recordInitialOtBalance: (body: { employee_id: string; calendar_date: string; ot_minutes: number }) =>
+    rawRequest<{ message: string }>("POST", "/overtime-balances", { body }),
 };
+
+export interface RuleVersionInput {
+  min_rest_hours: number;
+  max_shifts_week: number;
+  max_hours_week: number;
+  ot_daily_limit_minutes: number;
+  ot_monthly_limit_minutes: number;
+  ot_yearly_limit_minutes: number;
+  ot_response_ttl_hours: number;
+  ot_min_lead_hours: number;
+}
+
+export interface RuleVersion extends RuleVersionInput {
+  id: string;
+  version_no: number;
+  effective_from: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface EmploymentTermInput {
+  employee_id: string;
+  contract_type: "PROBATION" | "FIXED_TERM" | "INDEFINITE" | "PART_TIME";
+  effective_from: string;
+  effective_to?: string | null;
+  standard_daily_minutes: number;
+  shift_break_minutes: number;
+  max_regular_shift_minutes: number;
+  weekly_rest_weekday: number;
+  is_paid_break: boolean;
+  dependents_count: number;
+  tax_residency: "RESIDENT" | "NON_RESIDENT";
+  social_insurance_eligible: boolean;
+  health_insurance_eligible: boolean;
+  unemployment_insurance_eligible: boolean;
+  note?: string | null;
+}
+
+export interface EmploymentTerm extends EmploymentTermInput {
+  id: string;
+  created_at: string;
+}
+
+export interface CompensationTermInput {
+  employee_id: string;
+  effective_from: string;
+  effective_to?: string | null;
+  base_monthly_salary: number | string;
+  insurance_salary_base: number | string;
+  shift_allowance: number | string;
+  meal_allowance: number | string;
+  transport_allowance: number | string;
+  other_taxable_allowance: number | string;
+  other_nontaxable_allowance: number | string;
+  currency?: string;
+  bank_account_masked?: string | null;
+  tax_code_masked?: string | null;
+  note?: string | null;
+}
+
+export interface CompensationTerm extends CompensationTermInput {
+  id: string;
+  created_at: string;
+}
 
 export interface EmployeeAccrual {
   month: string;
@@ -2098,6 +2419,7 @@ export interface TimesheetPeriodReadiness {
   pending_ot_entries_count: number;
   pending_ot_minutes: number;
   pending_adjustments_count: number;
+  unconfirmed_high_risk_count?: number;
   can_approve: boolean;
   can_lock: boolean;
   blockers: TimesheetPeriodBlocker[];
@@ -2151,6 +2473,15 @@ export interface GateQrToken {
   qr_token: string;
   window_seconds: number;
   expires_at: string;
+}
+
+export interface GpsConsentStatus {
+  purpose: string;
+  is_sensitive_data: boolean;
+  granted: boolean;
+  status: "NONE" | "GRANTED" | "WITHDRAWN";
+  policy_version: string | null;
+  recorded_at: string | null;
 }
 
 export interface GpsSamplePayload {
@@ -2220,6 +2551,9 @@ export interface AttendanceEntry {
   confirmed_by_lead_id: string | null;
   confirmed_by_lead_role?: "TEAM_LEAD" | "SHIFT_LEAD" | null;
   confirmed_by_manager_id: string | null;
+  risk_score?: number;
+  risk_level?: "LOW" | "MEDIUM" | "HIGH";
+  fraud_flags?: string[];
 }
 
 export interface TimesheetLine {

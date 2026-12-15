@@ -22,6 +22,7 @@ from app.models.payroll import (
     AttendanceEvent,
     AttendanceGate,
     AttendanceGeofence,
+    DataPrivacyConsent,
     EmploymentTerm,
     TimesheetLine,
     TimesheetPeriod,
@@ -57,6 +58,8 @@ from app.schemas.attendance import (
     GateQrTokenOut,
     GeofenceConfig,
     GeofenceOut,
+    GpsConsentAction,
+    GpsConsentStatusOut,
     LocationCheckOut,
     TimesheetPeriodAction,
     TimesheetPeriodBlocker,
@@ -505,6 +508,29 @@ class AttendanceViewModel:
             or 0
         )
 
+        high_risk_events = select(AttendanceEvent.id).where(AttendanceEvent.risk_level == "HIGH")
+        unconfirmed_high_risk_count = int(
+            self.db.scalar(
+                select(func.count(AttendanceEntry.id)).where(
+                    AttendanceEntry.period_id == period.id,
+                    AttendanceEntry.confirmed_by_manager_id.is_(None),
+                    or_(
+                        AttendanceEntry.check_in_event_id.in_(high_risk_events),
+                        AttendanceEntry.check_out_event_id.in_(high_risk_events),
+                    ),
+                )
+            )
+            or 0
+        )
+        if unconfirmed_high_risk_count > 0:
+            blockers.append(
+                TimesheetPeriodBlocker(
+                    code="ERR_UNCONFIRMED_HIGH_RISK_PUNCH",
+                    message=f"Còn {unconfirmed_high_risk_count} ca chấm công có rủi ro GPS mức HIGH chờ Quản lý xác nhận.",
+                    count=unconfirmed_high_risk_count,
+                )
+            )
+
         return TimesheetPeriodReadinessOut(
             period_id=period.id,
             status=period.status,
@@ -514,6 +540,7 @@ class AttendanceViewModel:
             pending_ot_entries_count=pending_ot_entries,
             pending_ot_minutes=pending_ot_mins,
             pending_adjustments_count=pending_adjustments_count,
+            unconfirmed_high_risk_count=unconfirmed_high_risk_count,
             can_approve=(period.status == "REVIEW" and len(blockers) == 0),
             can_lock=(period.status == "APPROVED" and len(blockers) == 0),
             blockers=blockers,
@@ -568,6 +595,23 @@ class AttendanceViewModel:
             raise BusinessRuleError(
                 "ERR_UNCONFIRMED_OT",
                 "Còn giờ tăng ca thực tế chờ Quản lý xác nhận; không thể duyệt hoặc khóa bảng công.",
+            )
+
+        high_risk_events = select(AttendanceEvent.id).where(AttendanceEvent.risk_level == "HIGH")
+        unconfirmed_high_risk = self.db.scalar(
+            select(AttendanceEntry.id).where(
+                AttendanceEntry.period_id == period.id,
+                AttendanceEntry.confirmed_by_manager_id.is_(None),
+                or_(
+                    AttendanceEntry.check_in_event_id.in_(high_risk_events),
+                    AttendanceEntry.check_out_event_id.in_(high_risk_events),
+                ),
+            ).limit(1)
+        )
+        if unconfirmed_high_risk is not None:
+            raise BusinessRuleError(
+                "ERR_UNCONFIRMED_HIGH_RISK_PUNCH",
+                "Còn lượt chấm công có cảnh báo rủi ro GPS mức HIGH chưa được Quản lý xác nhận; không thể duyệt hoặc khóa bảng công.",
             )
 
     def get_geofence(self, actor: User) -> AttendanceGeofence | None:
@@ -823,10 +867,85 @@ class AttendanceViewModel:
             message=msg,
         )
 
+    def get_gps_consent(self, actor: User) -> GpsConsentStatusOut:
+        latest = self.db.scalar(
+            select(DataPrivacyConsent)
+            .where(
+                DataPrivacyConsent.user_id == actor.id,
+                DataPrivacyConsent.purpose == "ATTENDANCE_GPS_LOCATION",
+            )
+            .order_by(DataPrivacyConsent.created_at.desc())
+            .limit(1)
+        )
+        if latest is None:
+            return GpsConsentStatusOut(granted=False, status="NONE")
+        return GpsConsentStatusOut(
+            granted=latest.status == "GRANTED",
+            status="GRANTED" if latest.status == "GRANTED" else "WITHDRAWN",
+            policy_version=latest.policy_version,
+            recorded_at=latest.created_at,
+        )
+
+    def record_gps_consent(
+        self, actor: User, payload: GpsConsentAction, meta: RequestMeta | None = None
+    ) -> GpsConsentStatusOut:
+        status_val = "GRANTED" if payload.granted else "WITHDRAWN"
+        row = DataPrivacyConsent(
+            user_id=actor.id,
+            purpose="ATTENDANCE_GPS_LOCATION",
+            is_sensitive_data=True,
+            policy_version=payload.policy_version.strip(),
+            status=status_val,
+            consent_text_snapshot=payload.consent_text_snapshot.strip(),
+            ip_address=meta.ip_address if meta else None,
+            user_agent=(meta.user_agent or "")[:240] if meta else None,
+            created_at=now_utc(),
+        )
+        self.db.add(row)
+        self.db.flush()
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.ATTENDANCE,
+                action="GPS_CONSENT_" + status_val,
+                entity_type="data_privacy_consent",
+                entity_id=row.id,
+                after_state={
+                    "purpose": row.purpose,
+                    "is_sensitive_data": True,
+                    "policy_version": row.policy_version,
+                    "status": status_val,
+                },
+            )
+        )
+        self.db.commit()
+        self.db.refresh(row)
+        return GpsConsentStatusOut(
+            granted=status_val == "GRANTED",
+            status="GRANTED" if status_val == "GRANTED" else "WITHDRAWN",
+            policy_version=row.policy_version,
+            recorded_at=row.created_at,
+        )
+
     def punch(self, actor: User, payload: EmployeePunch, meta: RequestMeta | None = None) -> AttendanceEvent:
         emp = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
         if not emp or emp.status != EmployeeStatus.ACTIVE:
             raise ForbiddenError("Tài khoản chưa liên kết nhân viên đang làm việc.")
+
+        latest_consent = self.db.scalar(
+            select(DataPrivacyConsent)
+            .where(
+                DataPrivacyConsent.user_id == actor.id,
+                DataPrivacyConsent.purpose == "ATTENDANCE_GPS_LOCATION",
+            )
+            .order_by(DataPrivacyConsent.created_at.desc())
+            .limit(1)
+        )
+        if latest_consent is not None and latest_consent.status == "WITHDRAWN":
+            raise BusinessRuleError(
+                "ERR_GPS_CONSENT_WITHDRAWN",
+                "Bạn đã rút lại sự đồng ý xử lý dữ liệu vị trí (dữ liệu cá nhân nhạy cảm). Hãy cấp lại đồng ý hoặc gửi giải trình chấm công.",
+            )
 
         # Idempotent retry replay (#18) — check before rate limit so legitimate retries succeed
         if payload.idempotency_key:
@@ -841,6 +960,23 @@ class AttendanceViewModel:
 
         _enforce_punch_rate_limit(actor.id)
         self.db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:employee_key))"), {"employee_key": str(emp.id)})
+        # Multi-worker safe rate limit backed by PostgreSQL under the employee advisory lock
+        recent_db_punches = int(
+            self.db.scalar(
+                select(func.count(AttendanceEvent.id)).where(
+                    AttendanceEvent.employee_id == emp.id,
+                    AttendanceEvent.source == "EMPLOYEE_GEOFENCE",
+                    AttendanceEvent.occurred_at >= now_utc() - timedelta(seconds=PUNCH_RATE_LIMIT_WINDOW_SEC),
+                )
+            )
+            or 0
+        )
+        if recent_db_punches >= PUNCH_RATE_LIMIT_MAX:
+            raise BusinessRuleError(
+                "ERR_RATE_LIMITED",
+                "Bạn thao tác chấm công quá nhanh. Vui lòng chờ 1 phút rồi thử lại.",
+                status_code=429,
+            )
 
         fence = self.get_geofence(actor)
         if not fence:
@@ -1680,7 +1816,44 @@ class AttendanceViewModel:
             AttendanceEntry,
             AttendanceEntry.work_date,
         )
-        return list(self.db.scalars(query.order_by(AttendanceEntry.work_date.asc())))
+        entries = list(self.db.scalars(query.order_by(AttendanceEntry.work_date.asc())))
+        event_ids = {
+            eid
+            for e in entries
+            for eid in (e.check_in_event_id, e.check_out_event_id)
+            if eid is not None
+        }
+        risk_by_event: dict[UUID, tuple[int, str, list[str]]] = {}
+        if event_ids:
+            rows = self.db.execute(
+                select(
+                    AttendanceEvent.id,
+                    AttendanceEvent.risk_score,
+                    AttendanceEvent.risk_level,
+                    AttendanceEvent.fraud_flags,
+                ).where(AttendanceEvent.id.in_(event_ids))
+            ).all()
+            for eid, r_score, r_level, r_flags in rows:
+                risk_by_event[eid] = (int(r_score or 0), str(r_level or "LOW"), list(r_flags or []))
+        level_rank = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
+        for e in entries:
+            max_score = 0
+            max_level = "LOW"
+            flags: list[str] = []
+            for eid in (e.check_in_event_id, e.check_out_event_id):
+                if eid in risk_by_event:
+                    sc, lv, fl = risk_by_event[eid]
+                    if sc > max_score:
+                        max_score = sc
+                    if level_rank.get(lv, 0) > level_rank.get(max_level, 0):
+                        max_level = lv
+                    for f in fl:
+                        if f not in flags:
+                            flags.append(f)
+            e.risk_score = max_score  # type: ignore[attr-defined]
+            e.risk_level = max_level  # type: ignore[attr-defined]
+            e.fraud_flags = flags  # type: ignore[attr-defined]
+        return entries
 
     def list_lines(self, actor: User, period_id: UUID) -> list[TimesheetLine]:
         if actor.role not in {UserRole.HR, UserRole.MANAGER, UserRole.EMPLOYEE}:

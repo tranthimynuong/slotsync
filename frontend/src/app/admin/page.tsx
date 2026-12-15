@@ -284,12 +284,14 @@ function AdminConsoleContent() {
 
               <div className="kpi-card">
                 <div className="kpi-label">
-                  <span>Admin & Quản lý ca</span>
+                  <span>Admin, Quản lý & Trưởng ca</span>
                   <Badge tone="dark">{summary.admins} Admin</Badge>
                 </div>
                 <div className="kpi-bottom">
-                  <span className="kpi-value">{summary.admins + summary.managers}</span>
-                  <span className="kpi-meta">{summary.managers} Quản lý ca</span>
+                  <span className="kpi-value">{summary.admins + summary.managers + summary.shift_leads}</span>
+                  <span className="kpi-meta">
+                    {summary.managers} Quản lý · {summary.shift_leads} Trưởng ca
+                  </span>
                 </div>
               </div>
 
@@ -356,8 +358,9 @@ function AdminConsoleContent() {
                   <select className="input" value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
                     <option value="employee">Nhân viên (Employee)</option>
                     <option value="team_lead">Tổ trưởng (Team Lead)</option>
+                    <option value="shift_lead">Trưởng ca (Shift Lead)</option>
                     <option value="hr">Nhân sự (HR)</option>
-                    <option value="manager">Quản lý ca (Manager)</option>
+                    <option value="manager">Quản lý bộ phận (Manager)</option>
                     <option value="admin">Quản trị viên (Admin)</option>
                   </select>
                 </label>
@@ -391,7 +394,8 @@ function AdminConsoleContent() {
                 <select className="input" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
                   <option value="">Tất cả vai trò</option>
                   <option value="admin">Admin</option>
-                  <option value="manager">Quản lý ca</option>
+                  <option value="manager">Quản lý bộ phận</option>
+                  <option value="shift_lead">Trưởng ca</option>
                   <option value="team_lead">Tổ trưởng</option>
                   <option value="hr">Nhân sự (HR)</option>
                   <option value="employee">Nhân viên</option>
@@ -447,7 +451,8 @@ function AdminConsoleContent() {
                               onChange={(e) => handleRoleChange(u, e.target.value as Role)}
                             >
                               <option value="admin">Admin</option>
-                              <option value="manager">Quản lý ca</option>
+                              <option value="manager">Quản lý bộ phận</option>
+                              <option value="shift_lead">Trưởng ca</option>
                               <option value="team_lead">Tổ trưởng</option>
                               <option value="hr">Nhân sự (HR)</option>
                               <option value="employee">Nhân viên</option>

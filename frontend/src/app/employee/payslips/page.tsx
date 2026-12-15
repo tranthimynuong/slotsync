@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { Printer, RefreshCw } from "lucide-react";
 import { api, type Payslip } from "@/lib/api";
 import { Badge, EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/ui";
 
@@ -38,7 +38,12 @@ export default function EmployeePayslipsPage() {
           <div className="page-eyebrow">Thu nhập cá nhân</div>
           <h1 className="page-title">Phiếu lương của tôi</h1>
         </div>
-        <div className="page-actions">
+        <div className="page-actions no-print">
+          {items.length > 0 && (
+            <button type="button" className="btn btn--primary btn--sm" onClick={() => window.print()}>
+              <Printer size={14} /> In / Lưu PDF
+            </button>
+          )}
           <button type="button" className="btn btn--secondary btn--sm" onClick={load}>
             <RefreshCw size={14} /> Làm mới
           </button>

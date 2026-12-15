@@ -25,6 +25,8 @@ from app.schemas.attendance import (
     GateQrTokenOut,
     GeofenceConfig,
     GeofenceOut,
+    GpsConsentAction,
+    GpsConsentStatusOut,
     LocationCheckOut,
     TimesheetLineOut,
     TimesheetPeriodAction,
@@ -86,6 +88,24 @@ def get_attendance_gate_qr(
     db: DbDep,
 ):
     return AttendanceViewModel(db).get_gate_qr(actor, gate_id)
+
+
+@router.get("/me/gps-consent", response_model=GpsConsentStatusOut)
+def get_employee_gps_consent(
+    actor: Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))],
+    db: DbDep,
+):
+    return AttendanceViewModel(db).get_gps_consent(actor)
+
+
+@router.post("/me/gps-consent", response_model=GpsConsentStatusOut, status_code=status.HTTP_201_CREATED)
+def record_employee_gps_consent(
+    payload: GpsConsentAction,
+    actor: Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))],
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return AttendanceViewModel(db).record_gps_consent(actor, payload, meta)
 
 
 @router.post("/me/location-check", response_model=LocationCheckOut)

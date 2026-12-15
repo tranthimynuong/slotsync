@@ -3,7 +3,7 @@
 
 export type Role = "admin" | "manager" | "shift_lead" | "team_lead" | "hr" | "employee";
 export type ShiftType = "day" | "night";
-export type LeaveStatus = "pending" | "approved" | "rejected";
+export type LeaveStatus = "pending" | "approved" | "rejected" | "cancelled";
 export type ConsentStatus = "not_required" | "not_requested" | "pending" | "approved" | "rejected";
 export type SolverStatus = "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "RUNNING";
 
@@ -158,6 +158,7 @@ export interface ScheduleVersion {
 export interface DraftSummary {
   id: string;
   week_start: string;
+  status?: "DRAFT" | "OPTIMIZING" | "REVIEW" | "PUBLISHED" | "SUPERSEDED" | "ARCHIVED";
   revision: number;
   base_version_id: string | null;
   leave_request_id: string | null;
@@ -171,6 +172,7 @@ export interface DraftSummary {
 export interface Draft {
   id: string;
   week_start: string;
+  status?: "DRAFT" | "OPTIMIZING" | "REVIEW" | "PUBLISHED" | "SUPERSEDED" | "ARCHIVED";
   revision: number;
   base_version_id: string | null;
   leave_request_id: string | null;
@@ -302,6 +304,7 @@ export interface PublishResult {
 export interface MyShift {
   shift: Shift;
   preferred: boolean;
+  preference_type?: "PREFER" | "AVOID" | null;
 }
 
 export interface MyAssignment {
@@ -367,6 +370,7 @@ export interface AdminSummary {
   inactive_users: number;
   admins: number;
   managers: number;
+  shift_leads: number;
   team_leads: number;
   hrs: number;
   employees: number;

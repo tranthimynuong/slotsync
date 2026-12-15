@@ -53,8 +53,9 @@ class BusinessRuleError(AppError):
         code: str,
         message: str,
         details: list[dict[str, Any]] | dict[str, Any] | None = None,
+        status_code: int = status.HTTP_422_UNPROCESSABLE_CONTENT,
     ) -> None:
-        super().__init__(code, message, status.HTTP_422_UNPROCESSABLE_ENTITY, details)
+        super().__init__(code, message, status_code, details)
 
 
 def register_error_handlers(app: FastAPI) -> None:
@@ -77,7 +78,7 @@ def register_error_handlers(app: FastAPI) -> None:
         exc: RequestValidationError,
     ) -> JSONResponse:
         return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content={
                 "error": {
                     "code": "ERR_VALIDATION",

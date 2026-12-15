@@ -30,6 +30,7 @@ from app.schemas.attendance import (
     EmployeePunch,
     GeofenceConfig,
     GeofenceOut,
+    GpsConsentAction,
 )
 from app.viewmodels.attendance_vm import AttendanceViewModel, reset_punch_rate_limiter
 
@@ -158,6 +159,15 @@ def test_cidr_matching_and_risk_scoring() -> None:
     assert {"EXACT_COORD_REPLAY", "SAMPLE_STATIC_FREEZE", "SHARED_DEVICE", "OFF_NETWORK"} <= set(high.flags)
 
 
+def test_production_rejects_default_jwt_secret() -> None:
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(app_env="production", jwt_secret_key="dev-only-secret-key-change-in-production-32chars")
+
+
 # ---- PostgreSQL Integration Tests (rolled back cleanly) ----
 
 engine = maintenance_session_factory().kw["bind"]
@@ -203,6 +213,7 @@ def db_ctx():
             reset_punch_rate_limiter()
 
 
+@pytest.mark.integration
 def test_employee_geofence_hides_coordinates_and_enforces_qr_and_buddy_punch(db_ctx) -> None:
     db, hr, emp1_u, emp2_u, _emp1, _emp2 = db_ctx
     vm = AttendanceViewModel(db)
@@ -291,3 +302,40 @@ def test_employee_geofence_hides_coordinates_and_enforces_qr_and_buddy_punch(db_
     assert "SHARED_DEVICE" in ev2.fraud_flags
     assert ev2.risk_score >= 55
     assert ev2.risk_level in {"MEDIUM", "HIGH"}
+
+    # 6. Privacy consent lifecycle (Law 91/2025 Art. 9-10 & Decree 356/2025 Art. 6)
+    status_grant = vm.record_gps_consent(
+        emp1_u,
+        GpsConsentAction(
+            granted=True,
+            policy_version="2026-12-v1",
+            consent_text_snapshot="Dong y xu ly du lieu vi tri nhay cam tai xuong.",
+        ),
+        meta=on_net_meta,
+    )
+    assert status_grant.granted is True and status_grant.status == "GRANTED"
+
+    status_withdraw = vm.record_gps_consent(
+        emp1_u,
+        GpsConsentAction(
+            granted=False,
+            policy_version="2026-12-v1",
+            consent_text_snapshot="Rut lai dong y xu ly du lieu vi tri GPS.",
+        ),
+        meta=on_net_meta,
+    )
+    assert status_withdraw.granted is False and status_withdraw.status == "WITHDRAWN"
+
+    with pytest.raises(BusinessRuleError) as exc_consent:
+        vm.punch(
+            emp1_u,
+            EmployeePunch(
+                event_type="CHECK_OUT",
+                latitude=10.77691,
+                longitude=106.70091,
+                accuracy_m=18.0,
+                qr_token=qr.qr_token,
+            ),
+            meta=on_net_meta,
+        )
+    assert exc_consent.value.code == "ERR_GPS_CONSENT_WITHDRAWN"

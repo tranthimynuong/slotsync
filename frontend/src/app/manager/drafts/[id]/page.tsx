@@ -63,6 +63,7 @@ export default function DraftDetailPage() {
   const [rejectedCandidates, setRejectedCandidates] = useState<{ employee_id: string; reasons: string[] }[]>([]);
 
   const [view, setView] = useState<"assignments" | "diff" | "validate">("assignments");
+  const [algorithm, setAlgorithm] = useState<"CP_SAT" | "GREEDY">("CP_SAT");
   const [onlyChangedOrShort, setOnlyChangedOrShort] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -123,20 +124,42 @@ export default function DraftDetailPage() {
     setOptimizing(true);
     setPublishBlock(null);
     try {
-      const res = await api.optimizeDraft(draft.id, draft.revision);
+      const res = await api.optimizeDraft(draft.id, draft.revision, algorithm);
       if (res.draft) {
         setDraft(res.draft);
         const v = await api.validateDraft(res.draft.id, res.draft.revision);
         setValidation(v);
       }
       setRejectedCandidates(res.rejected_candidates ?? []);
-      toast(`Tối ưu hoàn tất: ${res.solver_status} (${(res.elapsed_ms / 1000).toFixed(2)}s)`, "success");
+      toast(
+        `Tối ưu (${algorithm === "GREEDY" ? "Greedy" : "CP-SAT"}) hoàn tất: ${res.solver_status} (${(res.elapsed_ms / 1000).toFixed(2)}s)`,
+        "success",
+      );
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : (e as Error).message;
       setPublishBlock({ code: e instanceof ApiError ? e.code : "ERROR", message: msg });
       toast(msg, "error");
     } finally {
       setOptimizing(false);
+    }
+  };
+
+  const handleSubmitReview = async () => {
+    if (!draft) return;
+    setBusy(true);
+    setPublishBlock(null);
+    try {
+      const updated = await api.submitDraftReview(draft.id, draft.revision);
+      setDraft(updated);
+      const v = await api.validateDraft(updated.id, updated.revision);
+      setValidation(v);
+      toast("Đã chuyển bản nháp sang trạng thái Chờ duyệt (REVIEW) để Quản lý rà soát và công bố.", "success");
+    } catch (e) {
+      const msg = e instanceof ApiError ? e.message : (e as Error).message;
+      setPublishBlock({ code: e instanceof ApiError ? e.code : "ERROR", message: msg });
+      toast(msg, "error");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -318,6 +341,14 @@ export default function DraftDetailPage() {
             <span className="mono">{draft.id}</span>
             <span>·</span>
             <span>Revision {draft.revision}</span>
+            {draft.status && (
+              <>
+                <span>·</span>
+                <Badge tone={draft.status === "REVIEW" ? "accent" : "neutral"}>
+                  {draft.status === "REVIEW" ? "Chờ duyệt (REVIEW)" : "Bản nháp (DRAFT)"}
+                </Badge>
+              </>
+            )}
           </div>
           <h1 className="page-title">
             {draft.leave_request_id ? "Tái lập lịch thay thế" : "Lập lịch tuần"} · {weekLabel(draft.week_start)}
@@ -331,12 +362,33 @@ export default function DraftDetailPage() {
           <button type="button" className="btn btn--secondary btn--sm" disabled={busy || optimizing} onClick={load}>
             <RefreshCw size={14} /> Tải lại
           </button>
+          <select
+            className="select"
+            aria-label="Thuật toán tối ưu"
+            style={{ width: "auto", minWidth: 105, minHeight: 34, padding: "0 10px", fontSize: 13 }}
+            value={algorithm}
+            disabled={busy || optimizing}
+            onChange={(e) => setAlgorithm(e.target.value as "CP_SAT" | "GREEDY")}
+          >
+            <option value="CP_SAT">CP-SAT</option>
+            <option value="GREEDY">Greedy</option>
+          </select>
           <button type="button" className="btn btn--secondary btn--sm" disabled={busy || optimizing || draft.stale} onClick={handleOptimize}>
             <Sparkles size={14} /> {optimizing ? "Đang tính toán..." : draft.solver ? "Chạy tối ưu lại" : "Chạy tối ưu"}
           </button>
           <button type="button" className="btn btn--secondary btn--sm" disabled={busy || optimizing} onClick={handleValidate}>
             <ShieldCheck size={14} /> Kiểm tra bản nháp
           </button>
+          {hasPermission(user, "schedule.review") && draft.status === "DRAFT" && (
+            <button
+              type="button"
+              className="btn btn--dark btn--sm"
+              disabled={busy || optimizing || draft.stale}
+              onClick={handleSubmitReview}
+            >
+              <Send size={14} /> Gửi duyệt
+            </button>
+          )}
           {hasPermission(user, "schedule.publish") && (
             <button
               type="button"

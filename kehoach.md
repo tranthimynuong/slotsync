@@ -590,6 +590,21 @@ Luồng nguồn dữ liệu chính duy nhất: **Lịch vận hành Năm theo Mo
 
 **Căn cứ nghiên cứu (tra cứu 02/12/2026):** [Bộ luật Lao động 2019, văn bản hợp nhất 18/VBHN-VPQH](https://vanban.chinhphu.vn/?docid=217002&pageid=27160) (Điều 94, 96, 98, 104–113); [Nghị định 145/2020/NĐ-CP](https://vanban.chinhphu.vn/?docid=201967&pageid=27160) (Điều 55–57); [BHXH Việt Nam về tỷ lệ đóng](https://baohiemxahoi.gov.vn/tintuc/Pages/chinh-sach-ho-tro-nguoi-lao-dong-tu-quy-bhtn.aspx?CateID=0&ItemID=24900); [Luật Việc làm 2025 về BHTN](https://baohiemxahoi.gov.vn/tintuc/Pages/hoat-dong-bhxh-viet-nam.aspx?CateID=0&ItemID=25520&OtItem=date); [Luật Thuế TNCN 109/2025/QH15](https://congbao.chinhphu.vn/van-ban/luat-so-109-2025-qh15-468671.htm); [mức giảm trừ gia cảnh 2026](https://xaydungchinhsach.chinhphu.vn/quy-dinh-giam-tru-gia-canh-trong-thue-thu-nhap-ca-nhan-119260327071750084.htm). Trước khi vận hành trả lương thật, HR/C&B cần xác nhận quy chế nội bộ và chính sách hiệu lực tại kỳ tính.
 
+### 3.7.5. Tuân thủ pháp luật Việt Nam về Bảo vệ dữ liệu cá nhân, An ninh mạng & Giao dịch điện tử
+
+Rà soát theo khung **Luật Bảo vệ dữ liệu cá nhân số 91/2025/QH15** (hiệu lực 01/01/2026), **Nghị định 356/2025/NĐ-CP** (thay thế NĐ 13/2023 đã hết hiệu lực), **Luật An ninh mạng số 116/2025/QH15** (hiệu lực 01/07/2026), **Nghị định 333/2026/NĐ-CP** và **Luật Giao dịch điện tử số 20/2023/QH15**:
+
+* **Minh bạch & phân loại dữ liệu cá nhân nhạy cảm:** cung cấp trang công khai `/privacy` (gắn liên kết tại màn hình đăng nhập và màn hình chấm công), phân biệt rõ dữ liệu cơ bản (hồ sơ ca, kỹ năng) với **dữ liệu cá nhân nhạy cảm** theo Điều 4 NĐ 356/2025/NĐ-CP gồm: dữ liệu vị trí chấm công GPS (không lưu tọa độ thô, chỉ lưu `coord_hash`), thông tin lương/tài khoản ngân hàng và thông tin xác thực điện tử (mật khẩu băm Argon2).
+* **Sự đồng ý kiểm chứng được & quyền rút lại đồng ý:** trước khi sử dụng chấm công GPS, nhân viên được thông báo rõ đây là dữ liệu cá nhân nhạy cảm (khoản 4 Điều 6 NĐ 356/2025), tự nguyện đánh dấu ô **không tích sẵn** (khoản 3 Điều 6 NĐ 356/2025, Điều 9 Luật 91/2025). Hệ thống lưu bằng chứng đồng ý bất biến tại bảng `slotsync.data_privacy_consents` (bật RLS; lưu `user_id`, thời điểm, `policy_version`, `consent_text_snapshot`, `ip_address`) thông qua API `GET/POST /api/v1/attendance/me/gps-consent`. Nhân viên có thể **rút lại đồng ý** bất cứ lúc nào (Điều 10 Luật 91/2025); khi đã rút đồng ý, backend chặn chấm công GPS (`ERR_GPS_CONSENT_WITHDRAWN`) và nhân viên vẫn sử dụng được luồng giải trình chấm công.
+* **Thời hạn giải quyết quyền của chủ thể dữ liệu (Điều 4 Luật 91/2025 & Điều 5 NĐ 356/2025):** phản hồi/hướng dẫn trong **02 ngày làm việc**; xem/chỉnh sửa/cung cấp trong **10 ngày** (15 ngày nếu cần bên thứ ba); rút đồng ý/hạn chế/phản đối trong **15 ngày** (20 ngày nếu cần bên thứ ba); xóa dữ liệu trong **20 ngày** (30 ngày nếu cần bên thứ ba).
+* **Lưu trữ đám mây & ứng phó sự cố 72 giờ:**
+  * Lưu trữ dữ liệu **người lao động của chính tổ chức** trên điện toán đám mây thuộc trường hợp miễn lập hồ sơ chuyển dữ liệu xuyên biên giới theo khoản 6 Điều 20 Luật 91/2025/QH15 (nếu mở rộng xử lý dữ liệu khách hàng bên ngoài phải lập hồ sơ theo khoản 2 Điều 20).
+  * Quy trình ứng phó vi phạm bảo vệ dữ liệu: thông báo cơ quan chuyên trách (Bộ Công an) chậm nhất **72 giờ** kể từ khi phát hiện (khoản 1 Điều 23 Luật 91/2025, Mẫu 08 theo khoản 2 Điều 28 NĐ 356/2025); riêng sự cố liên quan **dữ liệu vị trí** phải thông báo đồng thời cho người lao động bị ảnh hưởng trong vòng **72 giờ** (điểm a khoản 1 Điều 29 NĐ 356/2025).
+  * Nhật ký hệ thống (`audit_logs`) duy trì tối thiểu **12 tháng** (tham chiếu Điều 20 khoản 3 NĐ 333/2026) và sẵn sàng phối hợp xử lý sự cố an ninh mạng (Điều 40–41 Luật 116/2025).
+* **Ranh giới giao dịch điện tử (Luật 20/2023/QH15 & NĐ 23/2025/NĐ-CP):** bản ghi `employment_terms` chỉ là tham số tính công/lương nội bộ, **không thay thế hợp đồng lao động điện tử có chữ ký số**; các bước xác nhận OT, giải trình công và khóa kỳ công đều lưu thông điệp dữ liệu + người duyệt + thời điểm làm chứng cứ đối soát.
+* **Không gắn mã theo dõi quảng cáo:** hệ thống không tích hợp Google Analytics, Facebook Pixel hay SDK quảng cáo bên thứ ba.
+
+
 
 ---
 

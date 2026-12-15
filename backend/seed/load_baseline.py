@@ -74,7 +74,7 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
     with maintenance_session_factory()() as db:
         if year_2026 or year_2027:
             migration = db.scalar(text("SELECT version_num FROM public.alembic_version LIMIT 1"))
-            if migration != "0010_rls_personal_side_effects":
+            if not migration or migration[:4] < "0010":
                 raise RuntimeError("Apply the latest Alembic migration before seeding annual schedules and attendance.")
         if year_2026:
             demo_codes = {f"NV{index:03d}" for index in range(1, 31)}
@@ -132,7 +132,25 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
         teams_by_code["TEAM_A"].lead_user_id = users_by_email["team_lead@slotsync.vn"].id
 
         shift_lead_user = users_by_email["shift_lead@slotsync.vn"]
-        for mod in db.scalars(select(Module).where(Module.is_active.is_(True))).all():
+        default_modules_spec = [
+            ("MOD_FAB", "Phân xưởng Sản xuất Chính"),
+            ("MOD_TEST", "Phân xưởng Kiểm định & Đóng gói"),
+        ]
+        active_modules = list(db.scalars(select(Module).where(Module.is_active.is_(True)).order_by(Module.code)).all())
+        if len(active_modules) < 2:
+            existing_codes = {m.code for m in active_modules}
+            for m_code, m_name in default_modules_spec:
+                if m_code not in existing_codes and len(active_modules) < 2:
+                    m = Module(
+                        code=m_code,
+                        name=m_name,
+                        is_active=True,
+                        shift_lead_user_id=shift_lead_user.id,
+                    )
+                    db.add(m)
+                    db.flush()
+                    active_modules.append(m)
+        for mod in active_modules:
             if mod.shift_lead_user_id is None:
                 mod.shift_lead_user_id = shift_lead_user.id
 
@@ -223,6 +241,21 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
         if len(all_emps) != 30:
             raise RuntimeError("The 30 demo employees are incomplete; review baseline employee records.")
         for idx, emp in enumerate(all_emps):
+            for mod in active_modules:
+                has_mod = db.scalar(
+                    select(EmployeeModule.employee_id).where(
+                        EmployeeModule.employee_id == emp.id,
+                        EmployeeModule.module_id == mod.id,
+                    ).limit(1)
+                )
+                if not has_mod:
+                    db.add(
+                        EmployeeModule(
+                            employee_id=emp.id,
+                            module_id=mod.id,
+                            valid_from=date(2025, 12, 1),
+                        )
+                    )
             has_emp_term = db.scalar(select(EmploymentTerm.id).where(EmploymentTerm.employee_id == emp.id))
             if not has_emp_term:
                 db.add(

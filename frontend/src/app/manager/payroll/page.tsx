@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Calculator, CheckCircle2, CreditCard, Plus, RefreshCw } from "lucide-react";
+import { Calculator, CheckCircle2, CreditCard, Download, Plus, RefreshCw } from "lucide-react";
 import {
   api,
   type PayrollPeriod,
@@ -11,6 +11,7 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { Employee } from "@/lib/types";
+import { downloadCsv } from "@/lib/exportUtils";
 import { Badge, EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/ui";
 
 function fmtVnd(value: string | number): string {
@@ -166,6 +167,28 @@ export default function ManagerPayrollPage() {
           <button type="button" className="btn btn--secondary btn--sm" onClick={load}>
             <RefreshCw size={14} /> Làm mới
           </button>
+          {selectedPeriod && payslips.length > 0 && (
+            <button
+              type="button"
+              className="btn btn--secondary btn--sm"
+              onClick={() =>
+                downloadCsv(
+                  `bang-luong-${selectedPeriod.period_month.slice(0, 7)}.csv`,
+                  ["Nhân viên", "Tổng thu nhập (VND)", "BH NLĐ (VND)", "Thuế TNCN (VND)", "Thực lĩnh (VND)", "Trạng thái"],
+                  payslips.map((ps) => [
+                    empName(ps.employee_id),
+                    Math.round(Number(ps.gross_income)),
+                    Math.round(Number(ps.employee_insurance_total)),
+                    Math.round(Number(ps.pit_amount)),
+                    Math.round(Number(ps.net_pay)),
+                    ps.status,
+                  ]),
+                )
+              }
+            >
+              <Download size={14} /> Xuất CSV
+            </button>
+          )}
         </div>
       </div>
 

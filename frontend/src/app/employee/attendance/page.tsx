@@ -1,13 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, MapPin, QrCode, RefreshCw, Send, ShieldAlert, Wifi } from "lucide-react";
+import Link from "next/link";
+import { AlertTriangle, Camera, MapPin, QrCode, RefreshCw, Send, ShieldAlert, Wifi, X } from "lucide-react";
 import {
   api,
   type AttendanceAdjustment,
   type AttendanceEntry,
   type AttendanceGeofence,
   type AttendancePunchEvent,
+  type GpsConsentStatus,
   type GpsSamplePayload,
   type LocationCheckResult,
   type TimesheetLine,
@@ -34,6 +36,9 @@ const ADJUSTMENT_STATUS_LABEL: Record<AttendanceAdjustment["status"], string> = 
 const LOCATION_SAMPLE_WINDOW_MS = 10_000;
 const LOCATION_MAX_AGE_MS = 15_000;
 const DEVICE_ID_STORAGE_KEY = "slotsync_device_id";
+const GPS_POLICY_VERSION = "2026-12-v1";
+const GPS_CONSENT_TEXT =
+  "Tôi đã đọc Chính sách bảo vệ dữ liệu cá nhân và đồng ý cho SlotSync thu thập, đối chiếu dữ liệu vị trí GPS (dữ liệu cá nhân nhạy cảm theo Điều 4 Nghị định 356/2025/NĐ-CP) tại thời điểm tôi bấm Chấm vào/Chấm ra nhằm xác thực sự hiện diện tại khuôn viên xưởng. Hệ thống không lưu tọa độ GPS thô mà chỉ lưu khoảng cách, sai số và mã băm một chiều (coord_hash). Tôi hiểu mình có thể rút lại sự đồng ý bất cứ lúc nào.";
 
 function getOrCreateDeviceId(): string {
   try {
@@ -157,22 +162,102 @@ export default function EmployeeAttendancePage() {
   const [locationError, setLocationError] = useState<string | null>(null);
   const [locationCheck, setLocationCheck] = useState<LocationCheckResult | null>(null);
   const [qrToken, setQrToken] = useState("");
+  const [gpsConsent, setGpsConsent] = useState<GpsConsentStatus | null>(null);
+  const [consentChecked, setConsentChecked] = useState(false);
+  const [consentBusy, setConsentBusy] = useState(false);
+  const [scanningQr, setScanningQr] = useState(false);
+  const qrVideoRef = useRef<HTMLVideoElement | null>(null);
+  const qrStreamRef = useRef<MediaStream | null>(null);
   const locationRequest = useRef<AbortController | null>(null);
 
-  useEffect(() => () => locationRequest.current?.abort(), []);
+  const stopQrCamera = useCallback(() => {
+    if (qrStreamRef.current) {
+      qrStreamRef.current.getTracks().forEach((t) => t.stop());
+      qrStreamRef.current = null;
+    }
+    setScanningQr(false);
+  }, []);
+
+  useEffect(() => () => {
+    locationRequest.current?.abort();
+    stopQrCamera();
+  }, [stopQrCamera]);
+
+  const startQrCamera = async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      toast("Trình duyệt chưa hỗ trợ truy cập camera; vui lòng nhập/dán mã QR cổng.", "info");
+      return;
+    }
+    const Detector = (
+      window as unknown as {
+        BarcodeDetector?: new (opts: { formats: string[] }) => { detect: (src: HTMLVideoElement) => Promise<{ rawValue?: string }[]> };
+      }
+    ).BarcodeDetector;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+      qrStreamRef.current = stream;
+      setScanningQr(true);
+      const nativeDetector = Detector ? new Detector({ formats: ["qr_code"] }) : null;
+      const jsQrFn = nativeDetector ? null : (await import("jsqr")).default;
+      const canvas = nativeDetector ? null : document.createElement("canvas");
+      const ctx = canvas ? canvas.getContext("2d", { willReadFrequently: true }) : null;
+
+      window.setTimeout(() => {
+        if (qrVideoRef.current) {
+          qrVideoRef.current.srcObject = stream;
+          void qrVideoRef.current.play();
+        }
+      }, 60);
+
+      const poll = async () => {
+        if (!qrStreamRef.current) return;
+        const video = qrVideoRef.current;
+        if (video && video.readyState >= 2 && video.videoWidth > 0) {
+          try {
+            let value = "";
+            if (nativeDetector) {
+              const codes = await nativeDetector.detect(video);
+              value = codes[0]?.rawValue?.trim() ?? "";
+            } else if (jsQrFn && canvas && ctx) {
+              canvas.width = video.videoWidth;
+              canvas.height = video.videoHeight;
+              ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+              const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+              value = jsQrFn(img.data, img.width, img.height)?.data?.trim() ?? "";
+            }
+            if (value) {
+              setQrToken(value);
+              stopQrCamera();
+              toast("Đã quét mã QR cổng thành công.", "success");
+              return;
+            }
+          } catch {
+            // ignore transient frame decode errors
+          }
+        }
+        window.setTimeout(() => void poll(), 350);
+      };
+      window.setTimeout(() => void poll(), 400);
+    } catch {
+      stopQrCamera();
+      toast("Không mở được camera. Hãy cấp quyền camera hoặc nhập mã QR thủ công.", "error");
+    }
+  };
 
   // 1. Load static catalog ONCE (periods, geofence, recent punches)
   const loadCatalog = useCallback(async () => {
     setCatalogLoading(true);
     setError(null);
     try {
-      const [ps, geo, events] = await Promise.all([
+      const [ps, geo, events, consent] = await Promise.all([
         api.listTimesheetPeriods(),
         api.attendanceGeofence(),
         api.myAttendanceEvents(),
+        api.getGpsConsent().catch(() => null),
       ]);
       setFence(geo);
       setPunches(events.filter((event) => event.source === "EMPLOYEE_GEOFENCE"));
+      setGpsConsent(consent);
       setPeriods(ps);
       setSelectedPeriod((prev) => (prev && ps.some((p) => p.id === prev) ? prev : ps[0]?.id ?? ""));
     } catch (e) {
@@ -290,8 +375,37 @@ export default function EmployeeAttendancePage() {
 
   const myLine = lines[0];
 
+  const handleGpsConsent = async (granted: boolean) => {
+    setConsentBusy(true);
+    try {
+      const updated = await api.recordGpsConsent({
+        granted,
+        policy_version: GPS_POLICY_VERSION,
+        consent_text_snapshot: GPS_CONSENT_TEXT,
+      });
+      setGpsConsent(updated);
+      if (!granted) setConsentChecked(false);
+      toast(
+        granted
+          ? "Đã ghi nhận sự đồng ý xử lý dữ liệu vị trí GPS."
+          : "Đã rút lại sự đồng ý dữ liệu vị trí GPS. Bạn vẫn có thể gửi giải trình chấm công nếu cần.",
+        "info",
+      );
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setConsentBusy(false);
+    }
+  };
+
+  const gpsConsentGranted = Boolean(gpsConsent?.granted);
+
   const checkLocation = async (event_type?: "CHECK_IN" | "CHECK_OUT") => {
     if (!fence || locationRequest.current) return;
+    if (!gpsConsentGranted) {
+      setLocationError("Vui lòng xác nhận đồng ý xử lý dữ liệu vị trí (dữ liệu nhạy cảm) trước khi định vị hoặc chấm công.");
+      return;
+    }
     if (!navigator.geolocation) {
       setLocationError("Thiết bị hoặc trình duyệt này không hỗ trợ định vị trên trang.");
       return;
@@ -420,27 +534,115 @@ export default function EmployeeAttendancePage() {
               <p>{fence ? `Khu vực: ${fence.name}. Bật vị trí chính xác trước khi bấm.` : "HR chưa thiết lập khuôn viên chấm công."}</p>
             </div>
           </div>
+          {!gpsConsentGranted ? (
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 8,
+                border: "1px solid rgba(245, 158, 11, 0.45)",
+                background: "rgba(245, 158, 11, 0.08)",
+                marginBottom: 12,
+                display: "grid",
+                gap: 8,
+                fontSize: 13,
+              }}
+            >
+              <div>
+                <strong>Thông báo dữ liệu cá nhân nhạy cảm (NĐ 356/2025/NĐ-CP):</strong> Chức năng chấm công GPS sử dụng{" "}
+                <strong>dữ liệu vị trí</strong> của thiết bị tại thời điểm bấm nút để xác thực hiện diện tại khuôn viên xưởng. Hệ thống không lưu tọa
+                độ GPS thô. Xem chi tiết tại{" "}
+                <Link href="/privacy" style={{ textDecoration: "underline", fontWeight: 600 }}>
+                  Chính sách bảo vệ dữ liệu cá nhân
+                </Link>
+                .
+              </div>
+              <label style={{ display: "flex", gap: 8, alignItems: "flex-start", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={consentChecked}
+                  onChange={(e) => setConsentChecked(e.target.checked)}
+                  style={{ marginTop: 3 }}
+                />
+                <span>{GPS_CONSENT_TEXT}</span>
+              </label>
+              <div>
+                <button
+                  type="button"
+                  className="btn btn--primary btn--sm"
+                  disabled={!consentChecked || consentBusy}
+                  onClick={() => void handleGpsConsent(true)}
+                >
+                  Xác nhận đồng ý chấm công GPS
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 8,
+                fontSize: 12.5,
+                color: "var(--ink-muted)",
+                marginBottom: 10,
+              }}
+            >
+              <span>
+                Đã đồng ý xử lý dữ liệu vị trí (nhạy cảm · phiên bản {gpsConsent?.policy_version ?? GPS_POLICY_VERSION}).{" "}
+                <Link href="/privacy" style={{ textDecoration: "underline" }}>
+                  Xem chính sách
+                </Link>
+              </span>
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                disabled={consentBusy}
+                onClick={() => void handleGpsConsent(false)}
+              >
+                Rút lại đồng ý GPS
+              </button>
+            </div>
+          )}
           {fence?.require_gate_qr && (
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
-              <QrCode size={16} />
-              <input
-                className="input"
-                style={{ flex: "1 1 240px", fontFamily: "var(--font-mono)" }}
-                placeholder="Nhập hoặc quét mã QR động tại cổng xưởng (v1.GATE-...)"
-                value={qrToken}
-                onChange={(e) => setQrToken(e.target.value)}
-                aria-label="Mã QR động tại cổng xưởng"
-              />
+            <div style={{ display: "grid", gap: 8, marginBottom: 10 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <QrCode size={16} />
+                <input
+                  className="input"
+                  style={{ flex: "1 1 220px", fontFamily: "var(--font-mono)" }}
+                  placeholder="Nhập hoặc quét mã QR động tại cổng xưởng (v1.GATE-...)"
+                  value={qrToken}
+                  onChange={(e) => setQrToken(e.target.value)}
+                  aria-label="Mã QR động tại cổng xưởng"
+                />
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  onClick={() => (scanningQr ? stopQrCamera() : void startQrCamera())}
+                >
+                  {scanningQr ? <><X size={14} /> Đóng camera</> : <><Camera size={14} /> Quét QR</>}
+                </button>
+              </div>
+              {scanningQr && (
+                <video
+                  ref={qrVideoRef}
+                  muted
+                  playsInline
+                  style={{ width: "100%", maxWidth: 320, borderRadius: 8, border: "1px solid var(--line)" }}
+                />
+              )}
             </div>
           )}
           <div className="employee-punch__actions">
-            <button className="btn btn--primary" type="button" disabled={!fence || punchBusy} onClick={() => checkLocation("CHECK_IN")}>
+            <button className="btn btn--primary" type="button" disabled={!fence || !gpsConsentGranted || punchBusy} onClick={() => checkLocation("CHECK_IN")}>
               Chấm vào (Check-in)
             </button>
-            <button className="btn btn--secondary" type="button" disabled={!fence || punchBusy} onClick={() => checkLocation("CHECK_OUT")}>
+            <button className="btn btn--secondary" type="button" disabled={!fence || !gpsConsentGranted || punchBusy} onClick={() => checkLocation("CHECK_OUT")}>
               Chấm ra (Check-out)
             </button>
-            <button className="btn btn--secondary" type="button" disabled={!fence || punchBusy} onClick={() => checkLocation()}>
+            <button className="btn btn--secondary" type="button" disabled={!fence || !gpsConsentGranted || punchBusy} onClick={() => checkLocation()}>
               Kiểm tra vị trí
             </button>
           </div>

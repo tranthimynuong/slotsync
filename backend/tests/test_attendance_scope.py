@@ -117,9 +117,11 @@ def test_locked_adjustment_cannot_change_original_attendance(context):
         requested_check_out=datetime(2041, 2, 10, 19, tzinfo=VN_TZ), reason="Quên chấm ra"))
     period.status = "LOCKED"
     db.flush()
-    with pytest.raises(BusinessRuleError):
-        vm.decide_adjustment(actors[UserRole.HR], row.id, AttendanceAdjustmentDecision(approved=True))
-    assert row.status == "PENDING"
+    orig_out = entries[0].check_out_at
+    decided = vm.decide_adjustment(actors[UserRole.HR], row.id, AttendanceAdjustmentDecision(approved=True))
+    assert decided.is_post_lock is True
+    assert decided.status == "APPROVED"
+    assert entries[0].check_out_at == orig_out
     assert not entries[0].anomaly_resolved
 
 
@@ -362,7 +364,10 @@ def test_attendance_http_role_and_scope(context, role):
                 assert {e["employee_id"] for e in response.json()} == {str(e) for e in expected}
             response = await client.get(f"/api/v1/attendance/periods/{period.id}/lines")
             assert response.status_code == (200 if role in {UserRole.HR, UserRole.MANAGER, UserRole.EMPLOYEE} else 403)
-            response = await client.post(f"/api/v1/attendance/entries/{entries[1].id}/confirm")
+            response = await client.post(
+                f"/api/v1/attendance/entries/{entries[1].id}/confirm",
+                json={"note": "Xác nhận dòng chấm công"},
+            )
             assert response.status_code == (200 if role == UserRole.MANAGER else
                                             404 if role in {UserRole.TEAM_LEAD, UserRole.SHIFT_LEAD} else 403)
     try:

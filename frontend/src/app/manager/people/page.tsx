@@ -15,7 +15,14 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
+import {
+  api,
+  ApiError,
+  type CompensationTerm,
+  type CompensationTermInput,
+  type EmploymentTerm,
+  type EmploymentTermInput,
+} from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { hasPermission } from "@/lib/rbac";
 import type { Employee, Position, Qualification, Team, WorkPlanInterval } from "@/lib/types";
@@ -23,7 +30,7 @@ import { addDays, dowShort, fmtMinutes, fmtRange, fmtYmd, weekStartOf } from "@/
 import { Badge, Drawer, ErrorPanel, LoadingPanel, Segmented, WeekNavigator } from "@/components/ui";
 import styles from "./people.module.css";
 
-type PeopleTab = "overview" | "employees" | "positions" | "teams";
+type PeopleTab = "overview" | "employees" | "positions" | "teams" | "contracts";
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
@@ -46,6 +53,7 @@ interface GroupedQual {
 export default function ManagerPeoplePage() {
   const { user, toast } = useAuth();
   const canManageHr = hasPermission(user, "hr.manage");
+  const canManagePayroll = hasPermission(user, "payroll.manage");
   const [tab, setTab] = useState<PeopleTab>("overview");
 
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -69,13 +77,47 @@ export default function ManagerPeoplePage() {
   const [workPlan, setWorkPlan] = useState<WorkPlanInterval[]>([]);
   const [busy, setBusy] = useState(false);
 
-  // New position form
-  const [newPosCode, setNewPosCode] = useState("");
-  const [newPosName, setNewPosName] = useState("");
-  const [newPosCert, setNewPosCert] = useState("");
+  // Create employee drawer (HR)
+  const [showCreateEmp, setShowCreateEmp] = useState(false);
+  const [newEmpCode, setNewEmpCode] = useState("");
+  const [newEmpName, setNewEmpName] = useState("");
+  const [newEmpTeamId, setNewEmpTeamId] = useState("");
 
-  // Edit team drawer
-  const [editTeam, setEditTeam] = useState<Team | null>(null);
+  // HR Contracts & Compensation tab
+  const [contractEmpId, setContractEmpId] = useState("");
+  const [empTerms, setEmpTerms] = useState<EmploymentTerm[]>([]);
+  const [compTerms, setCompTerms] = useState<CompensationTerm[]>([]);
+  const [contractsLoading, setContractsLoading] = useState(false);
+  const [empTermForm, setEmpTermForm] = useState<Omit<EmploymentTermInput, "employee_id">>({
+    contract_type: "INDEFINITE",
+    effective_from: todayIso(),
+    effective_to: null,
+    standard_daily_minutes: 480,
+    shift_break_minutes: 60,
+    max_regular_shift_minutes: 660,
+    weekly_rest_weekday: 7,
+    is_paid_break: false,
+    dependents_count: 0,
+    tax_residency: "RESIDENT",
+    social_insurance_eligible: true,
+    health_insurance_eligible: true,
+    unemployment_insurance_eligible: true,
+    note: "",
+  });
+  const [compTermForm, setCompTermForm] = useState<Omit<CompensationTermInput, "employee_id">>({
+    effective_from: todayIso(),
+    effective_to: null,
+    base_monthly_salary: 12000000,
+    insurance_salary_base: 12000000,
+    shift_allowance: 500000,
+    meal_allowance: 730000,
+    transport_allowance: 300000,
+    other_taxable_allowance: 0,
+    other_nontaxable_allowance: 0,
+    note: "",
+  });
+  const [otBalDate, setOtBalDate] = useState(() => todayIso());
+  const [otBalMinutes, setOtBalMinutes] = useState(60);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -140,22 +182,46 @@ export default function ManagerPeoplePage() {
     }
   };
 
-  const handleCreatePos = async (e: React.FormEvent) => {
+  const loadContracts = useCallback(async (employeeId: string) => {
+    if (!canManagePayroll || !employeeId) return;
+    setContractsLoading(true);
+    try {
+      const [et, ct] = await Promise.all([
+        api.listEmploymentTerms(employeeId),
+        api.listCompensationTerms(employeeId),
+      ]);
+      setEmpTerms(et);
+      setCompTerms(ct);
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : (e as Error).message, "error");
+    } finally {
+      setContractsLoading(false);
+    }
+  }, [canManagePayroll, toast]);
+
+  useEffect(() => {
+    if (tab !== "contracts" || !canManagePayroll) return;
+    const targetId = contractEmpId || employees[0]?.id || "";
+    if (!contractEmpId && targetId) setContractEmpId(targetId);
+    if (targetId) void loadContracts(targetId);
+  }, [tab, canManagePayroll, contractEmpId, employees, loadContracts]);
+
+  const handleCreateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
+    const teamId = newEmpTeamId || teams[0]?.id;
+    if (!teamId) return;
     setBusy(true);
     try {
-      await api.createPosition({
-        code: newPosCode.trim().toUpperCase(),
-        name: newPosName.trim(),
-        required_certs: newPosCert
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean),
+      await api.createEmployee({
+        code: newEmpCode.trim().toUpperCase(),
+        name: newEmpName.trim(),
+        team_id: teamId,
+        active: true,
       });
-      setNewPosCode("");
-      setNewPosName("");
-      setNewPosCert("");
-      toast("Đã thêm vị trí mới", "success");
+      setNewEmpCode("");
+      setNewEmpName("");
+      setShowCreateEmp(false);
+      toast("Đã tạo hồ sơ nhân viên mới.", "success");
       await load();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : (err as Error).message, "error");
@@ -164,19 +230,57 @@ export default function ManagerPeoplePage() {
     }
   };
 
-  const handleSaveTeam = async () => {
-    if (!editTeam) return;
+  const handleCreateEmpTerm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!contractEmpId) return;
     setBusy(true);
     try {
-      await api.updateTeam(editTeam.id, {
-        name: editTeam.name,
-        cycle_start: editTeam.cycle_start,
-        first_phase: editTeam.first_phase,
-        work_days: editTeam.work_days,
+      await api.createEmploymentTerm({
+        employee_id: contractEmpId,
+        ...empTermForm,
+        effective_to: empTermForm.effective_to || null,
+        note: empTermForm.note?.trim() || null,
       });
-      toast(`Đã cập nhật ${editTeam.name}`, "success");
-      setEditTeam(null);
-      await load();
+      toast("Đã lưu điều khoản hợp đồng & chế độ ca.", "success");
+      await loadContracts(contractEmpId);
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : (err as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateCompTerm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!contractEmpId) return;
+    setBusy(true);
+    try {
+      await api.createCompensationTerm({
+        employee_id: contractEmpId,
+        ...compTermForm,
+        effective_to: compTermForm.effective_to || null,
+        note: compTermForm.note?.trim() || null,
+      });
+      toast("Đã lưu điều khoản lương & phụ cấp.", "success");
+      await loadContracts(contractEmpId);
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : (err as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRecordOtBalance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!contractEmpId) return;
+    setBusy(true);
+    try {
+      await api.recordInitialOtBalance({
+        employee_id: contractEmpId,
+        calendar_date: otBalDate,
+        ot_minutes: otBalMinutes,
+      });
+      toast("Đã ghi nhận quỹ OT đầu kỳ cho nhân viên.", "success");
     } catch (err) {
       toast(err instanceof ApiError ? err.message : (err as Error).message, "error");
     } finally {
@@ -468,8 +572,21 @@ export default function ManagerPeoplePage() {
               { value: "employees", label: "Nhân viên", count: employees.length },
               { value: "positions", label: "Vị trí", count: positions.length },
               { value: "teams", label: "Tổ & Chu kỳ", count: teams.length },
+              ...(canManagePayroll ? [{ value: "contracts" as const, label: "Hợp đồng & lương" }] : []),
             ]}
           />
+          {canManageHr && (
+            <button
+              type="button"
+              className="btn btn--primary btn--sm"
+              onClick={() => {
+                setNewEmpTeamId((prev) => prev || teams[0]?.id || "");
+                setShowCreateEmp(true);
+              }}
+            >
+              <Plus size={15} /> Thêm nhân viên
+            </button>
+          )}
         </div>
       </div>
 
@@ -905,98 +1022,47 @@ export default function ManagerPeoplePage() {
       )}
 
       {tab === "positions" && (
-        <div className="grid-split">
-          <section className="panel">
-            <div className="panel-head">
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <h2 className="panel-title">Danh mục vị trí chuyên môn</h2>
+              <p className="panel-sub">Hai vị trí chuẩn của dây chuyền 24/7: Vận hành máy và Kỹ thuật bảo trì.</p>
+            </div>
+          </div>
+          {positions.map((p) => (
+            <div key={p.id} className="panel-row">
               <div>
-                <h2 className="panel-title">Danh mục vị trí</h2>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span className="mono" style={{ fontWeight: 700, fontSize: 12.5 }}>
+                    {p.code}
+                  </span>
+                  <strong>{p.name}</strong>
+                </div>
+                <p style={{ fontSize: 13, color: "var(--text-2)", marginTop: 2 }}>
+                  {p.description || "Vị trí sản xuất"}
+                </p>
+              </div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {p.required_certs.map((c) => (
+                  <Badge key={c} tone="accent">
+                    <ShieldCheck size={12} /> {c}
+                  </Badge>
+                ))}
               </div>
             </div>
-            {positions.map((p) => (
-              <div key={p.id} className="panel-row">
-                <div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span className="mono" style={{ fontWeight: 700, fontSize: 12.5 }}>
-                      {p.code}
-                    </span>
-                    <strong>{p.name}</strong>
-                  </div>
-                  <p style={{ fontSize: 13, color: "var(--text-2)", marginTop: 2 }}>
-                    {p.description || "Vị trí sản xuất"}
-                  </p>
-                </div>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {p.required_certs.map((c) => (
-                    <Badge key={c} tone="accent">
-                      <ShieldCheck size={12} /> {c}
-                    </Badge>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </section>
-
-          {canManageHr && (
-            <section className="panel">
-              <div className="panel-head">
-                <h2 className="panel-title">Thêm vị trí mới</h2>
-              </div>
-              <form
-                onSubmit={handleCreatePos}
-                className="panel-body"
-                style={{ display: "flex", flexDirection: "column", gap: 14 }}
-              >
-                <label className="field">
-                  <span className="field__label">Mã vị trí</span>
-                  <input
-                    className="input"
-                    value={newPosCode}
-                    onChange={(e) => setNewPosCode(e.target.value)}
-                    placeholder="VD: QC"
-                    required
-                  />
-                </label>
-                <label className="field">
-                  <span className="field__label">Tên vị trí</span>
-                  <input
-                    className="input"
-                    value={newPosName}
-                    onChange={(e) => setNewPosName(e.target.value)}
-                    placeholder="VD: Kiểm soát chất lượng"
-                    required
-                  />
-                </label>
-                <label className="field">
-                  <span className="field__label">Chứng nhận yêu cầu (phân tách bằng dấu phẩy)</span>
-                  <input
-                    className="input"
-                    value={newPosCert}
-                    onChange={(e) => setNewPosCert(e.target.value)}
-                    placeholder="VD: QC-ISO"
-                  />
-                </label>
-                <button type="submit" className="btn btn--primary" disabled={busy}>
-                  <Plus size={15} /> Thêm vị trí
-                </button>
-              </form>
-            </section>
-          )}
-        </div>
+          ))}
+        </section>
       )}
 
       {tab === "teams" && (
         <section className="panel">
           <div className="panel-head">
             <div>
-              <h2 className="panel-title">Danh sách tổ và chu kỳ luân phiên</h2>
+              <h2 className="panel-title">Danh sách tổ và chu kỳ luân phiên 42 ngày</h2>
             </div>
           </div>
           {teams.map((t) => (
-            <div
-              key={t.id}
-              className="panel-row panel-row--interactive"
-              onClick={() => setEditTeam({ ...t })}
-            >
+            <div key={t.id} className="panel-row">
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                   <strong>{t.name}</strong>
@@ -1012,12 +1078,326 @@ export default function ManagerPeoplePage() {
                   làm mặc định: <strong>{t.work_days.map(dowShort).join(", ")}</strong>
                 </div>
               </div>
-              <button type="button" className="btn btn--secondary btn--sm">
-                Cấu hình
+              <button type="button" className="btn btn--secondary btn--sm" onClick={() => drillToTeam(t.id)}>
+                Xem nhân sự <ArrowRight size={13} />
               </button>
             </div>
           ))}
         </section>
+      )}
+
+      {tab === "contracts" && canManagePayroll && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <section className="panel">
+            <div className="panel-head">
+              <div>
+                <h2 className="panel-title">Hợp đồng, chế độ ca 12h & Điều khoản lương (Chỉ HR)</h2>
+                <p className="panel-sub">
+                  Thiết lập giờ chuẩn, giờ nghỉ giữa ca, ngày nghỉ hàng tuần, lương hợp đồng và quỹ OT đầu kỳ theo §3.7.
+                </p>
+              </div>
+              <select
+                className="select"
+                style={{ width: "auto", minWidth: 240 }}
+                value={contractEmpId}
+                onChange={(e) => setContractEmpId(e.target.value)}
+              >
+                {employees.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.code} · {e.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </section>
+
+          {contractsLoading ? (
+            <LoadingPanel rows={4} />
+          ) : (
+            <div className="grid-split">
+              <section className="panel">
+                <div className="panel-head">
+                  <h2 className="panel-title">Điều khoản hợp đồng ({empTerms.length})</h2>
+                </div>
+                {empTerms.length === 0 ? (
+                  <div className="panel-body" style={{ color: "var(--text-2)", fontSize: 13 }}>
+                    Chưa có điều khoản hợp đồng cho nhân viên này.
+                  </div>
+                ) : (
+                  empTerms.map((et) => (
+                    <div key={et.id} className="panel-row">
+                      <div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <strong>{et.contract_type}</strong>
+                          <Badge tone="neutral">{et.tax_residency}</Badge>
+                          <Badge tone="accent">Người phụ thuộc: {et.dependents_count}</Badge>
+                        </div>
+                        <div className="tabular" style={{ fontSize: 12.5, color: "var(--text-2)", marginTop: 3 }}>
+                          Hiệu lực: {et.effective_from} → {et.effective_to ?? "Không thời hạn"} · Giờ chuẩn{" "}
+                          {et.standard_daily_minutes}p · Nghỉ ca {et.shift_break_minutes}p (
+                          {et.is_paid_break ? "hưởng lương" : "không lương"}) · Trần ca thường {et.max_regular_shift_minutes}p
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                )}
+                <form
+                  onSubmit={handleCreateEmpTerm}
+                  className="panel-body"
+                  style={{ display: "flex", flexDirection: "column", gap: 10, borderTop: "1px solid var(--hairline)" }}
+                >
+                  <strong style={{ fontSize: 13.5 }}>Thêm phiên bản hợp đồng mới</strong>
+                  <div className="grid-2">
+                    <label className="field">
+                      <span className="field__label">Loại hợp đồng</span>
+                      <select
+                        className="select"
+                        value={empTermForm.contract_type}
+                        onChange={(e) =>
+                          setEmpTermForm((p) => ({
+                            ...p,
+                            contract_type: e.target.value as EmploymentTermInput["contract_type"],
+                          }))
+                        }
+                      >
+                        <option value="INDEFINITE">Không xác định thời hạn</option>
+                        <option value="FIXED_TERM">Xác định thời hạn</option>
+                        <option value="PROBATION">Thử việc</option>
+                        <option value="PART_TIME">Bán thời gian</option>
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span className="field__label">Hiệu lực từ</span>
+                      <input
+                        type="date"
+                        className="input tabular"
+                        value={empTermForm.effective_from}
+                        onChange={(e) => setEmpTermForm((p) => ({ ...p, effective_from: e.target.value }))}
+                        required
+                      />
+                    </label>
+                  </div>
+                  <div className="grid-2">
+                    <label className="field">
+                      <span className="field__label">Giờ chuẩn/ngày (phút)</span>
+                      <input
+                        type="number"
+                        min={240}
+                        max={720}
+                        className="input tabular"
+                        value={empTermForm.standard_daily_minutes}
+                        onChange={(e) => setEmpTermForm((p) => ({ ...p, standard_daily_minutes: Number(e.target.value) }))}
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field__label">Nghỉ giữa ca (phút)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={180}
+                        className="input tabular"
+                        value={empTermForm.shift_break_minutes}
+                        onChange={(e) => setEmpTermForm((p) => ({ ...p, shift_break_minutes: Number(e.target.value) }))}
+                      />
+                    </label>
+                  </div>
+                  <div className="grid-2">
+                    <label className="field">
+                      <span className="field__label">Trần giờ thường/ca (phút)</span>
+                      <input
+                        type="number"
+                        min={240}
+                        max={720}
+                        className="input tabular"
+                        value={empTermForm.max_regular_shift_minutes}
+                        onChange={(e) =>
+                          setEmpTermForm((p) => ({ ...p, max_regular_shift_minutes: Number(e.target.value) }))
+                        }
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field__label">Người phụ thuộc</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={20}
+                        className="input tabular"
+                        value={empTermForm.dependents_count}
+                        onChange={(e) => setEmpTermForm((p) => ({ ...p, dependents_count: Number(e.target.value) }))}
+                      />
+                    </label>
+                  </div>
+                  <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                    <input
+                      type="checkbox"
+                      checked={empTermForm.is_paid_break}
+                      onChange={(e) => setEmpTermForm((p) => ({ ...p, is_paid_break: e.target.checked }))}
+                    />
+                    Nghỉ giữa ca được tính vào thời giờ làm việc có hưởng lương
+                  </label>
+                  <button type="submit" className="btn btn--primary btn--sm" disabled={busy || !contractEmpId}>
+                    <Save size={14} /> Lưu điều khoản hợp đồng
+                  </button>
+                </form>
+              </section>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                <section className="panel">
+                  <div className="panel-head">
+                    <h2 className="panel-title">Điều khoản lương & phụ cấp ({compTerms.length})</h2>
+                  </div>
+                  {compTerms.length === 0 ? (
+                    <div className="panel-body" style={{ color: "var(--text-2)", fontSize: 13 }}>
+                      Chưa có điều khoản lương cho nhân viên này.
+                    </div>
+                  ) : (
+                    compTerms.map((ct) => (
+                      <div key={ct.id} className="panel-row">
+                        <div>
+                          <strong className="tabular">
+                            Lương cơ bản: {Number(ct.base_monthly_salary).toLocaleString("vi-VN")} ₫
+                          </strong>
+                          <div className="tabular" style={{ fontSize: 12.5, color: "var(--text-2)", marginTop: 3 }}>
+                            Hiệu lực: {ct.effective_from} → {ct.effective_to ?? "Không thời hạn"} · Đóng BH:{" "}
+                            {Number(ct.insurance_salary_base).toLocaleString("vi-VN")} ₫ · Phụ cấp ca/ăn/đi lại:{" "}
+                            {(
+                              Number(ct.shift_allowance) +
+                              Number(ct.meal_allowance) +
+                              Number(ct.transport_allowance)
+                            ).toLocaleString("vi-VN")}{" "}
+                            ₫
+                          </div>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                  <form
+                    onSubmit={handleCreateCompTerm}
+                    className="panel-body"
+                    style={{ display: "flex", flexDirection: "column", gap: 10, borderTop: "1px solid var(--hairline)" }}
+                  >
+                    <strong style={{ fontSize: 13.5 }}>Thêm phiên bản lương mới</strong>
+                    <div className="grid-2">
+                      <label className="field">
+                        <span className="field__label">Hiệu lực từ</span>
+                        <input
+                          type="date"
+                          className="input tabular"
+                          value={compTermForm.effective_from}
+                          onChange={(e) => setCompTermForm((p) => ({ ...p, effective_from: e.target.value }))}
+                          required
+                        />
+                      </label>
+                      <label className="field">
+                        <span className="field__label">Lương cơ bản tháng (VND)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={100000}
+                          className="input tabular"
+                          value={compTermForm.base_monthly_salary}
+                          onChange={(e) => setCompTermForm((p) => ({ ...p, base_monthly_salary: Number(e.target.value) }))}
+                          required
+                        />
+                      </label>
+                    </div>
+                    <div className="grid-2">
+                      <label className="field">
+                        <span className="field__label">Mức lương đóng BH (VND)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={100000}
+                          className="input tabular"
+                          value={compTermForm.insurance_salary_base}
+                          onChange={(e) =>
+                            setCompTermForm((p) => ({ ...p, insurance_salary_base: Number(e.target.value) }))
+                          }
+                          required
+                        />
+                      </label>
+                      <label className="field">
+                        <span className="field__label">Phụ cấp ca (VND)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={50000}
+                          className="input tabular"
+                          value={compTermForm.shift_allowance}
+                          onChange={(e) => setCompTermForm((p) => ({ ...p, shift_allowance: Number(e.target.value) }))}
+                        />
+                      </label>
+                    </div>
+                    <div className="grid-2">
+                      <label className="field">
+                        <span className="field__label">Phụ cấp ăn (VND)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={50000}
+                          className="input tabular"
+                          value={compTermForm.meal_allowance}
+                          onChange={(e) => setCompTermForm((p) => ({ ...p, meal_allowance: Number(e.target.value) }))}
+                        />
+                      </label>
+                      <label className="field">
+                        <span className="field__label">Phụ cấp đi lại (VND)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={50000}
+                          className="input tabular"
+                          value={compTermForm.transport_allowance}
+                          onChange={(e) => setCompTermForm((p) => ({ ...p, transport_allowance: Number(e.target.value) }))}
+                        />
+                      </label>
+                    </div>
+                    <button type="submit" className="btn btn--primary btn--sm" disabled={busy || !contractEmpId}>
+                      <Save size={14} /> Lưu điều khoản lương
+                    </button>
+                  </form>
+                </section>
+
+                <section className="panel">
+                  <div className="panel-head">
+                    <h2 className="panel-title">Nạp quỹ OT đầu kỳ (BR04/DS05)</h2>
+                  </div>
+                  <form
+                    onSubmit={handleRecordOtBalance}
+                    className="panel-body"
+                    style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}
+                  >
+                    <label className="field" style={{ flex: 1, minWidth: 140 }}>
+                      <span className="field__label">Ngày ghi nhận</span>
+                      <input
+                        type="date"
+                        className="input tabular"
+                        value={otBalDate}
+                        onChange={(e) => setOtBalDate(e.target.value)}
+                        required
+                      />
+                    </label>
+                    <label className="field" style={{ flex: 1, minWidth: 120 }}>
+                      <span className="field__label">Số phút OT</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={7200}
+                        className="input tabular"
+                        value={otBalMinutes}
+                        onChange={(e) => setOtBalMinutes(Number(e.target.value))}
+                        required
+                      />
+                    </label>
+                    <button type="submit" className="btn btn--secondary btn--sm" disabled={busy || !contractEmpId}>
+                      <Plus size={14} /> Ghi nhận quỹ OT
+                    </button>
+                  </form>
+                </section>
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Drawer hồ sơ nhân viên */}
@@ -1208,94 +1588,57 @@ export default function ManagerPeoplePage() {
         )}
       </Drawer>
 
-      {/* Drawer sửa tổ */}
+      {/* Drawer thêm nhân viên mới (HR) */}
       <Drawer
-        open={!!editTeam}
-        onClose={() => setEditTeam(null)}
-        title={editTeam ? `Cấu hình ${editTeam.name}` : ""}
-        footer={
-          editTeam && (
-            <>
-              <button
-                type="button"
-                className="btn btn--secondary btn--sm"
-                onClick={() => setEditTeam(null)}
-              >
-                Hủy
-              </button>
-              {canManageHr && (
-                <button
-                  type="button"
-                  className="btn btn--primary btn--sm"
-                  disabled={busy}
-                  onClick={handleSaveTeam}
-                >
-                  <Save size={14} /> Lưu cấu hình tổ
-                </button>
-              )}
-            </>
-          )
-        }
+        open={showCreateEmp}
+        onClose={() => setShowCreateEmp(false)}
+        title="Thêm hồ sơ nhân viên mới"
       >
-        {editTeam && (
-          <>
-            <label className="field">
-              <span className="field__label">Tên tổ</span>
-              <input
-                className="input"
-                value={editTeam.name}
-                onChange={(e) => setEditTeam({ ...editTeam, name: e.target.value })}
-              />
-            </label>
-            <label className="field">
-              <span className="field__label">Ngày bắt đầu chu kỳ (phải là thứ Hai)</span>
-              <input
-                type="date"
-                className="input tabular"
-                value={editTeam.cycle_start}
-                onChange={(e) => setEditTeam({ ...editTeam, cycle_start: e.target.value })}
-              />
-            </label>
-            <label className="field">
-              <span className="field__label">Loại ca của ba tuần đầu</span>
-              <select
-                className="select"
-                value={editTeam.first_phase}
-                onChange={(e) =>
-                  setEditTeam({ ...editTeam, first_phase: e.target.value as "day" | "night" })
-                }
-              >
-                <option value="day">3 tuần đầu ca ngày → 3 tuần sau ca đêm</option>
-                <option value="night">3 tuần đầu ca đêm → 3 tuần sau ca ngày</option>
-              </select>
-            </label>
-            <div className="field">
-              <span className="field__label">Ngày làm mặc định trong tuần</span>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {[1, 2, 3, 4, 5, 6, 7].map((d) => {
-                  const on = editTeam.work_days.includes(d);
-                  return (
-                    <button
-                      key={d}
-                      type="button"
-                      className={`btn btn--sm ${on ? "btn--dark" : "btn--secondary"}`}
-                      onClick={() =>
-                        setEditTeam({
-                          ...editTeam,
-                          work_days: on
-                            ? editTeam.work_days.filter((x) => x !== d)
-                            : [...editTeam.work_days, d].sort((a, b) => a - b),
-                        })
-                      }
-                    >
-                      {dowShort(d)}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </>
-        )}
+        <form onSubmit={handleCreateEmployee} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <label className="field">
+            <span className="field__label">Mã nhân viên</span>
+            <input
+              className="input mono"
+              value={newEmpCode}
+              onChange={(e) => setNewEmpCode(e.target.value)}
+              placeholder="VD: EMP031"
+              required
+            />
+          </label>
+          <label className="field">
+            <span className="field__label">Họ tên đầy đủ</span>
+            <input
+              className="input"
+              value={newEmpName}
+              onChange={(e) => setNewEmpName(e.target.value)}
+              placeholder="VD: Nguyễn Văn An"
+              required
+            />
+          </label>
+          <label className="field">
+            <span className="field__label">Tổ sản xuất gốc</span>
+            <select
+              className="select"
+              value={newEmpTeamId}
+              onChange={(e) => setNewEmpTeamId(e.target.value)}
+              required
+            >
+              {teams.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 6 }}>
+            <button type="button" className="btn btn--secondary btn--sm" onClick={() => setShowCreateEmp(false)}>
+              Hủy
+            </button>
+            <button type="submit" className="btn btn--primary btn--sm" disabled={busy}>
+              <Plus size={14} /> Tạo nhân viên
+            </button>
+          </div>
+        </form>
       </Drawer>
     </>
   );

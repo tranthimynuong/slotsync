@@ -15,6 +15,7 @@ function DraftsListContent() {
   const params = useSearchParams();
   const { toast } = useAuth();
   const [weekStart, setWeekStart] = useState(() => params.get("week") || addDays(weekStartOf(new Date()), 7));
+  const [algorithm, setAlgorithm] = useState<"CP_SAT" | "GREEDY">("CP_SAT");
   const [items, setItems] = useState<DraftSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -40,8 +41,8 @@ function DraftsListContent() {
   const handleCreate = async () => {
     setBusy(true);
     try {
-      const d = await api.createDraft(weekStart);
-      toast(`Đã tạo bản nháp ${d.id} cho tuần ${weekLabel(weekStart)}`, "success");
+      const d = await api.createDraft(weekStart, null, algorithm);
+      toast(`Đã tạo bản nháp (${algorithm === "GREEDY" ? "Greedy" : "CP-SAT"}) cho tuần ${weekLabel(weekStart)}`, "success");
       router.push(`/manager/drafts/${d.id}`);
     } catch (e) {
       toast(e instanceof ApiError ? e.message : (e as Error).message, "error");
@@ -59,6 +60,16 @@ function DraftsListContent() {
         </div>
         <div className="page-actions">
           <WeekNavigator weekStart={weekStart} onChange={setWeekStart} />
+          <select
+            className="select"
+            aria-label="Thuật toán tối ưu"
+            style={{ width: "auto", minWidth: 115 }}
+            value={algorithm}
+            onChange={(e) => setAlgorithm(e.target.value as "CP_SAT" | "GREEDY")}
+          >
+            <option value="CP_SAT">CP-SAT</option>
+            <option value="GREEDY">Greedy</option>
+          </select>
           <button type="button" className="btn btn--primary" disabled={busy} onClick={handleCreate}>
             <Plus size={15} /> Tạo bản nháp mới
           </button>
@@ -97,6 +108,7 @@ function DraftsListContent() {
                   <span className="mono" style={{ fontSize: 12.5, color: "var(--text-3)" }}>
                     {d.id} · rev {d.revision}
                   </span>
+                  {d.status === "REVIEW" && <Badge tone="accent">Chờ duyệt</Badge>}
                   {d.stale && <Badge tone="danger">Dữ liệu cũ</Badge>}
                   {!d.stale && d.shortage_count > 0 && <Badge tone="danger">Thiếu {d.shortage_count} đoạn</Badge>}
                   {!d.stale && d.shortage_count === 0 && d.pending_consents > 0 && (

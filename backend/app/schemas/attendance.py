@@ -198,6 +198,21 @@ class GateQrTokenOut(BaseModel):
     expires_at: datetime
 
 
+class GpsConsentAction(BaseModel):
+    granted: bool
+    policy_version: str = Field(default="2026-12-v1", min_length=3, max_length=32)
+    consent_text_snapshot: str = Field(min_length=10, max_length=1000)
+
+
+class GpsConsentStatusOut(BaseModel):
+    purpose: str = "ATTENDANCE_GPS_LOCATION"
+    is_sensitive_data: bool = True
+    granted: bool
+    status: Literal["NONE", "GRANTED", "WITHDRAWN"]
+    policy_version: str | None = None
+    recorded_at: datetime | None = None
+
+
 class TimesheetPeriodCreate(BaseModel):
     period_month: date
     note: str | None = None
@@ -269,6 +284,7 @@ class TimesheetPeriodReadinessOut(BaseModel):
     pending_ot_entries_count: int
     pending_ot_minutes: int
     pending_adjustments_count: int
+    unconfirmed_high_risk_count: int = 0
     can_approve: bool
     can_lock: bool
     blockers: list[TimesheetPeriodBlocker]
@@ -315,6 +331,9 @@ class AttendanceEntryOut(BaseModel):
     confirmed_by_lead_id: UUID | None
     confirmed_by_lead_role: Literal["TEAM_LEAD", "SHIFT_LEAD"] | None = None
     confirmed_by_manager_id: UUID | None
+    risk_score: int = 0
+    risk_level: Literal["LOW", "MEDIUM", "HIGH"] = "LOW"
+    fraud_flags: list[str] = Field(default_factory=list)
 
 
 class AttendanceAdjustmentCreate(BaseModel):

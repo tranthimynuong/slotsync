@@ -3,35 +3,41 @@
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Check, Moon, Plus, Save, Sun, Trash2 } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
+import { Check, Moon, Plus, Save, ShieldCheck, Sun, Trash2 } from "lucide-react";
+import { api, ApiError, type RuleVersion, type RuleVersionInput } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { Draft, Position, Requirement, Shift, ShiftTemplate, Team } from "@/lib/types";
-import { addDays, fmtRange, weekStartOf } from "@/lib/time";
+import { addDays, fmtDateTime, fmtRange, weekStartOf } from "@/lib/time";
 import { Badge, EmptyPanel, ErrorPanel, LoadingPanel, Segmented, WeekNavigator } from "@/components/ui";
 
 function SetupContent() {
   const params = useSearchParams();
   const { toast } = useAuth();
-  const [tab, setTab] = useState<"templates" | "generate" | "staffing">("templates");
+  const [tab, setTab] = useState<"templates" | "generate" | "staffing" | "rules">(() =>
+    params.get("tab") === "rules" ? "rules" : "templates",
+  );
   const [weekStart, setWeekStart] = useState(() => params.get("week") || addDays(weekStartOf(new Date()), 7));
 
   const [templates, setTemplates] = useState<ShiftTemplate[]>([]);
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
+  const [ruleVersions, setRuleVersions] = useState<RuleVersion[]>([]);
+  const [ruleForm, setRuleForm] = useState<RuleVersionInput>({
+    min_rest_hours: 12,
+    max_shifts_week: 4,
+    max_hours_week: 48,
+    ot_daily_limit_minutes: 360,
+    ot_monthly_limit_minutes: 1440,
+    ot_yearly_limit_minutes: 7200,
+    ot_response_ttl_hours: 24,
+    ot_min_lead_hours: 2,
+  });
   const [drafts, setDrafts] = useState<{ id: string; revision: number }[]>([]);
   const [selectedDraftId, setSelectedDraftId] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editedReqs, setEditedReqs] = useState<Requirement[]>([]);
   const [reviewing, setReviewing] = useState(false);
-
-  // Form mẫu ca mới
-  const [tplName, setTplName] = useState("");
-  const [tplType, setTplType] = useState<"day" | "night">("day");
-  const [tplStart, setTplStart] = useState("07:00");
-  const [tplEnd, setTplEnd] = useState("19:00");
-  const [tplError, setTplError] = useState<string | null>(null);
 
   // Sinh ca
   const [selectedTplIds, setSelectedTplIds] = useState<string[]>([]);
@@ -45,18 +51,33 @@ function SetupContent() {
     setLoading(true);
     setError(null);
     try {
-      const [tp, sh, tm, ps, wk] = await Promise.all([
+      const [tp, sh, tm, ps, wk, rvs] = await Promise.all([
         api.shiftTemplates(),
         api.shifts(weekStart),
         api.teams(),
         api.positions(),
         api.scheduleWeek(weekStart),
+        api.ruleVersions().catch(() => [] as RuleVersion[]),
       ]);
       setTemplates(tp.items);
       setSelectedTplIds((prev) => (prev.length ? prev : tp.items.map((x) => x.id)));
       setShifts(sh.items);
       setTeams(tm.items);
       setPositions(ps.items);
+      setRuleVersions(rvs);
+      const activeRule = rvs.find((r) => r.is_active) ?? rvs[0];
+      if (activeRule) {
+        setRuleForm({
+          min_rest_hours: activeRule.min_rest_hours,
+          max_shifts_week: activeRule.max_shifts_week,
+          max_hours_week: activeRule.max_hours_week,
+          ot_daily_limit_minutes: activeRule.ot_daily_limit_minutes,
+          ot_monthly_limit_minutes: activeRule.ot_monthly_limit_minutes,
+          ot_yearly_limit_minutes: activeRule.ot_yearly_limit_minutes,
+          ot_response_ttl_hours: activeRule.ot_response_ttl_hours,
+          ot_min_lead_hours: activeRule.ot_min_lead_hours,
+        });
+      }
       setDrafts(wk.drafts.map((d) => ({ id: d.id, revision: d.revision })));
       if (wk.drafts.length > 0) {
         const id = wk.drafts.some((d) => d.id === selectedDraftId) ? selectedDraftId : wk.drafts[0].id;
@@ -79,30 +100,18 @@ function SetupContent() {
     load();
   }, [load]);
 
-  const handleAddTemplate = async (e: React.FormEvent) => {
+  const handleCreateRuleVersion = async (e: React.FormEvent) => {
     e.preventDefault();
-    setTplError(null);
     setBusy(true);
     try {
-      await api.createShiftTemplate({ name: tplName, shift_type: tplType, start_time: tplStart, end_time: tplEnd });
-      setTplName("");
-      toast("Đã thêm mẫu ca mới", "success");
+      const created = await api.createRuleVersion(ruleForm);
+      toast(
+        `Đã ban hành quy tắc v${created.version_no}. Các bản nháp cũ chưa công bố đã chuyển sang trạng thái STALE.`,
+        "success",
+      );
       await load();
     } catch (err) {
-      setTplError(err instanceof ApiError ? err.message : (err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDeleteTemplate = async (id: string) => {
-    setBusy(true);
-    try {
-      await api.deleteShiftTemplate(id);
-      toast("Đã xóa mẫu ca", "info");
-      await load();
-    } catch (err) {
-      toast((err as Error).message, "error");
+      toast(err instanceof ApiError ? err.message : (err as Error).message, "error");
     } finally {
       setBusy(false);
     }
@@ -139,14 +148,12 @@ function SetupContent() {
     }
   };
 
-  const overnightHint = tplStart && tplEnd && tplEnd < tplStart;
-
   return (
     <>
       <div className="page-head">
         <div>
-          <div className="page-eyebrow">Cấu hình khung ca</div>
-          <h1 className="page-title">Thiết lập ca và định biên</h1>
+          <div className="page-eyebrow">Cấu hình khung ca & Quy tắc</div>
+          <h1 className="page-title">Thiết lập ca, định biên & quy tắc</h1>
         </div>
         <div className="page-actions">
           <Segmented
@@ -157,6 +164,7 @@ function SetupContent() {
               { value: "templates", label: "Mẫu ca", count: templates.length },
               { value: "generate", label: "Sinh ca theo tuần", count: shifts.length },
               { value: "staffing", label: "Định biên bản nháp" },
+              { value: "rules", label: "Quy tắc nghiệp vụ", count: ruleVersions.length },
             ]}
           />
         </div>
@@ -166,81 +174,192 @@ function SetupContent() {
       {loading ? (
         <LoadingPanel rows={5} />
       ) : tab === "templates" ? (
+        <section className="panel">
+          <div className="panel-head">
+            <div>
+              <h2 className="panel-title">Danh sách mẫu ca 12 giờ chuẩn (MVP)</h2>
+              <p className="panel-sub">
+                Khung ca 24/7 cố định Ca ngày (07:00–19:00) và Ca đêm (19:00–07:00 hôm sau), mỗi ca gồm 2 đoạn 6 giờ theo BR01.
+              </p>
+            </div>
+          </div>
+          {templates.length === 0 ? (
+            <div className="panel-body" style={{ color: "var(--text-2)" }}>Chưa có mẫu ca nào.</div>
+          ) : (
+            templates.map((t) => {
+              const nextDay = t.end_time < t.start_time;
+              return (
+                <div key={t.id} className="panel-row">
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      {t.shift_type === "night" ? <Moon size={15} /> : <Sun size={15} />}
+                      <strong>{t.name}</strong>
+                      <Badge tone={t.shift_type === "night" ? "accent" : "neutral"}>
+                        {t.shift_type === "night" ? "Ca đêm" : "Ca ngày"}
+                      </Badge>
+                    </div>
+                    <div className="tabular" style={{ fontSize: 13, color: "var(--text-2)", marginTop: 3 }}>
+                      {t.start_time} – {t.end_time} {nextDay ? "(hôm sau)" : "(cùng ngày)"}
+                    </div>
+                  </div>
+                  <Badge tone="ok">Chuẩn 12h</Badge>
+                </div>
+              );
+            })
+          )}
+        </section>
+      ) : tab === "rules" ? (
         <div className="grid-split">
           <section className="panel">
             <div className="panel-head">
               <div>
-                <h2 className="panel-title">Danh sách mẫu ca</h2>
+                <h2 className="panel-title">Lịch sử phiên bản quy tắc ({ruleVersions.length})</h2>
+                <p className="panel-sub">FR22 · Quy tắc đang hiệu lực áp dụng cho mọi bản nháp và lần chạy tối ưu mới.</p>
               </div>
             </div>
-            {templates.length === 0 ? (
-              <div className="panel-body" style={{ color: "var(--text-2)" }}>Chưa có mẫu ca nào.</div>
+            {ruleVersions.length === 0 ? (
+              <div className="panel-body" style={{ color: "var(--text-2)" }}>Chưa có phiên bản quy tắc nào.</div>
             ) : (
-              templates.map((t) => {
-                const nextDay = t.end_time < t.start_time;
-                return (
-                  <div key={t.id} className="panel-row">
-                    <div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        {t.shift_type === "night" ? <Moon size={15} /> : <Sun size={15} />}
-                        <strong>{t.name}</strong>
-                        <Badge tone={t.shift_type === "night" ? "accent" : "neutral"}>
-                          {t.shift_type === "night" ? "Ca đêm" : "Ca ngày"}
-                        </Badge>
-                      </div>
-                      <div className="tabular" style={{ fontSize: 13, color: "var(--text-2)", marginTop: 3 }}>
-                        {t.start_time} – {t.end_time} {nextDay ? "(hôm sau)" : "(cùng ngày)"}
-                      </div>
+              ruleVersions.map((rv) => (
+                <div key={rv.id} className="panel-row">
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <ShieldCheck size={15} />
+                      <strong>Phiên bản v{rv.version_no}</strong>
+                      {rv.is_active ? <Badge tone="ok">Đang hiệu lực</Badge> : <Badge tone="neutral">Lịch sử</Badge>}
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn--ghost btn--sm"
-                      disabled={busy}
-                      onClick={() => handleDeleteTemplate(t.id)}
-                      aria-label={`Xóa ${t.name}`}
-                    >
-                      <Trash2 size={15} />
-                    </button>
+                    <div className="tabular" style={{ fontSize: 12.5, color: "var(--text-2)", marginTop: 4 }}>
+                      Nghỉ tối thiểu {rv.min_rest_hours}h · Tối đa {rv.max_shifts_week} ca / {rv.max_hours_week}h tuần · Trần OT{" "}
+                      {rv.ot_daily_limit_minutes / 60}h/ngày, {rv.ot_monthly_limit_minutes / 60}h/tháng,{" "}
+                      {rv.ot_yearly_limit_minutes / 60}h/năm · Hạn phản hồi OT {rv.ot_response_ttl_hours}h (trước ca{" "}
+                      {rv.ot_min_lead_hours}h)
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--text-3)", marginTop: 2 }}>
+                      Hiệu lực từ {fmtDateTime(rv.effective_from)}
+                    </div>
                   </div>
-                );
-              })
+                </div>
+              ))
             )}
           </section>
 
           <section className="panel">
             <div className="panel-head">
               <div>
-                <h2 className="panel-title">Tạo mẫu ca mới</h2>
+                <h2 className="panel-title">Ban hành phiên bản quy tắc mới</h2>
+                <p className="panel-sub">Thay đổi sẽ tự động đánh dấu các bản nháp chưa công bố sang STALE (BR11/T18).</p>
               </div>
             </div>
-            <form onSubmit={handleAddTemplate} className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              {tplError && <div className="banner banner--danger">{tplError}</div>}
-              <label className="field">
-                <span className="field__label">Tên mẫu ca</span>
-                <input className="input" value={tplName} onChange={(e) => setTplName(e.target.value)} placeholder="VD: Ca đêm bảo trì" required />
-              </label>
-              <label className="field">
-                <span className="field__label">Loại ca</span>
-                <select className="select" value={tplType} onChange={(e) => setTplType(e.target.value as "day" | "night")}>
-                  <option value="day">Ca ngày</option>
-                  <option value="night">Ca đêm</option>
-                </select>
-              </label>
+            <form onSubmit={handleCreateRuleVersion} className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div className="grid-2">
                 <label className="field">
-                  <span className="field__label">Giờ bắt đầu</span>
-                  <input type="time" className="input tabular" value={tplStart} onChange={(e) => setTplStart(e.target.value)} required />
+                  <span className="field__label">Nghỉ tối thiểu giữa ca (giờ)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={24}
+                    className="input tabular"
+                    value={ruleForm.min_rest_hours}
+                    onChange={(e) => setRuleForm((p) => ({ ...p, min_rest_hours: Number(e.target.value) }))}
+                    required
+                  />
                 </label>
                 <label className="field">
-                  <span className="field__label">Giờ kết thúc</span>
-                  <input type="time" className="input tabular" value={tplEnd} onChange={(e) => setTplEnd(e.target.value)} required />
+                  <span className="field__label">Số ca tối đa / tuần</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={7}
+                    className="input tabular"
+                    value={ruleForm.max_shifts_week}
+                    onChange={(e) => setRuleForm((p) => ({ ...p, max_shifts_week: Number(e.target.value) }))}
+                    required
+                  />
                 </label>
               </div>
-              {overnightHint && (
-                <div className="field__hint">Giờ kết thúc sớm hơn giờ bắt đầu: ca này sẽ kết thúc vào ngày hôm sau.</div>
-              )}
+              <div className="grid-2">
+                <label className="field">
+                  <span className="field__label">Tổng giờ tối đa / tuần</span>
+                  <input
+                    type="number"
+                    min={12}
+                    max={84}
+                    className="input tabular"
+                    value={ruleForm.max_hours_week}
+                    onChange={(e) => setRuleForm((p) => ({ ...p, max_hours_week: Number(e.target.value) }))}
+                    required
+                  />
+                </label>
+                <label className="field">
+                  <span className="field__label">Trần OT ngày (phút)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={720}
+                    step={30}
+                    className="input tabular"
+                    value={ruleForm.ot_daily_limit_minutes}
+                    onChange={(e) => setRuleForm((p) => ({ ...p, ot_daily_limit_minutes: Number(e.target.value) }))}
+                    required
+                  />
+                </label>
+              </div>
+              <div className="grid-2">
+                <label className="field">
+                  <span className="field__label">Trần OT tháng (phút)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={7200}
+                    step={60}
+                    className="input tabular"
+                    value={ruleForm.ot_monthly_limit_minutes}
+                    onChange={(e) => setRuleForm((p) => ({ ...p, ot_monthly_limit_minutes: Number(e.target.value) }))}
+                    required
+                  />
+                </label>
+                <label className="field">
+                  <span className="field__label">Trần OT năm (phút)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={36000}
+                    step={60}
+                    className="input tabular"
+                    value={ruleForm.ot_yearly_limit_minutes}
+                    onChange={(e) => setRuleForm((p) => ({ ...p, ot_yearly_limit_minutes: Number(e.target.value) }))}
+                    required
+                  />
+                </label>
+              </div>
+              <div className="grid-2">
+                <label className="field">
+                  <span className="field__label">Hạn phản hồi OT (giờ)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={168}
+                    className="input tabular"
+                    value={ruleForm.ot_response_ttl_hours}
+                    onChange={(e) => setRuleForm((p) => ({ ...p, ot_response_ttl_hours: Number(e.target.value) }))}
+                    required
+                  />
+                </label>
+                <label className="field">
+                  <span className="field__label">Tối thiểu trước giờ ca (giờ)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={24}
+                    className="input tabular"
+                    value={ruleForm.ot_min_lead_hours}
+                    onChange={(e) => setRuleForm((p) => ({ ...p, ot_min_lead_hours: Number(e.target.value) }))}
+                    required
+                  />
+                </label>
+              </div>
               <button type="submit" className="btn btn--primary" disabled={busy}>
-                <Plus size={15} /> Lưu mẫu ca
+                <Save size={15} /> Ban hành phiên bản quy tắc mới
               </button>
             </form>
           </section>

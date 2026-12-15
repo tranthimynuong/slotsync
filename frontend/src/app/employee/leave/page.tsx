@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Send } from "lucide-react";
+import { Send, XCircle } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { LeaveRequest } from "@/lib/types";
@@ -21,6 +21,7 @@ export default function EmployeeLeavePage() {
   const [items, setItems] = useState<LeaveRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -65,6 +66,19 @@ export default function EmployeeLeavePage() {
     }
   };
 
+  const handleCancel = async (leaveId: string) => {
+    setCancellingId(leaveId);
+    try {
+      await api.cancelLeave(leaveId);
+      toast("Đã hủy đơn nghỉ phép.", "info");
+      await load();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : (err as Error).message, "error");
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
   return (
     <>
       <div className="page-head">
@@ -89,21 +103,49 @@ export default function EmployeeLeavePage() {
               Bạn chưa gửi yêu cầu nghỉ nào.
             </div>
           ) : (
-            items.map((l) => (
-              <div key={l.id} className="panel-row">
-                <div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <strong className="tabular">{fmtRange(l.starts_at, l.ends_at)}</strong>
-                    <Badge tone={l.status === "pending" ? "warn" : l.status === "approved" ? "ok" : "danger"}>
-                      {l.status === "pending" ? "Chờ duyệt" : l.status === "approved" ? "Đã duyệt" : "Từ chối"}
-                    </Badge>
+            items.map((l) => {
+              const canCancel =
+                l.status === "pending" || (l.status === "approved" && Date.parse(l.starts_at) > Date.now());
+              const tone =
+                l.status === "pending"
+                  ? "warn"
+                  : l.status === "approved"
+                    ? "ok"
+                    : l.status === "cancelled"
+                      ? "neutral"
+                      : "danger";
+              const label =
+                l.status === "pending"
+                  ? "Chờ duyệt"
+                  : l.status === "approved"
+                    ? "Đã duyệt"
+                    : l.status === "cancelled"
+                      ? "Đã hủy"
+                      : "Từ chối";
+              return (
+                <div key={l.id} className="panel-row">
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <strong className="tabular">{fmtRange(l.starts_at, l.ends_at)}</strong>
+                      <Badge tone={tone}>{label}</Badge>
+                    </div>
+                    <div style={{ fontSize: 13, color: "var(--text-2)", marginTop: 3 }}>
+                      {l.reason || "Không có ghi chú"} · Gửi lúc {fmtDateTime(l.created_at)}
+                    </div>
                   </div>
-                  <div style={{ fontSize: 13, color: "var(--text-2)", marginTop: 3 }}>
-                    {l.reason || "Không có ghi chú"} · Gửi lúc {fmtDateTime(l.created_at)}
-                  </div>
+                  {canCancel && (
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      disabled={cancellingId === l.id}
+                      onClick={() => handleCancel(l.id)}
+                    >
+                      <XCircle size={14} /> {cancellingId === l.id ? "Đang hủy..." : "Hủy đơn"}
+                    </button>
+                  )}
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </section>
 

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Check, CheckCircle2, Clock, Copy, Lock, Plus, QrCode, RefreshCw, RotateCcw, Send, Trash2, X } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, Clock, Copy, Download, Lock, Plus, QrCode, RefreshCw, RotateCcw, Send, ShieldAlert, Trash2, X } from "lucide-react";
 import {
   api,
   type AttendanceAdjustment,
@@ -19,6 +19,8 @@ import { useAuth } from "@/lib/auth";
 import { hasPermission } from "@/lib/rbac";
 import type { Employee, Team } from "@/lib/types";
 import { fmtDateTime, fmtMinutes } from "@/lib/time";
+import { downloadCsv } from "@/lib/exportUtils";
+import { QrCodeSvg } from "@/components/QrCodeSvg";
 import { Badge, EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/ui";
 
 const PERIOD_STATUS_LABEL: Record<TimesheetPeriod["status"], string> = {
@@ -47,7 +49,7 @@ export default function ManagerAttendancePage() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [teamFilter, setTeamFilter] = useState("");
   const [empFilter, setEmpFilter] = useState("");
-  const [anomalyFilter, setAnomalyFilter] = useState<"ALL" | "ANOMALY" | "PENDING_OT" | "UNRESOLVED">("ALL");
+  const [anomalyFilter, setAnomalyFilter] = useState<"ALL" | "ANOMALY" | "PENDING_OT" | "UNRESOLVED" | "FRAUD_RISK">("ALL");
   const [drillEmpId, setDrillEmpId] = useState("");
   const [returnReasonInput, setReturnReasonInput] = useState("");
   const [adjNotes, setAdjNotes] = useState<Record<string, string>>({});
@@ -202,6 +204,7 @@ export default function ManagerAttendancePage() {
       if (anomalyFilter === "ANOMALY" && !e.anomaly_code) return false;
       if (anomalyFilter === "UNRESOLVED" && (!e.anomaly_code || e.anomaly_resolved)) return false;
       if (anomalyFilter === "PENDING_OT" && (e.pending_ot_minutes === 0 || e.ot_approved)) return false;
+      if (anomalyFilter === "FRAUD_RISK" && e.risk_level !== "MEDIUM" && e.risk_level !== "HIGH") return false;
       return true;
     });
   }, [entries, empMap, teamFilter, drillEmpId, empFilter, anomalyFilter]);
@@ -476,6 +479,45 @@ export default function ManagerAttendancePage() {
           <button type="button" className="btn btn--secondary btn--sm" onClick={() => selectedId && void loadPeriodDetail(selectedId)}>
             <RefreshCw size={14} /> Làm mới kỳ
           </button>
+          {selectedPeriod && filteredEntries.length > 0 && (
+            <button
+              type="button"
+              className="btn btn--secondary btn--sm"
+              onClick={() =>
+                downloadCsv(
+                  `bang-cong-${selectedPeriod.period_month.slice(0, 7)}.csv`,
+                  [
+                    "Nhân viên",
+                    "Ngày công",
+                    "Giờ vào thực tế",
+                    "Giờ ra thực tế",
+                    "Phút thực làm",
+                    "Phút thường",
+                    "Phút đêm",
+                    "OT chờ duyệt (phút)",
+                    "Ngoại lệ",
+                    "Rủi ro GPS",
+                    "Cờ gian lận",
+                  ],
+                  filteredEntries.map((e) => [
+                    empName(e.employee_id),
+                    e.work_date,
+                    e.check_in_at ? fmtDateTime(e.check_in_at) : "",
+                    e.check_out_at ? fmtDateTime(e.check_out_at) : "",
+                    e.actual_worked_minutes,
+                    e.regular_minutes,
+                    e.night_minutes,
+                    e.pending_ot_minutes,
+                    e.anomaly_code ?? "",
+                    e.risk_level ?? "LOW",
+                    (e.fraud_flags ?? []).join(" | "),
+                  ]),
+                )
+              }
+            >
+              <Download size={14} /> Xuất CSV
+            </button>
+          )}
         </div>
       </div>
 
@@ -659,13 +701,16 @@ export default function ManagerAttendancePage() {
                   gap: 12,
                 }}
               >
-                <div>
-                  <div style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>
-                    Kiosk cổng <strong>{kioskQr.gate_code}</strong> ({kioskQr.gate_name}) · Đổi mã sau{" "}
-                    <strong className="tabular">{kioskRemainingSec}s</strong>
-                  </div>
-                  <div style={{ fontFamily: "var(--font-mono)", fontSize: 16, fontWeight: 600, marginTop: 4 }}>
-                    {kioskQr.qr_token}
+                <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
+                  <QrCodeSvg value={kioskQr.qr_token} size={148} />
+                  <div>
+                    <div style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>
+                      Kiosk cổng <strong>{kioskQr.gate_code}</strong> ({kioskQr.gate_name}) · Đổi mã sau{" "}
+                      <strong className="tabular">{kioskRemainingSec}s</strong>
+                    </div>
+                    <div style={{ fontFamily: "var(--font-mono)", fontSize: 15, fontWeight: 600, marginTop: 4 }}>
+                      {kioskQr.qr_token}
+                    </div>
                   </div>
                 </div>
                 <button
@@ -765,6 +810,15 @@ export default function ManagerAttendancePage() {
                 >
                   <Clock size={14} /> OT chờ xác nhận: <strong>{readiness.pending_ot_entries_count} ca ({fmtMinutes(readiness.pending_ot_minutes)})</strong>
                 </button>
+                {(readiness.unconfirmed_high_risk_count ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={() => setAnomalyFilter("FRAUD_RISK")}
+                  >
+                    <ShieldAlert size={14} /> Rủi ro GPS HIGH: <strong>{readiness.unconfirmed_high_risk_count}</strong>
+                  </button>
+                )}
                 <Badge tone={readiness.pending_adjustments_count > 0 ? "warn" : "neutral"}>
                   Giải trình chờ duyệt: {readiness.pending_adjustments_count}
                 </Badge>
@@ -825,6 +879,7 @@ export default function ManagerAttendancePage() {
           <option value="UNRESOLVED">Còn ngoại lệ chưa xử lý</option>
           <option value="PENDING_OT">Có OT chờ xác nhận</option>
           <option value="ANOMALY">Có ngoại lệ</option>
+          <option value="FRAUD_RISK">Cảnh báo rủi ro GPS (MEDIUM/HIGH)</option>
         </select>
         {drillEmpId && (
           <button type="button" className="btn btn--secondary btn--sm" onClick={() => setDrillEmpId("")}>
@@ -908,6 +963,15 @@ export default function ManagerAttendancePage() {
                       ) : (
                         <Badge tone="ok">Hợp lệ</Badge>
                       )}
+                      {e.risk_level && e.risk_level !== "LOW" && (
+                        <>
+                          {" "}
+                          <Badge tone={e.risk_level === "HIGH" ? "danger" : "warn"}>
+                            <ShieldAlert size={11} style={{ marginRight: 4 }} />
+                            GPS {e.risk_level} ({e.risk_score ?? 0}){e.fraud_flags && e.fraud_flags.length > 0 ? `: ${e.fraud_flags.join(", ")}` : ""}
+                          </Badge>
+                        </>
+                      )}
                       <div className="tabular" style={{ fontSize: 12, color: "var(--text-2)" }}>
                         Lịch: {e.scheduled_start_at && e.scheduled_end_at ? `${fmtDateTime(e.scheduled_start_at)} → ${fmtDateTime(e.scheduled_end_at)}` : "Ngoài lịch"} · Thực tế:{" "}
                         {e.check_in_at ? fmtDateTime(e.check_in_at) : "Thiếu"} → {e.check_out_at ? fmtDateTime(e.check_out_at) : "Thiếu"}
@@ -923,7 +987,11 @@ export default function ManagerAttendancePage() {
                         {e.resolution_note ? ` · Ghi chú: ${e.resolution_note}` : ""}
                       </div>
                     </div>
-                    {canConfirm && selectedPeriod?.status !== "LOCKED" && (!e.anomaly_resolved || (e.pending_ot_minutes > 0 && !e.ot_approved)) && (
+                    {canConfirm &&
+                      selectedPeriod?.status !== "LOCKED" &&
+                      (!e.anomaly_resolved ||
+                        (e.pending_ot_minutes > 0 && !e.ot_approved) ||
+                        (e.risk_level === "HIGH" && !e.confirmed_by_manager_id)) && (
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                         <input
                           className="input"

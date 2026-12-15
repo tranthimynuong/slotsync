@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PARENTS = Path(__file__).resolve().parents
@@ -51,6 +51,13 @@ class Settings(BaseSettings):
 
     jwt_secret_key: str = "dev-only-secret-key-change-in-production-32chars"
     jwt_algorithm: str = "HS256"
+
+    @model_validator(mode="after")
+    def _guard_production_secret(self):
+        if self.app_env.lower() == "production":
+            if self.jwt_secret_key.startswith("dev-only-") or len(self.jwt_secret_key) < 32:
+                raise ValueError("JWT_SECRET_KEY must be a unique >=32-char secret when APP_ENV=production")
+        return self
     access_token_expire_minutes: int = 60
     refresh_token_expire_days: int = 7
 

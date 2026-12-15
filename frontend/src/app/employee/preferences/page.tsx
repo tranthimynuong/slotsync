@@ -41,18 +41,16 @@ function PreferencesContent() {
     load();
   }, [load]);
 
-  const toggle = async (item: MyShift & { open: boolean }) => {
+  const choose = async (item: MyShift & { open: boolean }, prefType: "PREFER" | "AVOID") => {
     setSavingId(item.shift.id);
     try {
-      if (item.preferred) {
-        await api.removePreference(item.shift.id);
-        setItems((prev) => prev.map((x) => (x.shift.id === item.shift.id ? { ...x, preferred: false } : x)));
-        toast("Đã bỏ nguyện vọng ca.", "info");
-      } else {
-        await api.addPreference(item.shift.id);
-        setItems((prev) => prev.map((x) => (x.shift.id === item.shift.id ? { ...x, preferred: true } : x)));
-        toast("Đã lưu nguyện vọng ca.", "success");
-      }
+      await api.setPreference(item.shift.id, prefType);
+      setItems((prev) =>
+        prev.map((x) =>
+          x.shift.id === item.shift.id ? { ...x, preferred: prefType === "PREFER", preference_type: prefType } : x,
+        ),
+      );
+      toast(prefType === "PREFER" ? "Đã lưu nguyện vọng ưu tiên ca." : "Đã lưu nguyện vọng tránh ca.", "success");
     } catch (e) {
       toast(e instanceof ApiError ? e.message : (e as Error).message, "error");
     } finally {
@@ -60,7 +58,9 @@ function PreferencesContent() {
     }
   };
 
-  const selectedCount = items.filter((i) => i.preferred).length;
+  const preferCount = items.filter((i) => i.preference_type === "PREFER").length;
+  const avoidCount = items.filter((i) => i.preference_type === "AVOID").length;
+  const isPastCutoff = cutoff ? Date.now() >= Date.parse(cutoff.employee_cutoff_exclusive) : false;
 
   return (
     <>
@@ -92,10 +92,15 @@ function PreferencesContent() {
                 Hạn chốt sửa nguyện vọng: <strong>{cutoff?.employee_cutoff_display ?? "23:59 Thứ Năm (giờ VN)"}</strong> (đồng bộ với hạn đăng ký OT & nghỉ phép; lịch công bố chiều Thứ Sáu).
               </p>
             </div>
-            <Badge tone="accent">Đã chọn {selectedCount} ca</Badge>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <Badge tone="ok">Ưu tiên {preferCount}</Badge>
+              <Badge tone="warn">Tránh {avoidCount}</Badge>
+              {isPastCutoff && <Badge tone="danger">Đã quá hạn chốt tuần</Badge>}
+            </div>
           </div>
           {items.map((item) => {
             const busy = savingId === item.shift.id;
+            const pref = item.preference_type;
             return (
               <div key={item.shift.id} className="panel-row">
                 <div>
@@ -105,25 +110,38 @@ function PreferencesContent() {
                     <span className="mono" style={{ fontSize: 12, color: "var(--text-3)" }}>
                       {item.shift.code}
                     </span>
-                    {item.preferred && (
+                    {pref === "PREFER" && (
                       <Badge tone="ok">
-                        <Check size={11} /> Đã lưu nguyện vọng
+                        <Check size={11} /> Ưu tiên ca
                       </Badge>
                     )}
-                    {!item.open && <Badge tone="neutral">Đã qua giờ bắt đầu</Badge>}
+                    {pref === "AVOID" && <Badge tone="warn">Tránh ca</Badge>}
+                    {!item.open && (
+                      <Badge tone="neutral">{isPastCutoff ? "Đã khóa sau hạn chốt" : "Đã qua giờ bắt đầu"}</Badge>
+                    )}
                   </div>
                   <div className="tabular" style={{ fontSize: 13, color: "var(--text-2)", marginTop: 3 }}>
                     {fmtRange(item.shift.starts_at, item.shift.ends_at)}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className={`btn btn--sm ${item.preferred ? "btn--secondary" : "btn--primary"}`}
-                  disabled={!item.open || busy}
-                  onClick={() => toggle(item)}
-                >
-                  {busy ? "Đang lưu..." : item.preferred ? "Bỏ chọn" : "Chọn nguyện vọng"}
-                </button>
+                <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className={`btn btn--sm ${pref === "PREFER" ? "btn--primary" : "btn--secondary"}`}
+                    disabled={!item.open || busy || pref === "PREFER"}
+                    onClick={() => choose(item, "PREFER")}
+                  >
+                    {busy ? "…" : "Ưu tiên"}
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn--sm ${pref === "AVOID" ? "btn--dark" : "btn--secondary"}`}
+                    disabled={!item.open || busy || pref === "AVOID"}
+                    onClick={() => choose(item, "AVOID")}
+                  >
+                    {busy ? "…" : "Tránh ca"}
+                  </button>
+                </div>
               </div>
             );
           })}
