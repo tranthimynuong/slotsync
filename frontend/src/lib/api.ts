@@ -127,7 +127,10 @@ async function rawRequest<T>(
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
     });
     const status = res.status;
-    const data: unknown = status === 204 ? null : await res.json().catch(() => null);
+    const data: unknown = status === 204 ? null : await res.json().catch(() => {
+      if (res.ok) throw new ApiError(status, "INVALID_RESPONSE", "Máy chủ trả về dữ liệu không hợp lệ. Vui lòng thử lại.");
+      return null;
+    });
 
     if (status >= 400) {
       const errBody = data as ApiErrorBody | null;
@@ -692,6 +695,40 @@ export const api = {
     rawRequest<TransferProposal>("POST", "/transfer-proposals", { body }),
   decideTransferProposal: (id: string, approved: boolean, note?: string) =>
     rawRequest<TransferProposal>("PATCH", `/transfer-proposals/${id}`, { body: { decision: approved ? "APPROVED" : "REJECTED", review_note: note } }),
+  // ---- Shift Swaps ----
+  shiftSwaps: (statusFilter?: string) =>
+    rawRequest<import("./types").ShiftSwap[]>(
+      "GET",
+      statusFilter ? `/shift-swaps?status=${encodeURIComponent(statusFilter)}` : "/shift-swaps",
+    ),
+  swapEligiblePeers: (assignmentId: string) =>
+    rawRequest<import("./types").SwapPeerCandidate[]>(
+      "GET",
+      `/shift-swaps/eligible-peers?assignment_id=${encodeURIComponent(assignmentId)}`,
+    ),
+  createShiftSwap: (body: {
+    requester_assignment_id: string;
+    mode: "DIRECT" | "OPEN";
+    target_employee_id?: string | null;
+    reason?: string;
+  }) => rawRequest<import("./types").ShiftSwap>("POST", "/shift-swaps", { body }),
+  previewShiftSwap: (id: string) =>
+    rawRequest<{
+      swap_id: string;
+      eligible: boolean;
+      target_overtime_minutes: number;
+      violations: { code: string; message: string }[];
+    }>("GET", `/shift-swaps/${id}/preview`),
+  respondShiftSwap: (id: string, accept: boolean, accepted_overtime_minutes?: number, note?: string) =>
+    rawRequest<import("./types").ShiftSwap>("POST", `/shift-swaps/${id}/respond`, {
+      body: { accept, accepted_overtime_minutes, note },
+    }),
+  cancelShiftSwap: (id: string) =>
+    rawRequest<import("./types").ShiftSwap>("POST", `/shift-swaps/${id}/cancel`),
+  decideShiftSwap: (id: string, approved: boolean, review_note?: string) =>
+    rawRequest<import("./types").ShiftSwap>("POST", `/shift-swaps/${id}/decision`, {
+      body: { approved, review_note },
+    }),
   // ---- Auth ----
   login: async (email: string, password: string): Promise<LoginResponse> => {
     const res = await rawRequest<V5TokenResponse>("POST", "/auth/login", {

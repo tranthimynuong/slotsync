@@ -6,13 +6,13 @@ import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { LeaveRequest } from "@/lib/types";
 import { addDays, fmtDateTime, fmtRange, fromLocalInput, toLocalInput, vnIso, weekStartOf } from "@/lib/time";
-import { Badge, ErrorPanel, LoadingPanel } from "@/components/ui";
+import { Badge, EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/ui";
 
 export default function EmployeeLeavePage() {
   const { toast } = useAuth();
   const nextWed = addDays(addDays(weekStartOf(new Date()), 7), 2);
-  const [startsAt, setStartsAt] = useState(() => toLocalInput(vnIso(nextWed, "19:00")));
-  const [endsAt, setEndsAt] = useState(() => toLocalInput(vnIso(addDays(nextWed, 1), "07:00")));
+  const [startsAt, setStartsAt] = useState(() => toLocalInput(vnIso(nextWed, "06:00")));
+  const [endsAt, setEndsAt] = useState(() => toLocalInput(vnIso(nextWed, "14:00")));
   const [leaveType, setLeaveType] = useState<"PLANNED" | "EMERGENCY">("PLANNED");
   const [reason, setReason] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
@@ -40,9 +40,25 @@ export default function EmployeeLeavePage() {
     load();
   }, [load]);
 
+  const selectShiftRange = (startTime: string, endTime: string) => {
+    const date = startsAt.slice(0, 10);
+    if (!date) return;
+    const endDate = endTime < startTime ? addDays(date, 1) : date;
+    setStartsAt(toLocalInput(vnIso(date, startTime)));
+    setEndsAt(toLocalInput(vnIso(endDate, endTime)));
+  };
+
+  const isInvalidRange = Boolean(startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt));
+  const activeQuickRange = `${startsAt.slice(11, 16)}-${endsAt.slice(11, 16)}`;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    if (isInvalidRange) {
+      setFormError("Thời điểm kết thúc phải sau thời điểm bắt đầu.");
+      return;
+    }
+    if (submitting) return;
     setSubmitting(true);
     try {
       await api.createMyLeave({
@@ -67,6 +83,7 @@ export default function EmployeeLeavePage() {
   };
 
   const handleCancel = async (leaveId: string) => {
+    if (cancellingId) return;
     setCancellingId(leaveId);
     try {
       await api.cancelLeave(leaveId);
@@ -99,8 +116,11 @@ export default function EmployeeLeavePage() {
           {loading ? (
             <div className="panel-body"><LoadingPanel rows={3} /></div>
           ) : items.length === 0 ? (
-            <div className="panel-body" style={{ padding: "32px 22px", color: "var(--text-2)", textAlign: "center" }}>
-              Bạn chưa gửi yêu cầu nghỉ nào.
+            <div className="panel-body">
+              <EmptyPanel
+                title="Chưa có đơn nghỉ nào"
+                description="Bạn chưa gửi yêu cầu nghỉ phép nào. Sử dụng biểu mẫu bên cạnh để đăng ký nghỉ theo kế hoạch hoặc báo nghỉ khẩn cấp."
+              />
             </div>
           ) : (
             items.map((l) => {
@@ -137,7 +157,7 @@ export default function EmployeeLeavePage() {
                     <button
                       type="button"
                       className="btn btn--ghost btn--sm"
-                      disabled={cancellingId === l.id}
+                      disabled={Boolean(cancellingId)}
                       onClick={() => handleCancel(l.id)}
                     >
                       <XCircle size={14} /> {cancellingId === l.id ? "Đang hủy..." : "Hủy đơn"}
@@ -182,6 +202,31 @@ export default function EmployeeLeavePage() {
                 </div>
               )}
             </div>
+            <div className="field" role="group" aria-label="Chọn nhanh khoảng giờ theo ca">
+              <span className="field__label">Chọn nhanh theo ca</span>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                {[
+                  { label: "Ca sáng (06:00–14:00)", start: "06:00", end: "14:00" },
+                  { label: "Ca chiều (14:00–22:00)", start: "14:00", end: "22:00" },
+                  { label: "Ca đêm (22:00–06:00)", start: "22:00", end: "06:00" },
+                  { label: "Cả ngày (06:00–22:00)", start: "06:00", end: "22:00" },
+                ].map((range) => {
+                  const isActiveRange = activeQuickRange === `${range.start}-${range.end}`;
+                  return (
+                    <button
+                      key={range.label}
+                      type="button"
+                      className={`btn btn--sm ${isActiveRange ? "btn--primary-soft" : "btn--secondary"}`}
+                      aria-pressed={isActiveRange}
+                      disabled={!startsAt}
+                      onClick={() => selectShiftRange(range.start, range.end)}
+                    >
+                      {range.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <label className="field">
               <span className="field__label">Ngày giờ bắt đầu</span>
               <input
@@ -199,8 +244,12 @@ export default function EmployeeLeavePage() {
                 className="input tabular"
                 value={endsAt}
                 onChange={(e) => setEndsAt(e.target.value)}
+                aria-invalid={isInvalidRange}
                 required
               />
+              {isInvalidRange && (
+                <span className="field__error">Thời điểm kết thúc phải sau thời điểm bắt đầu.</span>
+              )}
             </label>
             <label className="field">
               <span className="field__label">Lý do</span>

@@ -163,7 +163,7 @@ def test_br04_counts_five_half_shifts_as_five_shifts() -> None:
         demands.append(DemandSpec(shift_id, position, "OPERATOR", 1))
         assignments.append(AssignmentSpec(employee.id, shift_id, position, 1, 1,
                                           _dt(2027, 1, day, 7), _dt(2027, 1, day, 13), employee.team_id))
-    snapshot = SchedulingSnapshot(week_start=week, rules=RuleConfig(), employees=(employee,),
+    snapshot = SchedulingSnapshot(week_start=week, rules=RuleConfig(max_shifts_week=4), employees=(employee,),
                                   position_required_caps={position: frozenset()},
                                   shifts=tuple(shifts), demands=tuple(demands))
     report = RuleValidator().validate(snapshot, assignments)

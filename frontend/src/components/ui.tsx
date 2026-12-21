@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useEffect } from "react";
-import { AlertCircle, ChevronLeft, ChevronRight, RefreshCw, X } from "lucide-react";
+import React, { useEffect, useRef } from "react";
+import { AlertCircle, ChevronLeft, ChevronRight, Inbox, RefreshCw, X } from "lucide-react";
 import { addDays, relativeWeek, weekLabel, weekStartOf } from "@/lib/time";
 
 export function Badge({
@@ -123,9 +123,9 @@ export function RadialGauge({
   dangerRatio?: number;
 }) {
   const totalTicks = 24;
-  const clamped = Math.max(0, Math.min(100, percent));
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0));
   const filledTicks = Math.round((clamped / 100) * totalTicks);
-  const dangerTicks = Math.min(totalTicks - filledTicks, Math.round(dangerRatio * totalTicks));
+  const dangerTicks = Math.min(totalTicks - filledTicks, Math.round((Number.isFinite(dangerRatio) ? Math.max(0, Math.min(1, dangerRatio)) : 0) * totalTicks));
 
   const startDeg = -205;
   const sweepDeg = 230;
@@ -212,13 +212,15 @@ export function WeeklyBarChart({
     hasShortage: boolean;
   }[];
 }) {
-  const maxVal = Math.max(1, ...items.map((it) => Math.max(it.required, it.assigned)));
+  const safeCount = (value: number) => Number.isFinite(value) ? Math.max(0, value) : 0;
+  const maxVal = Math.max(1, ...items.map((it) => Math.max(safeCount(it.required), safeCount(it.assigned))));
+  if (!items.length) return <EmptyPanel title="Chưa có dữ liệu biểu đồ" description="Biểu đồ sẽ xuất hiện khi có dữ liệu định biên." />;
 
   return (
     <div style={{ display: "grid", gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))`, gap: 10, alignItems: "end", paddingTop: 12 }}>
       {items.map((it) => {
-        const pct = Math.max(10, Math.round((it.assigned / maxVal) * 100));
-        const reqPct = Math.max(12, Math.round((it.required / maxVal) * 100));
+        const pct = Math.max(10, Math.round((safeCount(it.assigned) / maxVal) * 100));
+        const reqPct = Math.max(12, Math.round((safeCount(it.required) / maxVal) * 100));
         return (
           <div key={it.key} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
             <div
@@ -321,27 +323,45 @@ export function EmptyPanel({
   title,
   description,
   action,
+  icon,
 }: {
   title: string;
   description: string;
   action?: React.ReactNode;
+  icon?: React.ReactNode;
 }) {
   return (
     <div className="panel">
       <div
         className="panel-body"
         style={{
-          padding: "40px 24px",
+          padding: "44px 24px",
           textAlign: "center",
           display: "flex",
           flexDirection: "column",
           alignItems: "center",
-          gap: 8,
+          gap: 10,
         }}
       >
-        <div style={{ fontSize: 15.5, fontWeight: 600, letterSpacing: "-0.01em" }}>{title}</div>
-        <p style={{ fontSize: 13.5, color: "var(--text-2)", maxWidth: 440 }}>{description}</p>
-        {action && <div style={{ marginTop: 10 }}>{action}</div>}
+        <div
+          aria-hidden="true"
+          style={{
+            width: 44,
+            height: 44,
+            borderRadius: 14,
+            background: "var(--surface-muted)",
+            border: "1px solid var(--hairline)",
+            color: "var(--text-3)",
+            display: "grid",
+            placeItems: "center",
+            marginBottom: 2,
+          }}
+        >
+          {icon ?? <Inbox size={20} strokeWidth={1.75} />}
+        </div>
+        <div style={{ fontSize: 15.5, fontWeight: 600, letterSpacing: "-0.01em", color: "var(--text)" }}>{title}</div>
+        <p style={{ fontSize: 13.5, color: "var(--text-2)", maxWidth: 440, lineHeight: 1.55 }}>{description}</p>
+        {action && <div style={{ marginTop: 8 }}>{action}</div>}
       </div>
     </div>
   );
@@ -362,19 +382,39 @@ export function Drawer({
   children: React.ReactNode;
   footer?: React.ReactNode;
 }) {
+  const dialogRef = useRef<HTMLElement>(null);
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
+
   useEffect(() => {
     if (!open) return;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const dialog = dialogRef.current;
+    dialog?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") { e.preventDefault(); closeRef.current(); }
+      if (e.key !== "Tab" || !dialog) return;
+      const controls = Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')).filter((el) => el.getClientRects().length > 0);
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (!first) { e.preventDefault(); dialog.focus(); }
+      else if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (document.activeElement === last || document.activeElement === dialog)) { e.preventDefault(); first.focus(); }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = previousOverflow;
+      previouslyFocused?.focus();
+    };
+  }, [open]);
 
   return (
     <>
       <div className={`scrim ${open ? "open" : ""}`} onClick={onClose} aria-hidden={!open} />
-      <aside className={`drawer ${open ? "open" : ""}`} role="dialog" aria-modal={open} aria-label={title}>
+      <aside ref={dialogRef} tabIndex={-1} inert={!open} aria-hidden={!open} className={`drawer ${open ? "open" : ""}`} role="dialog" aria-modal={open} aria-label={title}>
         <div className="drawer__head">
           <div>
             <h2 style={{ fontSize: 17.5, fontWeight: 600, letterSpacing: "-0.02em" }}>{title}</h2>

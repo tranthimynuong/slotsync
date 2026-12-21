@@ -9,11 +9,11 @@ from app.models.enums import OptimizationMode, PreferenceType, SolverAlgorithm, 
 @dataclass(frozen=True)
 class RuleConfig:
     min_rest_hours: int = 12
-    max_shifts_week: int = 4
+    max_shifts_week: int = 6
     max_hours_week: int = 48
-    ot_daily_limit_minutes: int = 360
-    ot_monthly_limit_minutes: int = 1440
-    ot_yearly_limit_minutes: int = 7200
+    ot_daily_limit_minutes: int = 240
+    ot_monthly_limit_minutes: int = 2400
+    ot_yearly_limit_minutes: int = 12000
     ot_response_ttl_hours: int = 24
     ot_min_lead_hours: int = 2
 

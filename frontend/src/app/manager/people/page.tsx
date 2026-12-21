@@ -1,5 +1,7 @@
 "use client";
 
+import { fmtNumber } from "@/lib/format";
+
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -164,6 +166,7 @@ export default function ManagerPeoplePage() {
 
   const saveEmployeeProfile = async () => {
     if (!selectedEmp) return;
+    if (busy) return;
     setBusy(true);
     try {
       await api.updateEmployee(selectedEmp.id, {
@@ -210,6 +213,7 @@ export default function ManagerPeoplePage() {
     e.preventDefault();
     const teamId = newEmpTeamId || teams[0]?.id;
     if (!teamId) return;
+    if (busy) return;
     setBusy(true);
     try {
       await api.createEmployee({
@@ -233,6 +237,7 @@ export default function ManagerPeoplePage() {
   const handleCreateEmpTerm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!contractEmpId) return;
+    if (busy) return;
     setBusy(true);
     try {
       await api.createEmploymentTerm({
@@ -253,6 +258,7 @@ export default function ManagerPeoplePage() {
   const handleCreateCompTerm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!contractEmpId) return;
+    if (busy) return;
     setBusy(true);
     try {
       await api.createCompensationTerm({
@@ -273,6 +279,7 @@ export default function ManagerPeoplePage() {
   const handleRecordOtBalance = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!contractEmpId) return;
+    if (busy) return;
     setBusy(true);
     try {
       await api.recordInitialOtBalance({
@@ -697,7 +704,7 @@ export default function ManagerPeoplePage() {
                             <div className={styles.orgTitleRow}>
                               <span className={styles.orgTitle}>{team.name}</span>
                               <Badge tone={team.first_phase === "day" ? "ok" : "accent"}>
-                                {team.first_phase === "day" ? "Pha đầu: Ca ngày" : "Pha đầu: Ca đêm"}
+                                Chu kỳ 3 ca 8h (2M–2A–2N–2O)
                               </Badge>
                             </div>
                             <div className={styles.orgMeta}>
@@ -973,7 +980,7 @@ export default function ManagerPeoplePage() {
                         <Badge tone="neutral">{group.items.length} nhân sự</Badge>
                         {group.team && (
                           <span className={styles.groupSub}>
-                            {group.team.first_phase === "day" ? "Pha đầu: Ca ngày" : "Pha đầu: Ca đêm"} ·{" "}
+                            Chu kỳ 3 ca 8h (2M–2A–2N–2O) ·{" "}
                             {activeInGroup}/{group.items.length} hoạt động
                           </span>
                         )}
@@ -1070,7 +1077,7 @@ export default function ManagerPeoplePage() {
                     <Users size={12} /> {t.member_count ?? 0} nhân sự
                   </Badge>
                   <Badge tone={t.first_phase === "day" ? "ok" : "accent"}>
-                    3 tuần đầu: {t.first_phase === "day" ? "Ca ngày" : "Ca đêm"}
+                    Chu kỳ 3 ca 8h (2M–2A–2N–2O)
                   </Badge>
                 </div>
                 <div style={{ fontSize: 13, color: "var(--text-2)", marginTop: 4 }}>
@@ -1255,16 +1262,16 @@ export default function ManagerPeoplePage() {
                       <div key={ct.id} className="panel-row">
                         <div>
                           <strong className="tabular">
-                            Lương cơ bản: {Number(ct.base_monthly_salary).toLocaleString("vi-VN")} ₫
+                            Lương cơ bản: {fmtNumber(ct.base_monthly_salary)} ₫
                           </strong>
                           <div className="tabular" style={{ fontSize: 12.5, color: "var(--text-2)", marginTop: 3 }}>
                             Hiệu lực: {ct.effective_from} → {ct.effective_to ?? "Không thời hạn"} · Đóng BH:{" "}
-                            {Number(ct.insurance_salary_base).toLocaleString("vi-VN")} ₫ · Phụ cấp ca/ăn/đi lại:{" "}
-                            {(
+                            {fmtNumber(ct.insurance_salary_base)} ₫ · Phụ cấp ca/ăn/đi lại:{" "}
+                            {fmtNumber(
                               Number(ct.shift_allowance) +
                               Number(ct.meal_allowance) +
                               Number(ct.transport_allowance)
-                            ).toLocaleString("vi-VN")}{" "}
+                            )}{" "}
                             ₫
                           </div>
                         </div>

@@ -21,8 +21,8 @@ class ShiftTemplate(Base, UUIDMixin, CreatedAtMixin):
         nullable=False,
     )
     start_time: Mapped[time] = mapped_column(Time, nullable=False)
-    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=720)
-    split_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=360)
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=480)
+    split_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=240)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 

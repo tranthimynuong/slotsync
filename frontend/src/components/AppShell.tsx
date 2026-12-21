@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
+  ArrowLeft,
   Bell,
   Building2,
   Calendar,
@@ -17,10 +18,14 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  PanelLeftClose,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Sparkles,
+  User,
   Users,
   X,
 } from "lucide-react";
@@ -28,9 +33,13 @@ import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { DEMO_ACCOUNTS, DEMO_PASSWORD, type DemoAccount } from "@/lib/demoAccounts";
 
-const SHOW_DEMO_ACCOUNTS = process.env.NEXT_PUBLIC_ENABLE_DEMO_ACCOUNTS !== "false";
+const SHOW_DEMO_ACCOUNTS = process.env.NEXT_PUBLIC_ENABLE_DEMO_ACCOUNTS === "true";
 import { defaultRouteForUser, hasAnyPermission, hasPermission, ROLE_LABELS } from "@/lib/rbac";
 import { BrandLogo } from "@/components/BrandLogo";
+import { AiCopilotDrawer } from "@/components/ai/AiCopilotDrawer";
+import { CommandPalette, type CommandItem } from "@/components/CommandPalette";
+
+import type { Role } from "@/lib/types";
 
 interface NavItem {
   href: string;
@@ -38,6 +47,7 @@ interface NavItem {
   icon: React.ReactNode;
   badge?: number;
   permission?: string;
+  excludeRoles?: Role[];
 }
 
 interface NavGroup {
@@ -45,7 +55,7 @@ interface NavGroup {
   items: NavItem[];
 }
 
-export function AppShell({
+function AppShellContent({
   role,
   children,
 }: {
@@ -53,13 +63,29 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const [collapsed, setCollapsed] = useState(false);
   const router = useRouter();
   const { user, login, logout, toast } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [unread, setUnread] = useState(0);
   const [pendingConsents, setPendingConsents] = useState(0);
+  const [pendingRequests, setPendingRequests] = useState(0);
   const [switchingEmail, setSwitchingEmail] = useState<string | null>(null);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   async function handleQuickSwitch(account: DemoAccount) {
     if (switchingEmail || user?.email?.toLowerCase() === account.email.toLowerCase()) return;
@@ -105,6 +131,15 @@ export function AppShell({
         })
         .catch(() => {});
     }
+    if (role === "manager" && hasAnyPermission(user, ["leave.read", "overtime.decide", "transfer.read"])) {
+      api
+        .dashboardCounts()
+        .then((dash) => {
+          if (!alive) return;
+          setPendingRequests((dash.pending_leaves ?? 0) + (dash.pending_consents ?? 0));
+        })
+        .catch(() => {});
+    }
     return () => {
       alive = false;
     };
@@ -118,28 +153,31 @@ export function AppShell({
     ],
   };
 
+  const isDeptManager = user?.role === "manager";
   const managerGroups: NavGroup[] = [
     {
-      label: "Điều hành ca",
+      label: "",
       items: [
-        { href: "/manager", label: "Tổng quan", icon: <LayoutDashboard size={16} strokeWidth={1.75} />, permission: "attendance.confirm" },
-        { href: "/manager/scheduling", label: "Lịch", icon: <Calendar size={16} strokeWidth={1.75} />, permission: "schedule.read" },
-        { href: "/manager/setup", label: "Ca & định biên", icon: <Sliders size={16} strokeWidth={1.75} />, permission: "shifts.manage" },
-        { href: "/manager/people", label: "Nhân sự & tổ", icon: <Users size={16} strokeWidth={1.75} />, permission: "hr.read" },
-        { href: "/manager/requests", label: "Yêu cầu nhân sự", icon: <CalendarClock size={16} strokeWidth={1.75} />, permission: "leave.read|overtime.decide|transfer.read" },
-        { href: "/manager/incidents", label: "Sự cố trong ca", icon: <ShieldAlert size={16} strokeWidth={1.75} />, permission: "incidents.manage" },
-        { href: "/manager/drafts", label: "Bản nháp & tối ưu", icon: <Layers size={16} strokeWidth={1.75} />, permission: "schedule.draft" },
-        { href: "/manager/attendance", label: "Chấm công & bảng công", icon: <CalendarCheck size={16} strokeWidth={1.75} />, permission: "attendance.read" },
-        { href: "/manager/payroll", label: "Bảng lương tháng", icon: <FileCheck2 size={16} strokeWidth={1.75} />, permission: "payroll.read" },
+        { href: "/manager", label: "Tổng quan", icon: <LayoutDashboard size={16} strokeWidth={1.75} />, permission: "attendance.confirm", excludeRoles: ["admin", "hr"] },
       ],
     },
     {
-      label: "Theo dõi & lịch sử",
+      label: "Điều hành",
+      items: [
+        { href: "/manager/scheduling", label: isDeptManager ? "Lịch kế hoạch" : "Lịch tuần", icon: <Calendar size={16} strokeWidth={1.75} />, permission: "schedule.read", excludeRoles: ["admin", "hr"] },
+        { href: "/manager/people", label: user?.role === "team_lead" ? "Nhân sự tổ tôi" : "Nhân sự & tổ", icon: <Users size={16} strokeWidth={1.75} />, permission: "hr.read", excludeRoles: ["admin", "manager", "shift_lead"] },
+        { href: "/manager/requests", label: user?.role === "team_lead" ? "Đề xuất điều chuyển" : "Yêu cầu & phê duyệt", icon: <CalendarClock size={16} strokeWidth={1.75} />, badge: pendingRequests || undefined, permission: "leave.read|overtime.decide|transfer.read", excludeRoles: ["admin", "hr"] },
+        { href: "/manager/incidents", label: "Sự cố trong ca", icon: <ShieldAlert size={16} strokeWidth={1.75} />, permission: "incidents.manage", excludeRoles: ["admin", "hr"] },
+        { href: "/manager/drafts", label: "Duyệt & công bố", icon: <Layers size={16} strokeWidth={1.75} />, permission: "schedule.draft", excludeRoles: ["admin", "hr", "team_lead"] },
+        { href: "/manager/attendance", label: user?.role === "team_lead" ? "Xác nhận chấm công" : "Chấm công & bảng công", icon: <CalendarCheck size={16} strokeWidth={1.75} />, permission: "attendance.read", excludeRoles: ["admin", "manager", "shift_lead"] },
+        { href: "/manager/payroll", label: "Bảng lương tháng", icon: <FileCheck2 size={16} strokeWidth={1.75} />, permission: "payroll.read", excludeRoles: ["admin", "manager", "shift_lead", "team_lead"] },
+      ],
+    },
+    {
+      label: "Theo dõi",
       items: [
         { href: role === "admin" ? "/admin/notifications" : "/manager/notifications", label: hasPermission(user, "audit.read") ? "Thông báo & Nhật ký" : "Thông báo", icon: <Bell size={16} strokeWidth={1.75} />, badge: unread || undefined },
-        { href: "/manager/rotation", label: "Chu kỳ xoay ca", icon: <RefreshCw size={16} strokeWidth={1.75} />, permission: "hr.read" },
-        { href: "/manager/versions", label: "Phiên bản lịch", icon: <GitBranch size={16} strokeWidth={1.75} />, permission: "schedule.read" },
-        { href: "/manager/solver-history", label: "Lịch sử tối ưu", icon: <History size={16} strokeWidth={1.75} />, permission: "schedule.draft" },
+        { href: "/manager/versions", label: "Phiên bản lịch", icon: <GitBranch size={16} strokeWidth={1.75} />, permission: "schedule.read", excludeRoles: ["admin", "hr", "team_lead"] },
       ],
     },
   ];
@@ -149,7 +187,6 @@ export function AppShell({
       label: "Cổng nhân viên",
       items: [
         { href: "/employee", label: "Lịch của tôi", icon: <Calendar size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
-        { href: "/employee/preferences", label: "Nguyện vọng ca", icon: <CalendarCheck size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
         { href: "/employee/leave", label: "Đơn nghỉ của tôi", icon: <CalendarClock size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
         {
           href: "/employee/overtime",
@@ -158,7 +195,12 @@ export function AppShell({
           badge: pendingConsents || undefined,
           permission: "employee.self_service",
         },
-        { href: "/employee/attendance", label: "Chấm công của tôi", icon: <CalendarCheck size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
+        {
+          href: "/employee/swaps",
+          label: "Đổi ca / Nhượng ca",
+          icon: <RefreshCw size={16} strokeWidth={1.75} />,
+          permission: "employee.self_service",
+        },
         { href: "/employee/payslips", label: "Phiếu lương của tôi", icon: <FileCheck2 size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
       ],
     },
@@ -174,7 +216,11 @@ export function AppShell({
     raw
       .map((g) => ({
         ...g,
-        items: g.items.filter((it) => !it.permission || it.permission.split("|").some((permission) => hasPermission(user, permission))),
+        items: g.items.filter(
+          (it) =>
+            (!it.excludeRoles || !user?.role || !it.excludeRoles.includes(user.role)) &&
+            (!it.permission || it.permission.split("|").some((permission) => hasPermission(user, permission))),
+        ),
       }))
       .filter((g) => g.items.length > 0);
 
@@ -195,7 +241,10 @@ export function AppShell({
 
   const isActive = (href: string) => {
     const cleanHref = href.split("?")[0];
-    if (href.includes("?")) return false;
+    if (cleanHref === "/manager/scheduling" && ["/manager/annual", "/manager/monthly", "/manager/schedule"].includes(pathname)) return true;
+    if (cleanHref === "/manager/requests" && pathname === "/manager/leave") return true;
+    if (href.includes("?")) return pathname === cleanHref && searchParams.get("tab") === "matrix";
+    if (cleanHref === "/admin" && searchParams.get("tab") === "matrix") return false;
     if (cleanHref === "/admin" || cleanHref === "/manager" || cleanHref === "/employee") return pathname === cleanHref;
     return pathname === cleanHref || pathname.startsWith(`${cleanHref}/`);
   };
@@ -207,8 +256,71 @@ export function AppShell({
     .join("")
     .toUpperCase();
 
+  const flatNavItems = groups.flatMap((g) => g.items);
+  const activeNavItem = flatNavItems.find((it) => isActive(it.href));
+  const currentPageLabel = (() => {
+    if (pathname.startsWith("/manager/drafts/")) return "Chi tiết phương án lịch";
+    if (pathname === "/employee/preferences") return "Nguyện vọng ca";
+    if (pathname === "/profile") return "Hồ sơ cá nhân";
+    if (pathname === "/privacy") return "Chính sách dữ liệu";
+    return activeNavItem?.label ?? roleLabel;
+  })();
+  const nestedBackHref = pathname.startsWith("/manager/drafts/")
+    ? "/manager/drafts"
+    : pathname === "/employee/preferences"
+      ? "/employee"
+      : null;
+
+  const mobileNavItems = flatNavItems.slice(0, 4);
+
+  const commandItems: CommandItem[] = [
+    ...groups.flatMap((g) =>
+      g.items.map((it) => ({
+        id: `nav:${it.href}`,
+        label: it.label,
+        group: g.label || "Điều hướng",
+        icon: it.icon,
+        href: it.href,
+      })),
+    ),
+    {
+      id: "action:ai",
+      label: "Mở Trợ lý AI vận hành",
+      group: "Thao tác nhanh",
+      hint: "AI Copilot",
+      icon: <Sparkles size={16} strokeWidth={1.75} />,
+      onSelect: () => setAiOpen(true),
+    },
+    {
+      id: "action:profile",
+      label: "Hồ sơ cá nhân & đổi mật khẩu",
+      group: "Thao tác nhanh",
+      icon: <User size={16} strokeWidth={1.75} />,
+      href: "/profile",
+    },
+    {
+      id: "action:sidebar",
+      label: collapsed ? "Mở rộng thanh điều hướng" : "Thu gọn thanh điều hướng",
+      group: "Thao tác nhanh",
+      icon: <PanelLeftClose size={16} strokeWidth={1.75} />,
+      onSelect: () => setCollapsed((v) => !v),
+    },
+    {
+      id: "action:logout",
+      label: "Đăng xuất khỏi tài khoản",
+      group: "Tài khoản",
+      icon: <LogOut size={16} strokeWidth={1.75} />,
+      onSelect: () => {
+        void logout();
+      },
+    },
+  ];
+
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${collapsed ? "app-shell--collapsed" : ""}`}>
+      <a href="#main-content" className="skip-link">
+        Chuyển tới nội dung chính
+      </a>
       {mobileOpen && (
         <div
           className="scrim open"
@@ -219,9 +331,9 @@ export function AppShell({
 
       <div className="app-sidebar-wrap">
         <aside className={`app-sidebar ${mobileOpen ? "mobile-open" : ""}`} aria-label="Điều hướng chính">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: 4, borderBottom: "1px solid var(--hairline)" }}>
             <Link href={homeHref} className="brand-mark">
-              <BrandLogo surface="light" size={32} />
+              <BrandLogo surface="light" size={30} />
               <div>
                 <div className="brand-name">SlotSync</div>
                 <div className="brand-sub">{roleLabel}</div>
@@ -237,40 +349,17 @@ export function AppShell({
             </button>
           </div>
 
-          <div className="workspace-pill">
-            <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
-              <span
-                style={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: 8,
-                  background: "var(--surface)",
-                  border: "1px solid var(--hairline)",
-                  display: "grid",
-                  placeItems: "center",
-                  flexShrink: 0,
-                  color: "var(--text-2)",
-                }}
-              >
-                <Building2 size={14} strokeWidth={1.75} />
-              </span>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text)", lineHeight: 1.2 }}>
-                  Sản xuất 24/7
-                </div>
-                <div style={{ fontSize: 11, color: "var(--text-3)" }}>Giờ VN · UTC+7</div>
-              </div>
-            </div>
-          </div>
-
           <nav className="sidebar-nav">
-            {groups.map((g) => (
-              <div key={g.label} className="nav-group">
-                <div className="nav-group__label">{g.label}</div>
+            {groups.map((g, idx) => (
+              <div key={g.label || `group-${idx}`} className="nav-group">
+                {g.label && <div className="nav-group__label">{g.label}</div>}
                 {g.items.map((it) => (
                   <Link
                     key={it.href}
                     href={it.href}
+                    title={it.label}
+                    aria-label={it.label}
+                    aria-current={isActive(it.href) ? "page" : undefined}
                     className={`nav-item ${isActive(it.href) ? "active" : ""}`}
                     onClick={() => setMobileOpen(false)}
                   >
@@ -278,7 +367,12 @@ export function AppShell({
                       {it.icon}
                       <span>{it.label}</span>
                     </span>
-                    {it.badge !== undefined && <span className="nav-badge">{it.badge}</span>}
+                    {it.badge !== undefined && (
+                      <>
+                        <span className="nav-badge">{it.badge}</span>
+                        <span className="nav-item__dot" aria-hidden="true" />
+                      </>
+                    )}
                   </Link>
                 ))}
               </div>
@@ -328,59 +422,72 @@ export function AppShell({
             >
               <Menu size={17} />
             </button>
-            <div className="topbar-status">
+            <button type="button" className="btn btn--ghost btn--sm desktop-only" onClick={() => setCollapsed((value) => !value)} aria-label={collapsed ? "Mở rộng thanh điều hướng" : "Thu gọn thanh điều hướng"} aria-expanded={!collapsed}>
+              <Menu size={17} />
+            </button>
+            {nestedBackHref && (
+              <Link
+                href={nestedBackHref}
+                className="btn btn--ghost btn--sm"
+                style={{ padding: "0 8px", minHeight: 32 }}
+                aria-label="Quay lại"
+                title="Quay lại"
+              >
+                <ArrowLeft size={16} />
+              </Link>
+            )}
+            <nav className="topbar-status" aria-label="Vị trí hiện tại">
               <span className="status-dot" style={{ background: "var(--ok-bright)" }} />
-              <span className="topbar-status__system">Hệ thống ca 24/7</span>
-              <span className="topbar-status__sep" style={{ color: "var(--faint)" }}>/</span>
-              <span className="topbar-status__role">{roleLabel}</span>
-            </div>
+              <span className="topbar-status__system">{roleLabel}</span>
+              <ChevronRight size={13} className="topbar-status__sep" style={{ color: "var(--text-4)", flexShrink: 0 }} />
+              <span className="topbar-status__role">{currentPageLabel}</span>
+            </nav>
           </div>
-
-          {SHOW_DEMO_ACCOUNTS && (
-          <div className="demo-bar" role="group" aria-label="Chuyển nhanh tài khoản demo">
-            <span className="demo-bar__tag">Demo</span>
-            <div className="demo-bar__pills">
-              {DEMO_ACCOUNTS.map((acc) => {
-                const active = user?.email?.toLowerCase() === acc.email.toLowerCase();
-                const loadingThis = switchingEmail === acc.email;
-                return (
-                  <button
-                    key={acc.email}
-                    type="button"
-                    className={`demo-bar__btn${active ? " active" : ""}`}
-                    disabled={Boolean(switchingEmail) || active}
-                    onClick={() => handleQuickSwitch(acc)}
-                    title={`Chuyển nhanh sang ${acc.shortLabel} (${acc.email})`}
-                    aria-current={active ? "true" : undefined}
-                  >
-                    {loadingThis ? "…" : acc.shortLabel}
-                  </button>
-                );
-              })}
-            </div>
-            <select
-              className="demo-bar__select"
-              aria-label="Chuyển nhanh tài khoản demo"
-              value={DEMO_ACCOUNTS.find((a) => a.email.toLowerCase() === user?.email?.toLowerCase())?.email ?? ""}
-              disabled={Boolean(switchingEmail)}
-              onChange={(e) => {
-                const target = DEMO_ACCOUNTS.find((a) => a.email === e.target.value);
-                if (target) handleQuickSwitch(target);
-              }}
-            >
-              <option value="" disabled>
-                Chuyển demo…
-              </option>
-              {DEMO_ACCOUNTS.map((acc) => (
-                <option key={acc.email} value={acc.email}>
-                  {acc.shortLabel} ({acc.code})
-                </option>
-              ))}
-            </select>
-          </div>
-          )}
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+            {SHOW_DEMO_ACCOUNTS && (
+              <div className="demo-switcher" title="Chuyển nhanh tài khoản demo">
+                <span className="demo-switcher__tag">Demo</span>
+                <select
+                  className="demo-switcher__select"
+                  aria-label="Chuyển nhanh tài khoản demo"
+                  value={DEMO_ACCOUNTS.find((a) => a.email.toLowerCase() === user?.email?.toLowerCase())?.email ?? ""}
+                  disabled={Boolean(switchingEmail)}
+                  onChange={(e) => {
+                    const target = DEMO_ACCOUNTS.find((a) => a.email === e.target.value);
+                    if (target) handleQuickSwitch(target);
+                  }}
+                >
+                  <option value="" disabled>
+                    Chọn vai trò…
+                  </option>
+                  {DEMO_ACCOUNTS.map((acc) => (
+                    <option key={acc.email} value={acc.email}>
+                      {acc.shortLabel} ({acc.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <button
+              type="button"
+              className="cmd-trigger"
+              onClick={() => setCmdOpen(true)}
+              aria-label="Tìm kiếm và điều hướng nhanh (Ctrl+K)"
+              title="Tìm nhanh (Ctrl+K)"
+            >
+              <Search size={14} strokeWidth={1.85} />
+              <span className="cmd-trigger__text">Tìm nhanh</span>
+              <kbd className="cmd-kbd">Ctrl K</kbd>
+            </button>
+            <button
+              type="button"
+              className="btn btn--secondary btn--sm"
+              onClick={() => setAiOpen(true)}
+              aria-label="Mở Trợ lý AI"
+            >
+              <Sparkles size={15} strokeWidth={1.75} /> <span className="hide-sm">Trợ lý AI</span>
+            </button>
             <Link
               href={notifHref}
               className="btn btn--secondary btn--sm"
@@ -404,16 +511,49 @@ export function AppShell({
                 </span>
               )}
             </Link>
-            {hasPermission(user, "schedule.draft") && (
-              <Link href="/manager/drafts" className="btn btn--primary btn--sm topbar-draft-cta">
-                Bản nháp & tối ưu <ChevronRight size={14} />
-              </Link>
-            )}
           </div>
         </header>
 
-        <main className="app-content" key={user?.user_id ?? "anon"}>{children}</main>
+        <main id="main-content" className="app-content" key={user?.user_id ?? "anon"} tabIndex={-1}>
+          {children}
+        </main>
       </div>
+
+      {mobileNavItems.length > 0 && (
+        <nav className="mobile-bottom-nav no-print" aria-label="Điều hướng nhanh">
+          {mobileNavItems.map((it) => {
+            const active = isActive(it.href);
+            return (
+              <Link
+                key={it.href}
+                href={it.href}
+                className={`mobile-bottom-nav__item ${active ? "active" : ""}`}
+                aria-current={active ? "page" : undefined}
+              >
+                {it.icon}
+                <span>{it.label}</span>
+                {it.badge !== undefined && it.badge > 0 && (
+                  <span className="mobile-bottom-nav__badge tabular">{it.badge > 99 ? "99+" : it.badge}</span>
+                )}
+              </Link>
+            );
+          })}
+          {flatNavItems.length > 4 && (
+            <button
+              type="button"
+              className={`mobile-bottom-nav__item ${mobileOpen ? "active" : ""}`}
+              onClick={() => setMobileOpen(true)}
+              aria-label="Mở thêm danh mục"
+            >
+              <Menu size={17} strokeWidth={1.75} />
+              <span>Thêm</span>
+            </button>
+          )}
+        </nav>
+      )}
+
+      <AiCopilotDrawer open={aiOpen} onClose={() => setAiOpen(false)} role={user?.role ?? null} />
+      <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} items={commandItems} />
 
       <style jsx>{`
         .topbar-status {
@@ -431,19 +571,17 @@ export function AppShell({
           overflow: hidden;
           text-overflow: ellipsis;
         }
-        .demo-bar {
+        .demo-switcher {
           display: inline-flex;
           align-items: center;
           gap: 6px;
-          padding: 3px 4px 3px 9px;
+          min-height: 34px;
+          padding: 0 8px 0 10px;
           border-radius: var(--r-pill);
           background: var(--surface);
           border: 1px solid var(--hairline-strong);
-          box-shadow: var(--sh-card);
-          max-width: 100%;
-          min-width: 0;
         }
-        .demo-bar__tag {
+        .demo-switcher__tag {
           font-size: 10.5px;
           font-weight: 700;
           letter-spacing: 0.04em;
@@ -451,80 +589,36 @@ export function AppShell({
           color: var(--primary);
           flex-shrink: 0;
         }
-        .demo-bar__pills {
-          display: inline-flex;
-          align-items: center;
-          gap: 2px;
-        }
-        .demo-bar__btn {
-          border: none;
-          background: transparent;
-          color: var(--text-2);
-          font-size: 12px;
-          font-weight: 600;
-          padding: 4px 9px;
-          border-radius: var(--r-pill);
-          cursor: pointer;
-          white-space: nowrap;
-          transition: background-color 140ms ease, color 140ms ease, transform 100ms ease-out;
-        }
-        .demo-bar__btn:hover:not(:disabled) {
-          background: var(--hover);
-          color: var(--primary);
-        }
-        .demo-bar__btn:active:not(:disabled) {
-          transform: scale(0.96);
-        }
-        .demo-bar__btn.active {
-          background: var(--primary);
-          color: #ffffff;
-          cursor: default;
-        }
-        .demo-bar__btn:disabled:not(.active) {
-          opacity: 0.5;
-          cursor: wait;
-        }
-        .demo-bar__select {
-          display: none;
+        .demo-switcher__select {
           border: none;
           background: transparent;
           color: var(--text);
-          font-size: 12px;
+          font-size: 12.5px;
           font-weight: 600;
-          padding: 4px 6px 4px 2px;
+          padding: 2px 4px 2px 0;
           outline: none;
           cursor: pointer;
-          max-width: 145px;
+          max-width: 150px;
         }
-        @media (max-width: 1380px) {
+        @media (max-width: 1200px) {
           .topbar-status__system,
           .topbar-status__sep {
             display: none;
-          }
-          .topbar-draft-cta {
-            display: none;
-          }
-        }
-        @media (max-width: 1120px) {
-          .demo-bar__pills {
-            display: none;
-          }
-          .demo-bar__select {
-            display: inline-block;
-          }
-          .demo-bar {
-            padding: 3px 8px;
           }
         }
         @media (max-width: 640px) {
           .topbar-status {
             display: none;
           }
-          .demo-bar__select {
-            max-width: 130px;
+          .demo-switcher__select {
+            max-width: 120px;
           }
         }
       `}</style>
     </div>
   );
+}
+
+export function AppShell(props: React.ComponentProps<typeof AppShellContent>) {
+  return <Suspense fallback={<div role="status" style={{ padding: 24 }}>Đang tải giao diện…</div>}><AppShellContent {...props} /></Suspense>;
 }

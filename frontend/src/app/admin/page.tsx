@@ -59,6 +59,8 @@ function AdminConsoleContent() {
   const [newRole, setNewRole] = useState<Role>("employee");
   const [submitting, setSubmitting] = useState(false);
 
+  const [userActionBusy, setUserActionBusy] = useState(false);
+
   // Permission Matrix state
   const [matrixData, setMatrixData] = useState<PermissionMatrix | null>(null);
   const [draftMatrix, setDraftMatrix] = useState<Record<Role, Set<string>> | null>(null);
@@ -67,6 +69,10 @@ function AdminConsoleContent() {
   const [moduleFilter, setModuleFilter] = useState<string>("");
   const [matrixSearch, setMatrixSearch] = useState<string>("");
   const [focusedRole, setFocusedRole] = useState<Role | null>(null);
+  const visibleRoles = useMemo(
+    () => (matrixData?.roles ?? []).filter((role) => role.key !== "shift_lead"),
+    [matrixData],
+  );
 
   const loadUsers = useCallback(async () => {
     if (!canManageUsers) return;
@@ -124,6 +130,7 @@ function AdminConsoleContent() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitting(true);
     try {
       await api.createAdminUser({ email: newEmail.trim(), password: newPassword, role: newRole });
@@ -141,31 +148,43 @@ function AdminConsoleContent() {
   };
 
   const handleRoleChange = async (u: AdminUser, role: Role) => {
+    if (userActionBusy) return;
+    setUserActionBusy(true);
     try {
       await api.updateAdminUser(u.id, { role });
       toast(`Đã đổi vai trò ${u.email} sang ${ROLE_LABELS[role]}`, "success");
       await loadUsers();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "Không thể đổi vai trò.", "error");
+    } finally {
+      setUserActionBusy(false);
     }
   };
 
   const handleToggleActive = async (u: AdminUser) => {
+    if (userActionBusy) return;
+    setUserActionBusy(true);
     try {
       await api.updateAdminUser(u.id, { is_active: !u.is_active });
       toast(u.is_active ? `Đã khóa tài khoản ${u.email}` : `Đã mở khóa ${u.email}`, "info");
       await loadUsers();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "Không thể cập nhật trạng thái.", "error");
+    } finally {
+      setUserActionBusy(false);
     }
   };
 
   const handleResetPassword = async (u: AdminUser) => {
+    if (userActionBusy) return;
+    setUserActionBusy(true);
     try {
       await api.updateAdminUser(u.id, { password: "slotsync" });
       toast(`Đã đặt lại mật khẩu ${u.email} về "slotsync"`, "success");
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "Không thể đặt lại mật khẩu.", "error");
+    } finally {
+      setUserActionBusy(false);
     }
   };
 
@@ -358,7 +377,6 @@ function AdminConsoleContent() {
                   <select className="input" value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
                     <option value="employee">Nhân viên (Employee)</option>
                     <option value="team_lead">Tổ trưởng (Team Lead)</option>
-                    <option value="shift_lead">Trưởng ca (Shift Lead)</option>
                     <option value="hr">Nhân sự (HR)</option>
                     <option value="manager">Quản lý bộ phận (Manager)</option>
                     <option value="admin">Quản trị viên (Admin)</option>
@@ -395,7 +413,6 @@ function AdminConsoleContent() {
                   <option value="">Tất cả vai trò</option>
                   <option value="admin">Admin</option>
                   <option value="manager">Quản lý bộ phận</option>
-                  <option value="shift_lead">Trưởng ca</option>
                   <option value="team_lead">Tổ trưởng</option>
                   <option value="hr">Nhân sự (HR)</option>
                   <option value="employee">Nhân viên</option>
@@ -447,12 +464,11 @@ function AdminConsoleContent() {
                               className="input"
                               style={{ padding: "4px 8px", fontSize: 12.5 }}
                               value={u.role}
-                              disabled={isSelf}
+                              disabled={isSelf || userActionBusy}
                               onChange={(e) => handleRoleChange(u, e.target.value as Role)}
                             >
                               <option value="admin">Admin</option>
                               <option value="manager">Quản lý bộ phận</option>
-                              <option value="shift_lead">Trưởng ca</option>
                               <option value="team_lead">Tổ trưởng</option>
                               <option value="hr">Nhân sự (HR)</option>
                               <option value="employee">Nhân viên</option>
@@ -472,6 +488,7 @@ function AdminConsoleContent() {
                                 type="button"
                                 className="btn btn--secondary btn--sm"
                                 title="Đặt lại mật khẩu về slotsync"
+                                disabled={userActionBusy}
                                 onClick={() => handleResetPassword(u)}
                               >
                                 <KeyRound size={13} /> Reset MK
@@ -479,7 +496,7 @@ function AdminConsoleContent() {
                               <button
                                 type="button"
                                 className="btn btn--secondary btn--sm"
-                                disabled={isSelf}
+                                disabled={isSelf || userActionBusy}
                                 onClick={() => handleToggleActive(u)}
                               >
                                 {u.is_active ? <UserX size={13} /> : <UserCheck size={13} />}
@@ -516,7 +533,7 @@ function AdminConsoleContent() {
                 }}
                 aria-label="Tổng quan quyền theo vai trò"
               >
-                {matrixData.roles.map((r) => {
+                {visibleRoles.map((r) => {
                   const grantedCount = draftMatrix[r.key]?.size ?? 0;
                   const total = Math.max(1, matrixData.permissions.length);
                   const pct = Math.round((grantedCount / total) * 100);
@@ -663,7 +680,7 @@ function AdminConsoleContent() {
                     <thead>
                       <tr>
                         <th style={{ minWidth: 300 }}>Chức năng & Quyền hạn</th>
-                        {matrixData.roles.map((r) => (
+                        {visibleRoles.map((r) => (
                           <th key={r.key} style={{ textAlign: "center", minWidth: 112 }}>
                             <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
                               <span>{r.label}</span>
@@ -680,7 +697,7 @@ function AdminConsoleContent() {
                         <React.Fragment key={grp.module}>
                           <tr style={{ background: "var(--surface-muted)" }}>
                             <td
-                              colSpan={matrixData.roles.length + 1}
+                              colSpan={visibleRoles.length + 1}
                               style={{
                                 fontSize: 11.5,
                                 fontWeight: 700,
@@ -723,7 +740,7 @@ function AdminConsoleContent() {
                                   ))}
                                 </div>
                               </td>
-                              {matrixData.roles.map((r) => {
+                              {visibleRoles.map((r) => {
                                 const granted = draftMatrix[r.key]?.has(perm.key) ?? false;
                                 const isColFocused = focusedRole === r.key;
                                 const dimmed = focusedRole !== null && !isColFocused;

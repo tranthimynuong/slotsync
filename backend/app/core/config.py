@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     solver_time_limit_seconds: float = 10.0
     solver_default_seed: int = 42
 
+    ai_enabled: bool = True
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_timeout_seconds: float = 15.0
+
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     @property

@@ -93,6 +93,21 @@ class ProposalStatus(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class SwapMode(StrEnum):
+    DIRECT = "DIRECT"
+    OPEN = "OPEN"
+
+
+class SwapStatus(StrEnum):
+    OPEN = "OPEN"
+    PENDING_PEER = "PENDING_PEER"
+    PENDING_APPROVAL = "PENDING_APPROVAL"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    CANCELLED = "CANCELLED"
+    EXPIRED = "EXPIRED"
+
+
 class SolverAlgorithm(StrEnum):
     CP_SAT = "CP_SAT"
     GREEDY = "GREEDY"

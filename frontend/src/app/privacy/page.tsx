@@ -19,17 +19,18 @@ export default function PrivacyPolicyPage() {
 
       <h1 style={{ fontSize: 28, fontWeight: 700, marginBottom: 8 }}>Chính sách bảo vệ dữ liệu cá nhân (Bản nháp)</h1>
       <p style={{ padding: "10px 14px", borderRadius: 8, background: "rgba(245, 158, 11, 0.12)", fontSize: 13.5, marginBottom: 24 }}>
-        <strong>Lưu ý bản nháp:</strong> Nội dung này được tạo tự động dựa trên các trường dữ liệu thực tế trong mã nguồn SlotSync và đối chiếu theo{" "}
-        <strong>Luật Bảo vệ dữ liệu cá nhân số 91/2025/QH15</strong> cùng <strong>Nghị định 356/2025/NĐ-CP</strong>. Đơn vị vận hành cần điền các
-        mục <code>[ĐIỀN: ...]</code> và nhờ bộ phận pháp chế/luật sư rà soát trước khi công bố chính thức.
+        <strong>Lưu ý phạm vi đồ án:</strong> Nội dung này được xây dựng dựa trên các trường dữ liệu thực tế trong mã nguồn SlotSync và đối chiếu theo{" "}
+        <strong>Luật Bảo vệ dữ liệu cá nhân số 91/2025/QH15</strong> cùng <strong>Nghị định 356/2025/NĐ-CP</strong> phục vụ mục đích học tập và
+        mô phỏng vận hành nhà máy. Khi triển khai cho doanh nghiệp thật, đơn vị vận hành cần cập nhật thông tin pháp nhân chính thức và nhờ bộ phận
+        pháp chế rà soát.
       </p>
 
       <section style={{ marginBottom: 24 }}>
-        <h2 style={{ fontSize: 19, fontWeight: 700, marginBottom: 8 }}>1. Đơn vị kiểm soát dữ liệu &amp; kênh tiếp nhận</h2>
+        <h2 style={{ fontSize: 19, fontWeight: 700, marginBottom: 8 }}>1. Đơn vị vận hành mô phỏng &amp; kênh tiếp nhận</h2>
         <ul>
-          <li><strong>Đơn vị vận hành:</strong> [ĐIỀN: Tên công ty / nhà máy sử dụng SlotSync]</li>
-          <li><strong>Mã số doanh nghiệp / Địa chỉ trụ sở:</strong> [ĐIỀN: Mã số doanh nghiệp và địa chỉ]</li>
-          <li><strong>Đầu mối tiếp nhận yêu cầu về dữ liệu cá nhân:</strong> [ĐIỀN: Email HR / DPO nội bộ, VD: privacy@congty.vn] · [ĐIỀN: Số điện thoại liên hệ]</li>
+          <li><strong>Đơn vị vận hành:</strong> Nhóm phát triển đồ án SlotSync (Hệ thống mô phỏng lập lịch &amp; chấm công nhà máy 24/7)</li>
+          <li><strong>Địa chỉ khuôn viên mô phỏng:</strong> 01 Võ Văn Ngân, P. Linh Chiểu, TP. Thủ Đức, TP. Hồ Chí Minh</li>
+          <li><strong>Đầu mối tiếp nhận yêu cầu về dữ liệu cá nhân:</strong> <code>privacy@slotsync.vn</code> (bộ phận HR / Quản trị hệ thống mô phỏng)</li>
         </ul>
       </section>
 
@@ -71,8 +72,8 @@ export default function PrivacyPolicyPage() {
         <ul>
           <li><strong>Mục đích:</strong> lập lịch ca 24/7 đúng năng lực và định biên, xác thực chấm công tại xưởng, đối soát bảng công và tính lương theo hợp đồng lao động.</li>
           <li><strong>Biện pháp kỹ thuật hiện có trong mã nguồn:</strong> phân quyền chặt 6 vai trò (RBAC), bảo mật mức dòng PostgreSQL Row Level Security (RLS) trên toàn bộ bảng, khóa tài khoản khi đăng nhập sai nhiều lần, và không lưu tọa độ GPS thô trong lịch sử chấm công.</li>
-          <li><strong>Nơi lưu trữ:</strong> cơ sở dữ liệu PostgreSQL trên hạ tầng cloud ([ĐIỀN: Khu vực máy chủ cụ thể, VD: AWS Singapore / Việt Nam]). Lưu dữ liệu người lao động của chính tổ chức trên điện toán đám mây áp dụng quy định miễn hồ sơ chuyển dữ liệu xuyên biên giới theo khoản 6 Điều 20 Luật 91/2025/QH15 (cần đối chiếu lại nếu có xử lý dữ liệu khách hàng bên ngoài).</li>
-          <li><strong>Thời hạn lưu trữ:</strong> [ĐIỀN: Theo thời hạn lưu hồ sơ lao động, kế toán, thuế và tối thiểu 12 tháng đối với nhật ký hệ thống].</li>
+          <li><strong>Nơi lưu trữ:</strong> cơ sở dữ liệu PostgreSQL trên hạ tầng Neon Cloud (AWS <code>ap-southeast-1</code>, Singapore). Lưu dữ liệu người lao động của chính tổ chức trên điện toán đám mây áp dụng quy định miễn hồ sơ chuyển dữ liệu xuyên biên giới theo khoản 6 Điều 20 Luật 91/2025/QH15 (cần đối chiếu lại nếu có xử lý dữ liệu khách hàng bên ngoài).</li>
+          <li><strong>Thời hạn lưu trữ:</strong> trong suốt thời gian vận hành/đánh giá đồ án và theo thời hạn lưu hồ sơ lao động, kế toán, thuế (tối thiểu 12 tháng đối với nhật ký hệ thống <code>audit_logs</code>).</li>
         </ul>
       </section>
 

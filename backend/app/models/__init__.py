@@ -35,7 +35,7 @@ from app.models.operations import (
     OvertimeRequest,
     TransferProposal,
 )
-from app.models.requests import LeaveRequest, Preference
+from app.models.requests import LeaveRequest, Preference, ShiftSwapRequest
 from app.models.scheduling import (
     Assignment,
     OptimizationRun,

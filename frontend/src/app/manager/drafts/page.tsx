@@ -39,6 +39,7 @@ function DraftsListContent() {
   }, [load]);
 
   const handleCreate = async () => {
+    if (busy) return;
     setBusy(true);
     try {
       const d = await api.createDraft(weekStart, null, algorithm);

@@ -2,6 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import { api, getToken, onUnauthenticated, setToken } from "./api";
 import type { Me } from "./types";
 
@@ -98,14 +99,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const clearExpired = useCallback(() => setExpiredMessage(null), []);
 
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const toastIcon = (tone: ToastItem["tone"]) => {
+    if (tone === "success") return <CheckCircle2 size={17} strokeWidth={2} />;
+    if (tone === "warning") return <AlertTriangle size={17} strokeWidth={2} />;
+    if (tone === "error") return <AlertCircle size={17} strokeWidth={2} />;
+    return <Info size={17} strokeWidth={2} />;
+  };
+
   return (
     <AuthContext.Provider value={{ user, loading, expiredMessage, login, logout, refreshUser, clearExpired, toast }}>
       {children}
       <div className="toast-stack" aria-live="polite" aria-atomic="true">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast toast--${t.tone}`}>
-            <span className="toast__dot" />
-            <span>{t.text}</span>
+          <div key={t.id} className={`toast toast--${t.tone}`} role={t.tone === "error" ? "alert" : "status"}>
+            <span className="toast__icon" aria-hidden="true">{toastIcon(t.tone)}</span>
+            <span className="toast__text">{t.text}</span>
+            <button
+              type="button"
+              className="toast__close"
+              onClick={() => dismissToast(t.id)}
+              aria-label="Đóng thông báo"
+            >
+              <X size={14} />
+            </button>
           </div>
         ))}
       </div>

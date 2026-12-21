@@ -65,6 +65,7 @@ function OvertimeContent() {
   const posName = (id: string) => positions.find((p) => p.id === id)?.name ?? id;
 
   const respond = async (c: OvertimeConsent, decision: "approve" | "reject") => {
+    if (busyId) return;
     setBusyId(c.id);
     try {
       const updated = await api.respondOvertimeConsent(c.id, decision);
@@ -85,6 +86,7 @@ function OvertimeContent() {
 
   const register = async () => {
     if (!selectedShift || !selectedPosition) return;
+    if (busyId) return;
     setBusyId("register");
     try {
       const row = await api.createOvertimeRegistration(selectedShift, selectedPosition, segmentNo);
@@ -130,7 +132,7 @@ function OvertimeContent() {
             <option value={1}>Nửa đầu</option>
             <option value={2}>Nửa sau</option>
           </select>
-          <button type="button" className="btn btn--primary" disabled={!selectedShift || !selectedPosition || busyId === "register"} onClick={register}>Gửi đăng ký</button>
+          <button type="button" className="btn btn--primary" disabled={!selectedShift || !selectedPosition || Boolean(busyId)} onClick={register}>Gửi đăng ký</button>
         </div>
         {registrations.length > 0 && (
           <div>
@@ -159,7 +161,7 @@ function OvertimeContent() {
           {items.map((c) => {
             const meta = STATUS_META[c.status] ?? STATUS_META.pending;
             const highlighted = focusId === c.id;
-            const busy = busyId === c.id;
+            const busy = Boolean(busyId);
             const ws = weekStartOf(ymdOf(c.starts_at));
             return (
               <div
