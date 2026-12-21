@@ -9,7 +9,7 @@
 # Cấu trúc Mục lục Báo cáo Đồ án Công nghệ Phần mềm — SlotSync
 
 > **Tên đề tài đề xuất:** *Xây dựng hệ thống lập lịch và tái lập lịch ca sản xuất liên tục 24/7 tích hợp tối ưu hóa ràng buộc (SlotSync)*
-> **Cơ sở xây dựng:** Kết hợp trực tiếp hiện trạng mã nguồn & đặc tả dự án **SlotSync v5.1** (`kehoach.md`, Backend FastAPI/OR-Tools/PostgreSQL 16+, Frontend Next.js MVVM, bộ test Pytest) với khung lý thuyết chuẩn của **TS. Phan Huy Khánh — *Giáo trình Công nghệ Phần mềm*** (`[36]`) và **35 nguồn học thuật/thực tiễn** (`[1]–[35]`) trong Phần II bên dưới.
+> **Cơ sở xây dựng:** Kết hợp trực tiếp hiện trạng mã nguồn & đặc tả dự án **SlotSync v6.0** (`kehoach.md`, Backend FastAPI/OR-Tools/PostgreSQL 16+ với 55 bảng & 139 endpoints, Frontend Next.js MVVM, 29 ca kiểm thử tự động Pytest) với khung lý thuyết chuẩn của **TS. Phan Huy Khánh — *Giáo trình Công nghệ Phần mềm*** (`[36]`) và **35 nguồn học thuật/thực tiễn** (`[1]–[35]`) trong Phần II bên dưới.
 
 ---
 
@@ -36,7 +36,7 @@
   - 1.2.1. Mục đích tổng quát và định vị sản phẩm (Workforce Scheduling System, không thay thế ERP/HRM/MES)
   - 1.2.2. Các mục tiêu cụ thể của phiên bản MVP 1.0
 - **1.3. Đối tượng sử dụng và các bên liên quan**
-  - 1.3.1. Mô hình 5 vai trò phân quyền (`ADMIN`, `MANAGER`, `TEAM_LEAD`, `HR`, `EMPLOYEE`) và phân tách khái niệm *Vai trò* vs. *Vị trí chuyên môn* (`OPERATOR`, `MAINTENANCE`)
+  - 1.3.1. Mô hình 6 vai trò phân quyền (`ADMIN`, `MANAGER`, `SHIFT_LEAD`, `TEAM_LEAD`, `HR`, `EMPLOYEE`) và phân tách khái niệm *Vai trò* vs. *Vị trí chuyên môn* (`OPERATOR`, `MAINTENANCE`)
   - 1.3.2. Bối cảnh sử dụng theo thiết bị và đầu ra nghiệp vụ
 - **1.4. Phạm vi đề tài và lộ trình phát triển**
   - 1.4.1. Phạm vi trong MVP 1.0 và các hạng mục ngoài phạm vi
@@ -86,15 +86,15 @@
   - 3.3.1. Nhóm hiệu năng, khả năng mở rộng & an toàn lỗi (`NFR01`, `NFR05`, `NFR11`)
   - 3.3.2. Nhóm bảo mật, riêng tư & kiểm soát đồng thời (`NFR02`, `NFR03`, `NFR04`, `NFR12`)
   - 3.3.3. Nhóm bảo trì, truy vết, giải thích, sao lưu & trải nghiệm (`NFR06–NFR10`, `NFR13`, `NFR14`)
-- **3.4. Đặc tả hỗn hợp hệ thống quy tắc nghiệp vụ (`BR01–BR12`)**
+- **3.4. Đặc tả hỗn hợp hệ thống quy tắc nghiệp vụ (`BR01–BR13`)**
   - 3.4.1. Quy ước thời gian nửa mở `[start_at, end_at)`, múi giờ `Asia/Ho_Chi_Minh` và phân đoạn ca (`BR01`)
   - 3.4.2. Ràng buộc năng lực, chứng nhận hết hạn giữa ca và nghỉ tối thiểu 12 giờ (`BR02`, `BR03`)
   - 3.4.3. Ràng buộc số ca/tuần, trần 48h/tuần giao tuần và hạn mức OT ngày/tháng/năm (`BR04`)
   - 3.4.4. Quy tắc bảo vệ ca nguồn, tái lập lịch khóa ca đã chạy và chia ca 6h+6h (`BR05`, `BR06`, `BR09`)
   - 3.4.5. Định nghĩa OT theo `work_plan`, cơ chế chữ ký phân công và điều kiện công bố (`BR07`, `BR08`)
-  - 3.4.6. Quy tắc nghỉ kế hoạch/khẩn cấp, trạng thái `STALE` và nguyện vọng mềm (`BR10–BR12`)
+  - 3.4.6. Quy tắc nghỉ kế hoạch/khẩn cấp, trạng thái `STALE`, nguyện vọng mềm và đổi ca ngang hàng (`BR10–BR13`)
   - 3.4.7. Bất biến hệ thống (*System Invariants*) và điều kiện trước/sau (*Pre/Postconditions*) cho thao tác Công bố (`[36, Ch.3 & Ch.5]`)
-- **3.5. Ma trận phân quyền RBAC 5 vai trò và kiểm soát phạm vi dữ liệu**
+- **3.5. Ma trận phân quyền RBAC 6 vai trò và kiểm soát phạm vi dữ liệu (FastAPI + PostgreSQL RLS)**
 
 ---
 
@@ -109,17 +109,17 @@
 - **4.2. Mô hình hóa toán học và thiết kế thuật toán tối ưu (`backend/app/scheduling/`)**
   - 4.2.1. Tập hợp chỉ số, tham số đầu vào và biến quyết định ($x_{e,s,r,p}$, $u_{s,r,p}$, $y_{s,r}$)
   - 4.2.2. Hệ phương trình ràng buộc cứng (`BR01–BR09`)
-  - 4.2.3. Hàm mục tiêu phân tầng (*Lexicographic / Weighted Hierarchy*): 5 tầng cho Lập lịch mới & 7 tầng cho Tái lập lịch
-  - 4.2.4. Chiến lược tái lập lịch 2 bước (Nguyên ca 12h → Mở khóa chia ca 6h+6h khi còn thiếu định biên)
+  - 4.2.3. Hàm mục tiêu phân tầng (*Lexicographic / Weighted Hierarchy*): 7 tầng cho Lập lịch mới & 9 tầng cho Tái lập lịch (bổ sung tầng Fairness cân bằng tải & Warm-start hints)
+  - 4.2.4. Chiến lược tái lập lịch 2 bước (Nguyên ca 12h → Mở khóa chia ca 6h+6h khi còn thiếu định biên) và Candidate Recommender giải thích được (`recommender.py`)
   - 4.2.5. Thiết kế thuật toán đối chứng **Greedy** tất định (*Deterministic Baseline*)
   - 4.2.6. Thiết kế module kiểm tra độc lập `RuleValidator` (tách biệt hoàn toàn với mã nguồn Solver để phục vụ V&V)
-- **4.3. Thiết kế cơ sở dữ liệu quan hệ (PostgreSQL 16+ — Schema `slotsync`)**
-  - 4.3.1. Sơ đồ thực thể kết hợp (ERD) chuẩn hóa 3NF
-  - 4.3.2. Thiết kế chi tiết 5 nhóm bảng dữ liệu (Định danh/RBAC; Nhân sự/Năng lực; Ca/Chu kỳ 42 ngày/Work Plan; Lịch/Tối ưu hóa; OT/Sự cố/Audit Log/Idempotency)
-  - 4.3.3. Thiết kế toàn vẹn dữ liệu mức DB: `EXCLUDE USING gist`, Partial Unique Index, Trigger bảo vệ `ADMIN` cuối cùng & tính bất biến của `audit_logs`, Optimistic Locking (`revision`)
-- **4.4. Thiết kế giao diện lập trình ứng dụng (REST API Contract `/api/v1`)**
+- **4.3. Thiết kế cơ sở dữ liệu quan hệ (PostgreSQL 16+ — Schema `slotsync`, 55 bảng, 100% RLS)**
+  - 4.3.1. Sơ đồ thực thể kết hợp / Class Diagram chuẩn hóa 3NF
+  - 4.3.2. Thiết kế chi tiết các nhóm bảng dữ liệu (Định danh/RBAC; Nhân sự/Năng lực; Ca/Chu kỳ 42 ngày/Work Plan; Lịch/Tối ưu hóa; OT/Sự cố/Đổi ca/Audit Log/Idempotency; Kế hoạch phân cấp; Chấm công/Geofence & Bảng lương/Phiếu lương)
+  - 4.3.3. Thiết kế toàn vẹn dữ liệu mức DB: `EXCLUDE USING gist`, Partial Unique Index, `FORCE ROW LEVEL SECURITY` theo 6 vai trò, Trigger bảo vệ `ADMIN` cuối cùng, `audit_logs` bất biến, `shift_swap_mutation_guard` & Optimistic Locking (`revision`)
+- **4.4. Thiết kế giao diện lập trình ứng dụng (REST API Contract `/api/v1` — 10 nhóm router, 139 endpoints)**
   - 4.4.1. Chuẩn hóa cấu trúc phản hồi, mã lỗi nghiệp vụ (`BRxx`, `409 Conflict`, `422 Unprocessable Entity`) và `Idempotency-Key`
-  - 4.4.2. Đặc tả các nhóm endpoint chính (`auth`, `hr`, `shifts`, `requests`, `scheduling`, `ops`)
+  - 4.4.2. Đặc tả các nhóm endpoint chính (`auth`, `hr`, `shifts`, `planning`, `requests`/`shift-swaps`, `scheduling`, `ops`, `attendance`, `payroll`, `ai`)
 - **4.5. Thiết kế giao diện người dùng (UX/UI) và Máy trạng thái**
   - 4.5.1. Máy trạng thái vòng đời phiên bản lịch (`DRAFT` → `PUBLISHED` → `SUPERSEDED`/`ARCHIVED`) và trạng thái sẵn sàng (`INVALID`, `STALE`, `WAITING_OT`, `READY`)
   - 4.5.2. Thiết kế màn hình trọng tâm theo phân khu (`Manager`, `Employee`, `Admin` / `HR` / `Team Lead`), hiển thị trực quan Ca đêm (`T -> T+1`) và Diff View
@@ -130,17 +130,17 @@
 *(Ánh xạ mã nguồn thực tế, Giai đoạn 4 trong `kehoach.md` & Chương 3–4 — V&V và Thử nghiệm trong `[36]`)*
 
 - **5.1. Hiện thực hóa hệ thống và đóng gói triển khai**
-  - 5.1.1. Cấu trúc mã nguồn dự án (`backend/`, `frontend/`, `supabase/migrations/`, `docker-compose.yml`)
-  - 5.1.2. Hiện thực các phân hệ lõi: `CPSATSolver`, `GreedySolver`, `RuleValidator`, `fingerprint.py`, `worker.py` và giao dịch công bố ACID
+  - 5.1.1. Cấu trúc mã nguồn dự án (`backend/`, `frontend/`, `backend/migrations/sql/`, `docker-compose.yml`)
+  - 5.1.2. Hiện thực các phân hệ lõi: `CPSATSolver`, `GreedySolver`, `RuleValidator`, `recommender.py`, `swap_vm.py`, `attendance_engine.py`, `payroll_engine.py`, `ai.py`, `fingerprint.py`, `worker.py` và giao dịch công bố ACID
   - 5.1.3. Kết quả giao diện ứng dụng thực tế (ảnh chụp các màn hình chính theo luồng nghiệp vụ)
-  - 5.1.4. Đóng gói Docker Compose, migration CSDL và quy trình sao lưu/khôi phục (`pg_dump`/`pg_restore`)
+  - 5.1.4. Đóng gói Docker Compose, 16 migration SQL và quy trình sao lưu/khôi phục (`pg_dump`/`pg_restore`)
 - **5.2. Thiết kế bộ dữ liệu chuẩn và chứng minh tính khả thi công suất**
   - 5.2.1. Cơ cấu 30 nhân viên giả lập (4 tổ, 22 Vận hành + 8 Bảo trì, 4 nhân sự đa kỹ năng) và chứng minh công suất chu kỳ 42 ngày (dư ~25%, chuyển pha Ngày 20 → 21 đạt nghỉ 36h)
   - 5.2.2. Thiết kế 06 bộ kịch bản thực nghiệm chuẩn (`DS01–DS06`: Tiêu chuẩn, Thiếu kỹ năng, Khẩn cấp & Chia ca, Giao tuần, Áp lực trần OT, Mở rộng 60/100 nhân viên)
 - **5.3. Chiến lược Xác minh, Hợp thức hóa (V&V) và Kiểm thử phần mềm (`[36, Ch.3–4]`)**
   - 5.3.1. Phân biệt Xác minh (*Verification* qua `RuleValidator` & code review) và Hợp thức hóa (*Validation* qua UAT & kịch bản nghiệp vụ)
-  - 5.3.2. Kiểm thử đơn thể (*Unit Testing*): `test_rule_validator.py`, `test_solvers.py` (áp dụng phân hoạch lớp tương đương và giá trị biên cho ranh giới 00:00, 12h nghỉ, 48h/tuần, trần OT)
-  - 5.3.3. Kiểm thử tích hợp & bảo mật RBAC (*Integration Testing*): `test_api_rbac.py`, `test_live_api.py` (403 Forbidden, 409 Conflict khi công bố đồng thời)
+  - 5.3.2. Kiểm thử đơn thể (*Unit Testing*): `test_rule_validator.py`, `test_solvers.py`, `test_solver_fairness.py`, `test_recommender.py`, `test_shift_swaps.py` (21 ca kiểm thử đơn vị)
+  - 5.3.3. Kiểm thử tích hợp & bảo mật RBAC (*Integration Testing*): `test_api_rbac.py` (8 ca kiểm thử API & RBAC 6 vai trò)
   - 5.3.4. Tổng hợp kết quả kiểm thử hệ thống trên 24 kịch bản nghiệm thu (`T01–T24`)
 - **5.4. Thực nghiệm so sánh thuật toán CP-SAT và Greedy**
   - 5.4.1. Thiết lập môi trường đo kiểm, `seed` cố định và lặp 5 lần/kịch bản
@@ -154,7 +154,7 @@
 
 - **6.1. Tổng kết các kết quả đạt được** (đối chiếu 100% tiêu chí thành công trong Mục 1.5 của `kehoach.md`)
 - **6.2. Hạn chế còn tồn tại và quản trị rủi ro**
-- **6.3. Hướng phát triển trong tương lai** (V1.1: Xuất Excel, ca 8h/ca gãy, hàng đợi phân tán; V2.0: Đa bộ phận/đa nhà máy, tích hợp HRM/Chấm công/ERP, tối ưu theo chi phí lương)
+- **6.3. Hướng phát triển trong tương lai** (Xuất Excel nâng cao, hàng đợi phân tán, đa bộ phận/đa nhà máy, tích hợp ERP thực tế, tối ưu theo chi phí lương)
 
 ---
 
@@ -162,10 +162,10 @@
 - Danh mục **36 tài liệu tham khảo** chuẩn hóa theo định dạng IEEE (xem chi tiết tại Phần II bên dưới).
 
 ## PHỤ LỤC
-- **Phụ lục A:** Kịch bản khởi tạo CSDL (`supabase/migrations/20261128000100_slotsync_v5.sql`)
-- **Phụ lục B:** Bảng chi tiết 24 kịch bản kiểm thử nghiệm thu (`T01–T24`) và nhật ký chạy `pytest`
+- **Phụ lục A:** Kịch bản khởi tạo CSDL (16 tệp SQL tại `backend/migrations/sql/`)
+- **Phụ lục B:** Bảng chi tiết 24 kịch bản kiểm thử nghiệm thu (`T01–T24`) và nhật ký chạy 29 ca `pytest`
 - **Phụ lục C:** Bảng số liệu thô thực nghiệm CP-SAT vs. Greedy (`DS01–DS06`)
-- **Phụ lục D:** Hướng dẫn cài đặt, chạy hệ thống bằng Docker Compose và tài khoản demo 5 vai trò
+- **Phụ lục D:** Hướng dẫn cài đặt, chạy hệ thống bằng Docker Compose và tài khoản demo 6 vai trò
 
 
 ---

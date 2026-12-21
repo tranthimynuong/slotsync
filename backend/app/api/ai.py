@@ -4,11 +4,11 @@ import re
 from typing import Literal
 
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
-from app.core.deps import CurrentActor, get_current_actor
+from app.core.deps import CurrentUserDep
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -59,7 +59,7 @@ def _call_gemini(prompt: str) -> tuple[str | None, str]:
 
 
 @router.post("/copilot", response_model=CopilotResponse)
-def copilot_chat(payload: CopilotRequest, actor: CurrentActor = Depends(get_current_actor)):
+def copilot_chat(payload: CopilotRequest, actor: CurrentUserDep):
     sys_prompt = (
         f"Bạn là Trợ lý AI của SlotSync (hệ thống xếp ca sản xuất 24/7: 4 Tổ A-D, 3 ca 8 tiếng M 06:00-14:00, "
         f"A 14:00-22:00, N 22:00-06:00, chu kỳ 2M-2A-2N-2O, 5 vị trí). Vai trò người hỏi: {actor.role.value}. "
@@ -113,7 +113,7 @@ def _rule_parse_preference(text: str, week_start: date) -> ParsePreferenceRespon
 
 
 @router.post("/parse-preference", response_model=ParsePreferenceResponse)
-def parse_preference(payload: ParsePreferenceRequest, _actor: CurrentActor = Depends(get_current_actor)):
+def parse_preference(payload: ParsePreferenceRequest, _actor: CurrentUserDep):
     week_days = [(payload.week_start + timedelta(days=i)).isoformat() for i in range(7)]
     prompt = (
         f"Phân tích nguyện vọng ca làm việc tuần {week_days[0]}..{week_days[-1]} thành JSON thuần (không markdown) với các key: "

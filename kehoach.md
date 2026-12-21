@@ -366,20 +366,24 @@ slotsync/
 
 Sử dụng phương pháp tối ưu tuần tự theo thứ tự ưu tiên trong tổng ngân sách **10 giây**. Mỗi tầng được cấp một phần ngân sách thời gian; nếu đạt `OPTIMAL`, khóa giá trị mục tiêu của tầng đó (cho phép sai số $0\%$) rồi giải tiếp tầng dưới; nếu chạm giới hạn thời gian (`FEASIBLE`), giữ nghiệm tốt nhất hiện có và trả kết quả.
 
-* **Chế độ Lập lịch mới (5 tầng ưu tiên):**
+* **Chế độ Lập lịch mới (7 tầng ưu tiên):**
   1. **Tối thiểu hóa tổng phút-người thiếu hụt:** $\min \sum_{s,r,p} 360 \cdot u_{s,r,p}$.
   2. **Tối thiểu hóa tổng số phút OT phát sinh:** $\min \sum_{e,s,r,p} O_{e,s,p} \cdot x_{e,s,r,p}$.
-  3. **Tối thiểu hóa độ lệch tổ/chu kỳ:** $\min \sum_{e,s,r,p} \mathbb{I}(s \notin \text{TeamCycle}(e)) \cdot x_{e,s,r,p}$.
-  4. **Cân bằng khối lượng giờ làm so với *work plan*:** $\min \sum_{e \in E} \left| \text{AssignedMinutes}(e) - \text{WorkPlanMinutes}(e) \right|$.
-  5. **Tối đa hóa số nguyện vọng được đáp ứng:** $\max \sum_{e,s,r,p} \text{PrefScore}(e, s) \cdot x_{e,s,r,p}$.
-* **Chế độ Tái lập lịch (7 tầng ưu tiên):**
+  3. **Ưu tiên nhân sự đã đăng ký OT tự nguyện** (tối thiểu hóa OT chưa đăng ký).
+  4. **Tối thiểu hóa độ lệch tổ/chu kỳ:** $\min \sum_{e,s,r,p} \mathbb{I}(s \notin \text{TeamCycle}(e)) \cdot x_{e,s,r,p}$.
+  5. **Cân bằng khối lượng giờ làm so với *work plan*:** $\min \sum_{e \in E} \left| \text{AssignedMinutes}(e) - \text{WorkPlanMinutes}(e) \right|$.
+  6. **Tối đa hóa số nguyện vọng được đáp ứng:** $\max \sum_{e,s,r,p} \text{PrefScore}(e, s) \cdot x_{e,s,r,p}$.
+  7. **Cân bằng công bằng tải (Workload Fairness):** $\min (\max_{e \in E_{\text{active}}} \text{AssignedMinutes}(e) - \min_{e \in E_{\text{active}}} \text{AssignedMinutes}(e))$.
+* **Chế độ Tái lập lịch (9 tầng ưu tiên + Warm-start hints `AddHint` giữ phân công hợp lệ từ lịch gốc):**
   1. **Tối thiểu hóa tổng phút-người thiếu hụt:** $\min \sum_{s,r,p} 360 \cdot u_{s,r,p}$.
   2. **Tối thiểu hóa số phân công thay đổi so với lịch đang công bố:** $\min \sum_{e,s,r,p} |x_{e,s,r,p} - x^{\text{old}}_{e,s,r,p}|$.
   3. **Tối thiểu hóa tổng số phút OT phát sinh.**
-  4. **Tối thiểu hóa số ca phải chia đôi (Split-shifts):** $\min \sum_{s,r} y_{s,r}$.
-  5. **Tối thiểu hóa độ lệch tổ/chu kỳ.**
-  6. **Cân bằng khối lượng giờ làm so với *work plan*.**
-  7. **Tối đa hóa số nguyện vọng được đáp ứng.**
+  4. **Ưu tiên nhân sự đã đăng ký OT tự nguyện.**
+  5. **Tối thiểu hóa số ca phải chia đôi (Split-shifts):** $\min \sum_{s,r} y_{s,r}$.
+  6. **Tối thiểu hóa độ lệch tổ/chu kỳ.**
+  7. **Cân bằng khối lượng giờ làm so với *work plan*.**
+  8. **Tối đa hóa số nguyện vọng được đáp ứng.**
+  9. **Cân bằng công bằng tải (Workload Fairness):** thu hẹp biên độ chênh lệch giờ làm giữa các nhân viên khả dụng.
 
 ### 3.2.4. Thuật toán đối chứng Greedy
 
@@ -388,7 +392,7 @@ Sử dụng phương pháp tối ưu tuần tự theo thứ tự ưu tiên trong
 
 ## 3.3. Thiết kế cơ sở dữ liệu (PostgreSQL 16+ — Schema `slotsync`, RBAC 6 vai trò)
 
-> **Lưu ý chuẩn hóa v5.1:** Thiết kế CSDL hiện hành dùng RBAC 6 vai trò (`ADMIN`, `MANAGER`, `SHIFT_LEAD`, `TEAM_LEAD`, `HR`, `EMPLOYEE`) với toàn bộ nghiệp vụ lập lịch, tái lập lịch, chia ca, OT, nghỉ phép nhiều tuần và hàng đợi PostgreSQL (`SKIP LOCKED`). Script DDL triển khai thực tế nằm tại `supabase/migrations/20261128000100_slotsync_v5.sql`.
+> **Lưu ý chuẩn hóa v6.0:** Thiết kế CSDL hiện hành dùng RBAC 6 vai trò (`ADMIN`, `MANAGER`, `SHIFT_LEAD`, `TEAM_LEAD`, `HR`, `EMPLOYEE`) với 55 bảng trên schema `slotsync` (100% bật RLS), phủ đủ lập lịch, tái lập lịch, đổi ca (`shift_swap_requests`), chấm công/geofence chống gian lận GPS, bảng lương/phiếu lương và hàng đợi PostgreSQL (`SKIP LOCKED`). Toàn bộ 16 tệp DDL migration chuẩn nằm tại `backend/migrations/sql/`.
 
 ### 3.3.1. Nhóm định danh, RBAC 5 vai trò & Phiên đăng nhập
 
@@ -482,6 +486,10 @@ Mọi phản hồi lỗi tuân theo cấu trúc chuẩn: `{"error": {"code": "ER
 | **OT & Incidents**   | `GET /overtime-requests`, `POST /overtime-requests/{id}/respond`                          | Xem danh sách OT và phản hồi `ACCEPTED` / `REJECTED`                          | `EMPLOYEE` (của mình), `MANAGER`/`HR` (đọc)         |
 |                            | `GET /incidents`, `POST /incidents`, `PATCH /incidents/{id}/resolve`                    | Ghi nhận sự cố nghỉ giữa ca và cập nhật hướng xử lý                       | `MANAGER`                                                   |
 |                            | `GET /transfer-proposals`, `POST /transfer-proposals`, `PATCH /transfer-proposals/{id}` | Đề xuất nhân sự hỗ trợ tổ và phê duyệt đề xuất                          | `TEAM_LEAD` (tạo), `MANAGER` (duyệt)                    |
+| **Shift Swaps**      | `GET/POST /shift-swaps`, `GET /shift-swaps/eligible-peers`, `GET /shift-swaps/{id}/preview`, `POST /shift-swaps/{id}/respond`, `POST /shift-swaps/{id}/cancel`, `POST /shift-swaps/{id}/decision` | Đổi ca 1-1 (`DIRECT`) & nhượng ca mở (`OPEN`) theo `BR13`, gợi ý đồng nghiệp hợp lệ (`recommender.py`) và phê duyệt nguyên tử | `EMPLOYEE` (tạo/hủy/phản hồi), `MANAGER`/`SHIFT_LEAD` (duyệt theo phạm vi) |
+| **Attendance & GPS** | `GET/POST /attendance/periods`, `/entries`, `/events`, `/adjustments`, `/gates`, `GET/PUT /attendance/geofence`, `POST /attendance/me/punch`, `/me/gps-consent`, `/me/location-check` | Chấm công ca, hàng rào địa lý GPS, chống gian lận vị trí, đối soát & khóa bảng công (29 endpoints) | `EMPLOYEE` (tự chấm công), `MANAGER`/`SHIFT_LEAD`/`TEAM_LEAD` (xác nhận), `HR` (quản trị & khóa) |
+| **Payroll**          | `GET/POST /payroll/periods`, `/calculate`, `/runs/{id}/finalize`, `/mark-paid`, `GET /payroll/payslips`, `GET /payroll/me/accrual` | Tính lương từ bảng công `LOCKED`, chốt kỳ lương và xem phiếu lương cá nhân (11 endpoints) | `HR` (toàn quyền), `EMPLOYEE` (phiếu lương cá nhân) |
+| **AI Copilot**       | `POST /ai/copilot`, `POST /ai/parse-preference`                                               | Trợ lý hỏi đáp nghiệp vụ xếp ca và phân tích nguyện vọng tiếng Việt sang JSON (Gemini + fallback rule) | Tất cả vai trò đã đăng nhập |
 | **System & Audit**   | `GET /rule-versions`, `POST /rule-versions`                                               | Xem và ban hành phiên bản quy tắc nghiệp vụ mới                               | `MANAGER` (ghi), `HR` (đọc)                             |
 |                            | `GET /notifications`, `PATCH /notifications/{id}/read`                                    | Xem thông báo và đánh dấu đã đọc                                            | Chủ sở hữu thông báo                                     |
 |                            | `GET /dashboard`, `GET /audit-logs`                                                       | Thống kê Dashboard và truy vấn nhật ký kiểm toán                              | Phân lọc tự động theo RBAC                               |
