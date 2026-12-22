@@ -1,11 +1,12 @@
 import asyncio
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
@@ -35,23 +36,28 @@ async def _request(method: str, path: str, **kwargs) -> httpx.Response:
 
 
 def test_health_and_openapi_routes() -> None:
-    resp = asyncio.run(_request("GET", "/health"))
-    assert resp.status_code == 200
-    assert resp.json()["status"] == "ok"
+    app.dependency_overrides[get_db] = _dummy_db
+    try:
+        with TestClient(app) as client:
+            resp = client.get("/health")
+            assert resp.status_code == 200
+            assert resp.json()["status"] == "ok"
 
-    schema = asyncio.run(_request("GET", "/openapi.json")).json()
-    paths = set(schema["paths"].keys())
-    expected_prefixes = {
-        "/api/v1/auth/login",
-        "/api/v1/users",
-        "/api/v1/employees",
-        "/api/v1/shifts/generate-week",
-        "/api/v1/optimization-runs",
-        "/api/v1/schedules/{version_id}/publish",
-        "/api/v1/overtime-requests/{ot_id}/respond",
-        "/api/v1/audit-logs",
-    }
-    assert expected_prefixes.issubset(paths)
+            schema = client.get("/openapi.json").json()
+            paths = set(schema["paths"].keys())
+            expected_prefixes = {
+                "/api/v1/auth/login",
+                "/api/v1/users",
+                "/api/v1/employees",
+                "/api/v1/shifts/generate-week",
+                "/api/v1/optimization-runs",
+                "/api/v1/schedules/{version_id}/publish",
+                "/api/v1/overtime-requests/{ot_id}/respond",
+                "/api/v1/audit-logs",
+            }
+            assert expected_prefixes.issubset(paths)
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_t21_rbac_blocks_admin_and_employee_from_publishing_schedule() -> None:
@@ -95,8 +101,8 @@ def test_br10_emergency_replan_accepts_only_owners_approved_emergency_leave() ->
     vm.hr_repo.get_employee_by_user.return_value = SimpleNamespace(id=employee_id)
     vm.req_repo.get_leave_request.return_value = SimpleNamespace(
         employee_id=employee_id, leave_type=LeaveType.EMERGENCY, status=LeaveStatus.APPROVED,
-        start_at=datetime(2027, 1, 4, 0, tzinfo=timezone.utc),
-        end_at=datetime(2027, 1, 4, 0, tzinfo=timezone.utc) + timedelta(hours=12),
+        start_at=datetime(2027, 1, 4, 0, tzinfo=UTC),
+        end_at=datetime(2027, 1, 4, 0, tzinfo=UTC) + timedelta(hours=12),
     )
     vm.sched_repo.get_published_version.return_value = SimpleNamespace(id=uuid4())
     shift_id, position_id = uuid4(), uuid4()
@@ -105,8 +111,8 @@ def test_br10_emergency_replan_accepts_only_owners_approved_emergency_leave() ->
             week_start=date(2027, 1, 4), rules=RuleConfig(), employees=(),
             position_required_caps={position_id: frozenset()},
             shifts=(ShiftSpec(shift_id, date(2027, 1, 4),
-                              datetime(2027, 1, 4, 0, tzinfo=timezone.utc),
-                              datetime(2027, 1, 4, 12, tzinfo=timezone.utc)),),
+                              datetime(2027, 1, 4, 0, tzinfo=UTC),
+                              datetime(2027, 1, 4, 12, tzinfo=UTC)),),
             demands=(DemandSpec(shift_id, position_id, "OPERATOR", 1),),
         ), SimpleNamespace(id=uuid4()), "fingerprint",
     ))
@@ -171,6 +177,7 @@ def test_unauthenticated_request_returns_standard_401_envelope() -> None:
 
 def test_get_current_user_cache_hit_and_invalidation() -> None:
     from types import SimpleNamespace
+
     from app.core.deps import invalidate_user_auth_cache
     from app.core.security import create_access_token
     from app.models.scheduling import ScheduleVersion

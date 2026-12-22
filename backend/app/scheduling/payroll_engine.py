@@ -1,9 +1,8 @@
 """Pure Decimal Payroll Calculation Engine (Section 3.7.2 — Vietnam Labor Code 2019 & Decree 145/2020)."""
 
 from dataclasses import dataclass, field
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
-
 
 ZERO = Decimal("0")
 SIXTY = Decimal("60")

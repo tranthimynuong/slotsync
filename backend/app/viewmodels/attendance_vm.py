@@ -1,8 +1,8 @@
-from calendar import monthrange
-from collections import defaultdict, deque
-from datetime import date, datetime, time, timedelta, timezone
 import threading
 import time as monotonic_time
+from calendar import monthrange
+from collections import defaultdict, deque
+from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID
 
 from sqlalchemy import Date, cast, func, or_, select, text
@@ -12,7 +12,14 @@ from sqlalchemy.orm import Session
 from app.core.deps import RequestMeta
 from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
 from app.core.time import VN_TZ, now_utc, overlap_minutes, to_vn
-from app.models.enums import AuditScope, EmployeeStatus, LeaveStatus, LeaveType, ScheduleStatus, UserRole
+from app.models.enums import (
+    AuditScope,
+    EmployeeStatus,
+    LeaveStatus,
+    LeaveType,
+    ScheduleStatus,
+    UserRole,
+)
 from app.models.hr import Employee, EmployeeTeamHistory, Team
 from app.models.identity import User
 from app.models.operations import AuditLog
@@ -43,7 +50,11 @@ from app.scheduling.attendance_antifraud import (
     parse_gate_qr_token,
     verify_gate_qr_token,
 )
-from app.scheduling.attendance_engine import EmploymentTermRule, ReconciledAttendance, reconcile_shift_attendance
+from app.scheduling.attendance_engine import (
+    EmploymentTermRule,
+    ReconciledAttendance,
+    reconcile_shift_attendance,
+)
 from app.scheduling.geofence import evaluate_geofence, polygon_centroid
 from app.schemas.attendance import (
     AttendanceAdjustmentCreate,
@@ -191,17 +202,17 @@ class AttendanceViewModel:
             ).with_for_update()
             period = self.db.scalar(query.execution_options(populate_existing=True))
             if period_id and period is None:
-                raise NotFoundError("Không tìm thấy kỳ bảng công.")
+                raise NotFoundError("Không tìm thấy kỳ bảng công.") from None
             if period and period.status == "LOCKED":
                 raise BusinessRuleError(
                     "ERR_TIMESHEET_LOCKED",
                     "Kỳ công đã khóa; cần quy trình điều chỉnh sau khóa, không sửa dữ liệu gốc.",
-                )
+                ) from None
             if period and period.status == "APPROVED":
                 raise BusinessRuleError(
                     "ERR_TIMESHEET_APPROVED",
                     "Bảng công đang ở trạng thái Đã duyệt; cần HR trả lại Nháp trước khi chỉnh sửa.",
-                )
+                ) from None
             return period
 
         if period_id and locked_id is None:
@@ -773,7 +784,7 @@ class AttendanceViewModel:
             gate_name=gate.name,
             qr_token=token,
             window_seconds=window_seconds,
-            expires_at=datetime.fromtimestamp(expires_epoch, tz=timezone.utc),
+            expires_at=datetime.fromtimestamp(expires_epoch, tz=UTC),
         )
 
     def _lookup_gate_material(self, gate_code: str) -> tuple[UUID, UUID, str] | None:
@@ -1254,7 +1265,7 @@ class AttendanceViewModel:
                 )
                 if existing is not None:
                     return existing
-            raise ConflictError("Lượt chấm công bị trùng.")
+            raise ConflictError("Lượt chấm công bị trùng.") from None
 
         self.db.add(
             AuditLog(

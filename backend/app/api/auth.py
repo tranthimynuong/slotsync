@@ -3,12 +3,12 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy import select
 
 from app.core.deps import CurrentUserDep, DbDep, RequestMetaDep, require_roles
 from app.models.enums import UserRole
 from app.models.identity import User
 from app.models.planning import Module
-from sqlalchemy import select
 from app.schemas.auth import (
     AdminUserCreate,
     AdminUserUpdate,
