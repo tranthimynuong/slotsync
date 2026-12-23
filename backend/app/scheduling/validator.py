@@ -130,7 +130,17 @@ class RuleValidator:
                 )
                 continue
 
-            if not is_employee_employed(emp, asgn.start_at, asgn.end_at):
+            historical = (
+                snapshot.mode == OptimizationMode.REPLAN
+                and snapshot.replan_at is not None
+                and shift.start_at <= snapshot.replan_at
+                and any(
+                    (a.employee_id, a.shift_id, a.position_id, a.slot_no, a.segment_no, a.start_at, a.end_at)
+                    == (asgn.employee_id, asgn.shift_id, asgn.position_id, asgn.slot_no, asgn.segment_no, asgn.start_at, asgn.end_at)
+                    for a in snapshot.base_assignments
+                )
+            )
+            if not historical and not is_employee_employed(emp, asgn.start_at, asgn.end_at):
                 violations.append(
                     RuleViolation(
                         code="BR02",
@@ -138,17 +148,12 @@ class RuleValidator:
                         details={"employee_id": str(asgn.employee_id), "shift_id": str(asgn.shift_id)},
                     )
                 )
-            if not is_module_allowed(emp, shift):
+            if not historical and not is_module_allowed(emp, shift):
                 violations.append(RuleViolation(
                     code="BR02", message="Nhân viên không được phép làm tại module của ca.",
                     details={"employee_id": str(emp.id), "shift_id": str(shift.id), "module_id": str(shift.module_id)},
                 ))
 
-            historical = snapshot.mode == OptimizationMode.REPLAN and snapshot.replan_at is not None and shift.start_at <= snapshot.replan_at and any(
-                (a.employee_id,a.shift_id,a.position_id,a.slot_no,a.segment_no,a.start_at,a.end_at) ==
-                (asgn.employee_id,asgn.shift_id,asgn.position_id,asgn.slot_no,asgn.segment_no,asgn.start_at,asgn.end_at)
-                for a in snapshot.base_assignments
-            )
             req_caps = snapshot.position_required_caps.get(asgn.position_id, frozenset())
             if not historical and not is_employee_capable(emp, req_caps, asgn.start_at, asgn.end_at):
                 violations.append(
@@ -198,6 +203,20 @@ class RuleValidator:
         for (shift_id, pos_id, slot_no), seg_map in slot_segments.items():
             seg1 = seg_map.get(1)
             seg2 = seg_map.get(2)
+            if snapshot.mode == OptimizationMode.INITIAL and ((seg1 is None) != (seg2 is None)):
+                orphan = seg1 or seg2
+                violations.append(
+                    RuleViolation(
+                        code="BR06",
+                        message="Không được xếp nửa ca lẻ ở chế độ lập lịch mới (INITIAL).",
+                        details={
+                            "shift_id": str(shift_id),
+                            "position_id": str(pos_id),
+                            "slot_no": slot_no,
+                            "employee_id": str(orphan.employee_id) if orphan else "",
+                        },
+                    )
+                )
             if seg1 and seg2 and seg1.employee_id != seg2.employee_id and snapshot.mode == OptimizationMode.INITIAL:
                 violations.append(RuleViolation(code="BR06", message="Chỉ được chia ca khi tái lập lịch.", details={"shift_id": str(shift_id), "position_id": str(pos_id), "slot_no": slot_no}))
             if seg1 and seg2 and seg1.employee_id == seg2.employee_id and (seg1.is_split or seg2.is_split):
@@ -316,17 +335,25 @@ class RuleValidator:
                 )
 
             # BR04 & BR07: OT daily / monthly / yearly caps by local calendar date
+            # Only enforce caps on days/months/years where this week actually incurs > 0 OT.
             ot_by_day: dict[date, int] = dict(emp.committed_ot_by_day)
+            added_ot_by_day: dict[date, int] = defaultdict(int)
+            added_ot_by_month: dict[tuple[int, int], int] = defaultdict(int)
+            added_ot_by_year: dict[int, int] = defaultdict(int)
             for a in ordered:
                 ot_mins, day_slices = compute_ot_slices(emp, a.start_at, a.end_at)
                 total_ot_minutes += ot_mins
                 for cal_day, mins in day_slices.items():
-                    ot_by_day[cal_day] = ot_by_day.get(cal_day, 0) + mins
+                    if mins > 0:
+                        ot_by_day[cal_day] = ot_by_day.get(cal_day, 0) + mins
+                        added_ot_by_day[cal_day] += mins
+                        added_ot_by_month[(cal_day.year, cal_day.month)] += mins
+                        added_ot_by_year[cal_day.year] += mins
 
             ot_by_month: dict[tuple[int, int], int] = defaultdict(int)
             ot_by_year: dict[int, int] = defaultdict(int)
             for cal_day, mins in ot_by_day.items():
-                if mins > rules.ot_daily_limit_minutes:
+                if added_ot_by_day.get(cal_day, 0) > 0 and mins > rules.ot_daily_limit_minutes:
                     violations.append(
                         RuleViolation(
                             code="BR04",
@@ -341,7 +368,7 @@ class RuleValidator:
                 ot_by_year[cal_day.year] += mins
 
             for (yr, mo), mins in ot_by_month.items():
-                if mins > rules.ot_monthly_limit_minutes:
+                if added_ot_by_month.get((yr, mo), 0) > 0 and mins > rules.ot_monthly_limit_minutes:
                     violations.append(
                         RuleViolation(
                             code="BR04",
@@ -354,7 +381,7 @@ class RuleValidator:
                     )
 
             for yr, mins in ot_by_year.items():
-                if mins > rules.ot_yearly_limit_minutes:
+                if added_ot_by_year.get(yr, 0) > 0 and mins > rules.ot_yearly_limit_minutes:
                     violations.append(
                         RuleViolation(
                             code="BR04",
@@ -387,11 +414,20 @@ class RuleValidator:
                     )
                 )
 
-            # BR05: Protect unaffected source shifts from losing coverage
+            # BR05: Protect unaffected source shifts from losing coverage (all 4 BR02 conditions)
             base_cov: dict[tuple[UUID, UUID, int], int] = defaultdict(int)
             for a in snapshot.base_assignments:
                 emp = emp_map.get(a.employee_id)
-                if emp and not has_approved_leave_conflict(emp, a.start_at, a.end_at):
+                sh = shift_map.get(a.shift_id)
+                req_caps = snapshot.position_required_caps.get(a.position_id, frozenset())
+                if (
+                    emp is not None
+                    and sh is not None
+                    and is_employee_employed(emp, a.start_at, a.end_at)
+                    and is_module_allowed(emp, sh)
+                    and is_employee_capable(emp, req_caps, a.start_at, a.end_at)
+                    and not has_approved_leave_conflict(emp, a.start_at, a.end_at)
+                ):
                     base_cov[(a.shift_id, a.position_id, a.segment_no)] += 1
             for demand in snapshot.demands:
                 for seg_no in (1, 2):

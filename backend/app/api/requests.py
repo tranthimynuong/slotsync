@@ -27,14 +27,13 @@ router = APIRouter(tags=["Preferences & Leave"])
 
 EmployeeDep = Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))]
 ManagerDep = Annotated[User, Depends(require_roles(UserRole.MANAGER))]
-SwapDeciderDep = Annotated[User, Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD))]
+SwapDeciderDep = Annotated[User, Depends(require_roles(UserRole.MANAGER))]
 SwapReaderDep = Annotated[
     User,
     Depends(
         require_roles(
             UserRole.EMPLOYEE,
             UserRole.MANAGER,
-            UserRole.SHIFT_LEAD,
             UserRole.TEAM_LEAD,
             UserRole.HR,
         )
@@ -46,7 +45,6 @@ EmpOrManagerDep = Annotated[
         require_roles(
             UserRole.EMPLOYEE,
             UserRole.MANAGER,
-            UserRole.SHIFT_LEAD,
             UserRole.TEAM_LEAD,
         )
     ),

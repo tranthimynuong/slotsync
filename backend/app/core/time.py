@@ -116,7 +116,7 @@ def weekly_cutoff_schedule(week_start: date, extra_config: dict | None = None) -
     Default timeline (all in Asia/Ho_Chi_Minh):
     - Employee request deadline (preferences, OT registrations, planned leave):
       Thursday 23:59 (exclusive cutoff = Friday 00:00 of W-1).
-    - Leader (SHIFT_LEAD / TEAM_LEAD) processing window: Friday 00:00 -> 12:00.
+    - Leader (MANAGER / TEAM_LEAD) processing window: Friday 00:00 -> 12:00.
     - Manager review window: Friday 12:00 -> 16:00.
     - Weekly schedule publish target: Friday 17:00.
     """

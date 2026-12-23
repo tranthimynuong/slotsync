@@ -116,8 +116,15 @@ class HRRepository:
         *,
         week_start: date | None = None,
         employee_id: UUID | None = None,
+        team_ids: list[UUID] | None = None,
     ) -> list[WorkPlan]:
         stmt = select(WorkPlan).order_by(WorkPlan.start_at)
+        if team_ids is not None:
+            if not team_ids:
+                return []
+            stmt = stmt.join(Employee, Employee.id == WorkPlan.employee_id).where(
+                Employee.team_id.in_(team_ids)
+            )
         if week_start is not None:
             stmt = stmt.where(WorkPlan.week_start == week_start)
         if employee_id is not None:

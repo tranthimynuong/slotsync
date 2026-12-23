@@ -65,8 +65,6 @@ class HRViewModel:
         ]
 
     def list_employees(self, actor: User, status: EmployeeStatus | None = None) -> list[Employee]:
-        if actor.role == UserRole.SHIFT_LEAD:
-            return self.hr_repo.list_employees(status=status, module_lead_user_id=actor.id, active_on=to_vn(now_utc()).date())
         if actor.role == UserRole.TEAM_LEAD:
             teams = self.hr_repo.get_teams_by_lead(actor.id)
             return self.hr_repo.list_employees(team_ids=[t.id for t in teams], status=status)
@@ -321,6 +319,12 @@ class HRViewModel:
             if emp is None:
                 return []
             return self.hr_repo.list_work_plans(week_start=week_start, employee_id=emp.id)
+        if actor.role == UserRole.TEAM_LEAD:
+            teams = self.hr_repo.get_teams_by_lead(actor.id)
+            return self.hr_repo.list_work_plans(
+                week_start=week_start,
+                team_ids=[t.id for t in teams],
+            )
         return self.hr_repo.list_work_plans(week_start=week_start)
 
     def generate_work_plans_from_cycle(

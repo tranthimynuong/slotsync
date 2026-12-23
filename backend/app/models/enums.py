@@ -4,7 +4,6 @@ from enum import StrEnum
 class UserRole(StrEnum):
     ADMIN = "ADMIN"
     MANAGER = "MANAGER"
-    SHIFT_LEAD = "SHIFT_LEAD"
     TEAM_LEAD = "TEAM_LEAD"
     HR = "HR"
     EMPLOYEE = "EMPLOYEE"

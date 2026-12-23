@@ -32,7 +32,6 @@ from app.models.planning import (
     AnnualOperatingPlan,
     AnnualPlanRule,
     EmployeeModule,
-    Module,
     MonthlyWorkforcePlan,
     OvertimeRegistration,
 )
@@ -44,7 +43,7 @@ from app.models.scheduling import (
     ScheduleShortage,
     ScheduleVersion,
 )
-from app.models.shifts import RotationConfig, ShiftInstance
+from app.models.shifts import RotationConfig
 from app.repositories.hr_repo import HRRepository
 from app.repositories.ops_repo import OperationsRepository
 from app.repositories.request_repo import RequestRepository
@@ -81,19 +80,14 @@ from app.schemas.scheduling import (
     ShortageOut,
     ValidationViolationOut,
 )
+from app.viewmodels.schedule_editor_vm import ScheduleEditorViewModel
 
 
 class ScheduleViewModel:
     def assert_week_scope(self, actor: User, week_start: date) -> None:
-        """A weekly version is atomic: a lead may mutate it only if every module is theirs."""
-        if actor.role == UserRole.MANAGER:
-            return
-        if actor.role != UserRole.SHIFT_LEAD:
-            raise ForbiddenError()
-        module_ids = set(self.db.scalars(select(ShiftInstance.module_id).where(ShiftInstance.week_start == week_start)))
-        owned = set(self.db.scalars(select(Module.id).where(Module.shift_lead_user_id == actor.id, Module.is_active.is_(True))))
-        if not module_ids or None in module_ids or not module_ids <= owned:
-            raise ForbiddenError("Lịch tuần gồm module ngoài phạm vi được giao; cần MANAGER xử lý lịch liên module.")
+        """Only MANAGER may mutate weekly schedule versions in the 5-role model."""
+        if actor.role != UserRole.MANAGER:
+            raise ForbiddenError("Chỉ Quản lý (MANAGER) mới được thao tác phiên bản lịch tuần.")
 
     def assert_version_scope(self, actor: User, version_id: UUID) -> None:
         version = self.sched_repo.get_schedule_version(version_id)
@@ -108,6 +102,7 @@ class ScheduleViewModel:
         self.req_repo = RequestRepository(db)
         self.sched_repo = ScheduleRepository(db)
         self.ops_repo = OperationsRepository(db)
+        self.editor_vm = ScheduleEditorViewModel(db)
         self.validator = RuleValidator()
         self.settings = get_settings()
 
@@ -598,29 +593,18 @@ class ScheduleViewModel:
         return self.sched_repo.list_optimization_runs(limit=limit)
 
     def list_runs_for_actor(self, actor: User, limit: int = 100):
-        runs = self.list_optimization_runs(limit)
-        if actor.role != UserRole.SHIFT_LEAD:
-            return runs
-        scoped = []
-        for run in runs:
-            try:
-                self.assert_week_scope(actor, run.week_start)
-                scoped.append(run)
-            except ForbiddenError:
-                continue
-        return scoped
+        return self.list_optimization_runs(limit)
 
     def list_schedules_for_actor(self, actor: User, week_start: date | None = None):
         rows = self.list_schedules(week_start)
-        if actor.role in {UserRole.SHIFT_LEAD, UserRole.TEAM_LEAD}:
+        if actor.role == UserRole.TEAM_LEAD:
             rows = [self.get_schedule(actor, row.id) for row in rows]
-            rows = [row for row in rows if row.assignment_count or
-                    (actor.role == UserRole.SHIFT_LEAD and row.shortage_count)]
+            rows = [row for row in rows if row.assignment_count]
         return rows
 
     def diff_for_actor(self, actor: User, version_id: UUID, compare_to: UUID):
         result = self.diff_schedules(version_id, compare_to)
-        if actor.role in {UserRole.SHIFT_LEAD, UserRole.TEAM_LEAD}:
+        if actor.role == UserRole.TEAM_LEAD:
             allowed = {(a.employee_id, a.shift_id) for key in (version_id, compare_to)
                        for a in self.get_schedule(actor, key).assignments}
             result.items = [item for item in result.items if (item.employee_id, item.shift_id) in allowed]
@@ -824,32 +808,10 @@ class ScheduleViewModel:
         if ver is None:
             raise NotFoundError("Không tìm thấy phiên bản lịch.")
         detail = ScheduleVersionDetailOut.model_validate(ver)
-        if actor.role == UserRole.SHIFT_LEAD:
-            owned = set(self.db.scalars(select(Module.id).where(Module.shift_lead_user_id == actor.id, Module.is_active.is_(True))))
-            shifts = set(self.db.scalars(select(ShiftInstance.id).where(ShiftInstance.module_id.in_(owned))))
-            detail.assignments = [a for a in detail.assignments if a.shift_id in shifts]
-            detail.shortages = [s for s in detail.shortages if s.shift_id in shifts]
-            detail.assignment_count = len(detail.assignments)
-            detail.shortage_count = len(detail.shortages)
-        if actor.role == UserRole.TEAM_LEAD:
-            team_ids = {t.id for t in self.hr_repo.get_teams_by_lead(actor.id)}
-            detail.assignments = [
-                a for a in detail.assignments if a.home_team_id in team_ids or a.assigned_team_id in team_ids
-            ]
-            detail.assignment_count = len(detail.assignments)
-            visible_shifts = {a.shift_id for a in detail.assignments}
-            detail.shortages = [s for s in detail.shortages if s.shift_id in visible_shifts]
-            detail.shortage_count = len(detail.shortages)
-        return detail
+        return self.editor_vm.scope_schedule_detail(actor, detail)
 
     def get_my_published_schedule(self, actor: User, week_start: date) -> list[Assignment]:
-        emp = self.hr_repo.get_employee_by_user(actor.id)
-        if emp is None:
-            return []
-        pub = self.sched_repo.get_published_version(week_start)
-        if pub is None:
-            return []
-        return [a for a in pub.assignments if a.employee_id == emp.id]
+        return self.editor_vm.get_my_published_schedule(actor, week_start)
 
     def patch_assignments(
         self,

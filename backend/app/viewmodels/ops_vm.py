@@ -330,7 +330,7 @@ class OperationsViewModel:
 
     # ---- RBAC Matrix Persistence ----
     def get_dashboard(self, actor: User) -> DashboardOut:
-        if actor.role in (UserRole.MANAGER, UserRole.SHIFT_LEAD):
+        if actor.role == UserRole.MANAGER:
             pending_leaves, pending_ot, open_incidents, pending_proposals = self.db.execute(
                 select(
                     select(func.count(LeaveRequest.id))

@@ -64,7 +64,8 @@ def test_t21_rbac_blocks_admin_and_employee_from_publishing_schedule() -> None:
     """T21: Neither ADMIN, EMPLOYEE, HR nor TEAM_LEAD may publish a schedule (403 Forbidden)."""
     app.dependency_overrides[get_db] = _dummy_db
     try:
-        for role in (UserRole.ADMIN, UserRole.EMPLOYEE, UserRole.HR, UserRole.TEAM_LEAD, UserRole.SHIFT_LEAD):
+        assert {r.value for r in UserRole} == {"ADMIN", "MANAGER", "TEAM_LEAD", "HR", "EMPLOYEE"}
+        for role in (UserRole.ADMIN, UserRole.EMPLOYEE, UserRole.HR, UserRole.TEAM_LEAD):
             app.dependency_overrides[get_current_user] = lambda r=role: _fake_user(r)
             resp = asyncio.run(
                 _request(
@@ -175,14 +176,10 @@ def test_unauthenticated_request_returns_standard_401_envelope() -> None:
         app.dependency_overrides.clear()
 
 
-def test_get_current_user_cache_hit_and_invalidation() -> None:
-    from types import SimpleNamespace
-
-    from app.core.deps import invalidate_user_auth_cache
+def test_get_current_user_queries_db_without_stale_in_process_cache() -> None:
     from app.core.security import create_access_token
     from app.models.scheduling import ScheduleVersion
 
-    invalidate_user_auth_cache()
     user_id = uuid4()
     token = create_access_token(user_id=user_id, role=UserRole.MANAGER.value, token_version=1)
     creds = SimpleNamespace(credentials=token)
@@ -204,16 +201,46 @@ def test_get_current_user_cache_hit_and_invalidation() -> None:
     db = CountingDB()
     u1 = get_current_user(db=db, credentials=creds)
     u2 = get_current_user(db=db, credentials=creds)
-    assert db.calls == 1
-    assert u1.id == u2.id == user_id
-
-    invalidate_user_auth_cache(user_id)
-    get_current_user(db=db, credentials=creds)
     assert db.calls == 2
-    invalidate_user_auth_cache()
+    assert u1.id == u2.id == user_id
 
     ver = ScheduleVersion(week_start=None, version_no=1, rule_version_id=uuid4(), data_fingerprint="a" * 64)
     ver._assignment_count = 7
     ver._shortage_count = 2
     assert ver.assignment_count == 7
     assert ver.shortage_count == 2
+
+
+def test_v7_fingerprint_routes_and_rbac_hardening() -> None:
+    app.dependency_overrides[get_db] = _dummy_db
+    try:
+        with TestClient(app) as client:
+            paths = set(client.get("/openapi.json").json()["paths"].keys())
+            assert "/api/v1/attendance/events/import" in paths
+            for removed in (
+                "/api/v1/attendance/geofences",
+                "/api/v1/attendance/gates",
+                "/api/v1/attendance/events/self",
+                "/api/v1/attendance/consents",
+            ):
+                assert removed not in paths
+
+        # EMPLOYEE blocked from period history
+        app.dependency_overrides[get_current_user] = lambda: _fake_user(UserRole.EMPLOYEE)
+        resp_hist = asyncio.run(_request("GET", f"/api/v1/attendance/periods/{uuid4()}/history"))
+        assert resp_hist.status_code == 403
+
+        # Only HR may bulk-import fingerprint device events
+        for role in (UserRole.ADMIN, UserRole.MANAGER, UserRole.TEAM_LEAD, UserRole.EMPLOYEE):
+            app.dependency_overrides[get_current_user] = lambda r=role: _fake_user(r)
+            resp_imp = asyncio.run(
+                _request(
+                    "POST",
+                    "/api/v1/attendance/events/import",
+                    json={"events": []},
+                )
+            )
+            assert resp_imp.status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+

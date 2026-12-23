@@ -2,7 +2,7 @@ from calendar import monthrange
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
@@ -64,16 +64,12 @@ from app.schemas.planning import (
 class PlanningViewModel:
     def __init__(self, db: Session) -> None:
         self.db = db
+        from app.repositories.planning_repo import PlanningRepository
+
+        self.planning_repo = PlanningRepository(db)
 
     def _assert_module_scope(self, actor: User, module_id: UUID | None) -> None:
         if actor.role == UserRole.MANAGER:
-            return
-        if actor.role == UserRole.SHIFT_LEAD:
-            if module_id is None:
-                raise ForbiddenError("SHIFT_LEAD chỉ được thao tác trên module được giao.")
-            mod = self.db.get(Module, module_id)
-            if mod is None or mod.shift_lead_user_id != actor.id:
-                raise ForbiddenError("Bạn không phải Trưởng ca phụ trách module này.")
             return
         raise ForbiddenError(f"Vai trò {actor.role.value} không có quyền thao tác kế hoạch module.")
 
@@ -85,27 +81,24 @@ class PlanningViewModel:
 
     def assign_module_shift_lead(self, actor: User, module_id: UUID, shift_lead_user_id: UUID | None) -> Module:
         if actor.role != UserRole.MANAGER:
-            raise ForbiddenError("Chỉ MANAGER mới được gán Trưởng ca phụ trách module.")
-        mod = self.db.get(Module, module_id)
+            raise ForbiddenError("Chỉ MANAGER mới được gán người phụ trách module.")
+        mod = self.planning_repo.get_module(module_id)
         if not mod:
             raise NotFoundError("Module không tồn tại")
         if shift_lead_user_id is not None:
-            eligible = self.db.scalar(text("SELECT slotsync.is_active_shift_lead(:uid)"), {"uid": shift_lead_user_id})
-            if not eligible:
-                raise BusinessRuleError("ERR_INVALID_SHIFT_LEAD", "Người được gán phải có vai trò SHIFT_LEAD.")
+            target = self.db.get(User, shift_lead_user_id)
+            if target is None or not target.is_active or target.role != UserRole.MANAGER:
+                raise BusinessRuleError("ERR_INVALID_MANAGER", "Người được gán phải có vai trò MANAGER đang hoạt động.")
         mod.shift_lead_user_id = shift_lead_user_id
         self.db.commit()
         self.db.refresh(mod)
         return mod
 
     def list_modules(self, actor: User | None = None) -> list[Module]:
-        query = select(Module).where(Module.is_active.is_(True))
-        if actor is not None and actor.role == UserRole.SHIFT_LEAD:
-            query = query.where(Module.shift_lead_user_id == actor.id)
-        return list(self.db.scalars(query.order_by(Module.code)))
+        return self.planning_repo.list_modules(active_only=True)
 
     def list_rotations(self) -> list[RotationConfig]:
-        return list(self.db.scalars(select(RotationConfig).where(RotationConfig.is_active.is_(True)).order_by(RotationConfig.code)))
+        return self.planning_repo.list_rotations()
 
     def create_module(self, payload: ModuleCreate) -> Module:
         if self.db.scalar(select(Module).where(Module.code == payload.code)):
@@ -137,24 +130,23 @@ class PlanningViewModel:
         return row
 
     def list_annual(self, year: int | None = None) -> list[AnnualOperatingPlan]:
-        query = select(AnnualOperatingPlan)
-        if year is not None:
-            query = query.where(AnnualOperatingPlan.plan_year == year)
-        return list(self.db.scalars(query.order_by(AnnualOperatingPlan.plan_year.desc())))
+        return self.planning_repo.list_annual_plans(year=year)
 
     def _annual_read_query(self, actor: User):
         query = select(AnnualOperatingPlan)
         if actor.role in {UserRole.MANAGER, UserRole.HR}:
             return query
-        if actor.role == UserRole.SHIFT_LEAD:
-            return query.join(Module).where(Module.shift_lead_user_id == actor.id, Module.is_active.is_(True))
         if actor.role == UserRole.TEAM_LEAD:
-            return query.join(EmployeeModule, EmployeeModule.module_id == AnnualOperatingPlan.module_id).join(
-                Employee, Employee.id == EmployeeModule.employee_id).join(Team, Team.id == Employee.team_id).where(
-                    Team.lead_user_id == actor.id, Team.is_active.is_(True),
-                    AnnualOperatingPlan.team_id.is_(None) | (AnnualOperatingPlan.team_id == Team.id),
-                    EmployeeModule.valid_from <= func.make_date(AnnualOperatingPlan.plan_year, 12, 31),
-                    EmployeeModule.valid_to.is_(None) | (EmployeeModule.valid_to >= func.make_date(AnnualOperatingPlan.plan_year, 1, 1)),
+            return query.outerjoin(EmployeeModule, EmployeeModule.module_id == AnnualOperatingPlan.module_id).outerjoin(
+                Employee, Employee.id == EmployeeModule.employee_id).outerjoin(Team, Team.id == Employee.team_id).where(
+                    (AnnualOperatingPlan.module_id.is_(None))
+                    | (
+                        (Team.lead_user_id == actor.id)
+                        & Team.is_active.is_(True)
+                        & (AnnualOperatingPlan.team_id.is_(None) | (AnnualOperatingPlan.team_id == Team.id))
+                        & (EmployeeModule.valid_from <= func.make_date(AnnualOperatingPlan.plan_year, 12, 31))
+                        & (EmployeeModule.valid_to.is_(None) | (EmployeeModule.valid_to >= func.make_date(AnnualOperatingPlan.plan_year, 1, 1)))
+                    )
                 ).distinct()
         raise ForbiddenError()
 

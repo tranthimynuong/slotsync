@@ -34,7 +34,6 @@ HRReadDep = Annotated[
         require_roles(
             UserRole.HR,
             UserRole.MANAGER,
-            UserRole.SHIFT_LEAD,
             UserRole.TEAM_LEAD,
             UserRole.EMPLOYEE,
         )
@@ -46,7 +45,6 @@ WorkPlanReadDep = Annotated[
         require_roles(
             UserRole.HR,
             UserRole.MANAGER,
-            UserRole.SHIFT_LEAD,
             UserRole.TEAM_LEAD,
             UserRole.EMPLOYEE,
         )

@@ -40,6 +40,7 @@ def run_migrations_online() -> None:
             target_metadata=target_metadata,
             include_schemas=True,
             version_table_schema="public",
+            transaction_per_migration=True,
         )
         with context.begin_transaction():
             context.run_migrations()

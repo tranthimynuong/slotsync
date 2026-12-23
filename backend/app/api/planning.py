@@ -42,8 +42,8 @@ from app.viewmodels.planning_vm import PlanningViewModel
 
 router = APIRouter(prefix="/planning", tags=["Hierarchical Planning"])
 Manager = Annotated[User, Depends(require_roles(UserRole.MANAGER))]
-Planner = Annotated[User, Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD))]
-Reader = Annotated[User, Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD, UserRole.TEAM_LEAD, UserRole.HR))]
+Planner = Annotated[User, Depends(require_roles(UserRole.MANAGER))]
+Reader = Annotated[User, Depends(require_roles(UserRole.MANAGER, UserRole.TEAM_LEAD, UserRole.HR))]
 Employee = Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))]
 
 
@@ -183,7 +183,7 @@ def register_overtime(payload: OvertimeRegistrationCreate, actor: Employee, db: 
 
 @router.get("/overtime-registrations", response_model=list[OvertimeRegistrationOut])
 def list_overtime_registrations(
-    actor: Annotated[User, Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD, UserRole.HR, UserRole.EMPLOYEE))],
+    actor: Annotated[User, Depends(require_roles(UserRole.MANAGER, UserRole.HR, UserRole.EMPLOYEE))],
     db: DbDep,
     week_start: date | None = None,
 ):

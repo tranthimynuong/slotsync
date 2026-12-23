@@ -1,8 +1,13 @@
+import logging
 from typing import Any
 
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+logger = logging.getLogger(__name__)
 
 
 class AppError(Exception):
@@ -91,6 +96,80 @@ def register_error_handlers(app: FastAPI) -> None:
                         }
                         for err in exc.errors()
                     ],
+                }
+            },
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(
+        _request: Request,
+        exc: StarletteHTTPException,
+    ) -> JSONResponse:
+        detail_msg = exc.detail if isinstance(exc.detail, str) else "Yêu cầu không hợp lệ."
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error": {
+                    "code": f"ERR_HTTP_{exc.status_code}",
+                    "message": detail_msg,
+                    "details": [],
+                }
+            },
+        )
+
+    @app.exception_handler(IntegrityError)
+    async def handle_integrity_error(
+        _request: Request,
+        exc: IntegrityError,
+    ) -> JSONResponse:
+        raw = str(getattr(exc, "orig", exc))
+        if "ERR_TIMESHEET_LOCKED" in raw:
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={
+                    "error": {
+                        "code": "ERR_TIMESHEET_LOCKED",
+                        "message": "Kỳ bảng công đã khóa; không thể chỉnh sửa dữ liệu gốc.",
+                        "details": [],
+                    }
+                },
+            )
+        if "ERR_TIMESHEET_APPROVED" in raw:
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={
+                    "error": {
+                        "code": "ERR_TIMESHEET_APPROVED",
+                        "message": "Kỳ bảng công đã duyệt; cần HR trả về trạng thái Mở trước khi chỉnh sửa.",
+                        "details": [],
+                    }
+                },
+            )
+        logger.warning("Database integrity error: %s", raw)
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "error": {
+                    "code": "ERR_INTEGRITY_CONFLICT",
+                    "message": "Xung đột toàn vẹn dữ liệu (trùng khóa hoặc vi phạm ràng buộc hệ thống).",
+                    "details": [],
+                }
+            },
+        )
+
+    @app.exception_handler(SQLAlchemyError)
+    async def handle_sqlalchemy_error(
+        _request: Request,
+        exc: SQLAlchemyError,
+    ) -> JSONResponse:
+        logger.error("Unhandled SQLAlchemy error: %s", exc)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": {
+                    "code": "ERR_DATABASE",
+                    "message": "Lỗi truy vấn cơ sở dữ liệu hệ thống. Vui lòng thử lại sau.",
+                    "details": [],
                 }
             },
         )

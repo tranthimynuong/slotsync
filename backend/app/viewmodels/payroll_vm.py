@@ -1,22 +1,23 @@
 from calendar import monthrange
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
+from app.core.deps import RequestMeta
 from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
+from app.core.security import sha256_hex
 from app.core.time import now_utc, to_vn
 from app.models.enums import AuditScope, UserRole
 from app.models.hr import Employee
 from app.models.identity import User
-from app.models.operations import AuditLog
+from app.models.operations import AuditLog, IdempotencyKey
 from app.models.payroll import (
     AttendanceAdjustment,
     CompensationTerm,
-    EmploymentTerm,
     PayrollPeriod,
     PayrollPolicy,
     PayrollRun,
@@ -25,6 +26,7 @@ from app.models.payroll import (
     TimesheetLine,
     TimesheetPeriod,
 )
+from app.repositories.payroll_repo import PayrollRepository
 from app.scheduling.payroll_engine import (
     CompensationSlice,
     PolicySpec,
@@ -36,12 +38,14 @@ from app.schemas.payroll import (
     EmployeeAccrualOut,
     PayrollPeriodCreate,
     PayrollRunAction,
+    PayrollRunKind,
 )
 
 
 class PayrollViewModel:
     def __init__(self, db: Session) -> None:
         self.db = db
+        self.payroll_repo = PayrollRepository(db)
 
     def my_accrual(self, actor: User) -> EmployeeAccrualOut:
         emp = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
@@ -49,45 +53,83 @@ class PayrollViewModel:
         month = today.replace(day=1)
         unavailable = "Chưa có bảng công đối soát trong tháng; HR cần cập nhật trước khi ước tính."
         if not emp:
-            return EmployeeAccrualOut(month=month, timesheet_status=None, standard_minutes=None,
+            return EmployeeAccrualOut(
+                month=month, timesheet_status=None, standard_minutes=None,
                 recorded_minutes=None, paid_leave_minutes=None, night_minutes=None, overtime_minutes=None,
-                unresolved_anomalies=None, base_accrued_vnd=None, estimate_note=unavailable)
+                unresolved_anomalies=None, base_accrued_vnd=None, estimate_note=unavailable,
+            )
         period = self.db.scalar(select(TimesheetPeriod).where(TimesheetPeriod.period_month == month))
-        line = self.db.scalar(select(TimesheetLine).where(TimesheetLine.period_id == period.id,
-            TimesheetLine.employee_id == emp.id)) if period else None
+        line = (
+            self.db.scalar(
+                select(TimesheetLine).where(
+                    TimesheetLine.period_id == period.id,
+                    TimesheetLine.employee_id == emp.id,
+                )
+            )
+            if period
+            else None
+        )
         if not line:
-            return EmployeeAccrualOut(month=month, timesheet_status=period.status if period else None,
+            return EmployeeAccrualOut(
+                month=month, timesheet_status=period.status if period else None,
                 standard_minutes=None, recorded_minutes=None, paid_leave_minutes=None,
                 night_minutes=None, overtime_minutes=None, unresolved_anomalies=None,
-                base_accrued_vnd=None, estimate_note=unavailable)
-        overtime = sum((line.ot_weekday_minutes, line.ot_weekend_minutes, line.ot_holiday_minutes,
-                        line.ot_night_weekday_minutes, line.ot_night_weekend_minutes, line.ot_night_holiday_minutes))
-        terms = list(self.db.scalars(select(CompensationTerm).where(CompensationTerm.employee_id == emp.id,
-            CompensationTerm.effective_from <= today,
-            (CompensationTerm.effective_to.is_(None) | (CompensationTerm.effective_to >= month)))))
+                base_accrued_vnd=None, estimate_note=unavailable,
+            )
+        overtime = sum((
+            line.ot_weekday_minutes, line.ot_weekend_minutes, line.ot_holiday_minutes,
+            line.ot_night_weekday_minutes, line.ot_night_weekend_minutes, line.ot_night_holiday_minutes,
+        ))
+        terms = list(
+            self.db.scalars(
+                select(CompensationTerm).where(
+                    CompensationTerm.employee_id == emp.id,
+                    CompensationTerm.effective_from <= today,
+                    CompensationTerm.effective_to.is_(None) | (CompensationTerm.effective_to >= month),
+                )
+            )
+        )
         stable_term = terms[0] if len(terms) == 1 and terms[0].effective_from <= month else None
         valid = bool(stable_term and line.standard_minutes > 0 and line.unresolved_anomalies == 0)
-        accrued = (stable_term.base_monthly_salary * Decimal(min(line.standard_minutes,
-            line.regular_minutes + line.paid_leave_minutes)) / Decimal(line.standard_minutes)).quantize(Decimal("1")) if valid and stable_term else None
-        return EmployeeAccrualOut(month=month, timesheet_status=period.status,
+        accrued = (
+            (
+                stable_term.base_monthly_salary
+                * Decimal(min(line.standard_minutes, line.regular_minutes + line.paid_leave_minutes))
+                / Decimal(line.standard_minutes)
+            ).quantize(Decimal("1"))
+            if valid and stable_term
+            else None
+        )
+        return EmployeeAccrualOut(
+            month=month, timesheet_status=period.status,
             standard_minutes=line.standard_minutes, recorded_minutes=line.actual_worked_minutes,
             paid_leave_minutes=line.paid_leave_minutes, night_minutes=line.night_minutes,
             overtime_minutes=overtime, unresolved_anomalies=line.unresolved_anomalies,
             base_accrued_vnd=accrued,
-            estimate_note=("Chỉ là lương cơ bản theo công HR đã đối soát; chưa gồm OT, phụ cấp, bảo hiểm và thuế."
-                if accrued is not None else "Chưa thể ước tính: thiếu mức lương ổn định, giờ chuẩn hoặc còn ngoại lệ công."))
+            estimate_note=(
+                "Chỉ là lương cơ bản theo công HR đã đối soát; chưa gồm OT, phụ cấp, bảo hiểm và thuế."
+                if accrued is not None
+                else "Chưa thể ước tính: thiếu mức lương ổn định, giờ chuẩn hoặc còn ngoại lệ công."
+            ),
+        )
 
     def _require_hr(self, actor: User) -> None:
         if actor.role != UserRole.HR:
             raise ForbiddenError("Dữ liệu lương và bảng lương chỉ dành cho HR.")
 
     # ---- Compensation Terms (HR only) ----
-    def list_compensation_terms(self, actor: User, employee_id: UUID | None = None) -> list[CompensationTerm]:
+    def list_compensation_terms(
+        self,
+        actor: User,
+        employee_id: UUID | None = None,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[CompensationTerm]:
         self._require_hr(actor)
-        query = select(CompensationTerm)
-        if employee_id is not None:
-            query = query.where(CompensationTerm.employee_id == employee_id)
-        return list(self.db.scalars(query.order_by(CompensationTerm.effective_from.desc())))
+        return self.payroll_repo.list_compensation_terms(
+            employee_id=employee_id, limit=limit, offset=offset
+        )
 
     def create_compensation_term(self, actor: User, payload: CompensationTermCreate) -> CompensationTerm:
         self._require_hr(actor)
@@ -115,12 +157,12 @@ class PayrollViewModel:
     # ---- Payroll Policies (HR only) ----
     def list_policies(self, actor: User) -> list[PayrollPolicy]:
         self._require_hr(actor)
-        return list(self.db.scalars(select(PayrollPolicy).order_by(PayrollPolicy.effective_from.desc())))
+        return self.payroll_repo.list_policies()
 
     # ---- Payroll Periods & Runs (HR only; requires LOCKED timesheet!) ----
-    def list_periods(self, actor: User) -> list[PayrollPeriod]:
+    def list_periods(self, actor: User, *, limit: int = 100, offset: int = 0) -> list[PayrollPeriod]:
         self._require_hr(actor)
-        return list(self.db.scalars(select(PayrollPeriod).order_by(PayrollPeriod.period_month.desc())))
+        return self.payroll_repo.list_periods(limit=limit, offset=offset)
 
     def create_period(self, actor: User, payload: PayrollPeriodCreate) -> PayrollPeriod:
         self._require_hr(actor)
@@ -137,12 +179,11 @@ class PayrollViewModel:
         policy = (
             self.db.get(PayrollPolicy, payload.policy_id)
             if payload.policy_id
-            else self.db.scalar(select(PayrollPolicy).where(PayrollPolicy.is_active.is_(True)).order_by(PayrollPolicy.effective_from.desc()))
+            else self.payroll_repo.get_active_policy()
         )
         if not policy:
             raise BusinessRuleError("ERR_NO_PAYROLL_POLICY", "Chưa có chính sách lương hiệu lực.")
-        existing = self.db.scalar(select(PayrollPeriod).where(PayrollPeriod.period_month == payload.period_month))
-        if existing:
+        if self.payroll_repo.get_period_by_month(payload.period_month):
             raise ConflictError("Kỳ lương của tháng này đã tồn tại.")
         row = PayrollPeriod(
             period_month=payload.period_month,
@@ -156,9 +197,34 @@ class PayrollViewModel:
         self.db.refresh(row)
         return row
 
-    def calculate_draft_run(self, actor: User, period_id: UUID, run_kind: str = "REGULAR") -> PayrollRun:
+    def calculate_draft_run(
+        self,
+        actor: User,
+        period_id: UUID,
+        run_kind: PayrollRunKind = "REGULAR",
+        meta: RequestMeta | None = None,
+    ) -> PayrollRun:
         self._require_hr(actor)
-        period = self.db.get(PayrollPeriod, period_id, with_for_update=True)
+        idem_endpoint = f"POST:/api/v1/payroll/periods/{period_id}/calculate"
+        idem_hash = sha256_hex(f"{period_id}:{run_kind}")
+        if meta and meta.idempotency_key:
+            existing_idem = self.db.scalar(
+                select(IdempotencyKey).where(
+                    IdempotencyKey.user_id == actor.id,
+                    IdempotencyKey.endpoint == idem_endpoint,
+                    IdempotencyKey.key == meta.idempotency_key,
+                )
+            )
+            if existing_idem is not None:
+                if existing_idem.request_hash != idem_hash:
+                    raise ConflictError("Idempotency-Key đã được dùng cho tham số khác.")
+                run_id = (existing_idem.response_body or {}).get("run_id")
+                if run_id:
+                    found = self.payroll_repo.get_run(UUID(run_id))
+                    if found is not None:
+                        return found
+
+        period = self.payroll_repo.get_period(period_id, for_update=True)
         if not period:
             raise NotFoundError("Không tìm thấy kỳ lương.")
         if period.status in {"FINALIZED", "PAID"} and run_kind == "REGULAR":
@@ -173,7 +239,7 @@ class PayrollViewModel:
         if not policy:
             raise NotFoundError("Không tìm thấy chính sách lương.")
 
-        ts_lines = list(self.db.scalars(select(TimesheetLine).where(TimesheetLine.period_id == ts.id)))
+        ts_lines = self.payroll_repo.list_timesheet_lines(ts.id)
         if not ts_lines:
             raise BusinessRuleError("ERR_EMPTY_TIMESHEET", "Bảng công nguồn chưa có dòng nhân viên nào.")
         if any(ln.unresolved_anomalies > 0 for ln in ts_lines):
@@ -196,20 +262,16 @@ class PayrollViewModel:
             bhyt_employer_rate=policy.bhyt_employer_rate,
             bhtn_employer_rate=policy.bhtn_employer_rate,
             insurance_salary_cap=policy.insurance_salary_cap,
+            regional_minimum_wage=policy.regional_minimum_wage,
+            bhtn_salary_cap=policy.bhtn_salary_cap,
             personal_tax_deduction=policy.personal_tax_deduction,
             dependent_tax_deduction=policy.dependent_tax_deduction,
             rounding_unit=policy.rounding_unit,
             tax_brackets=tuple(policy.tax_brackets) if policy.tax_brackets else PolicySpec.tax_brackets,
         )
 
-        # Determine next run_no
-        max_no = self.db.scalar(select(func.coalesce(func.max(PayrollRun.run_no), 0)).where(
-            PayrollRun.payroll_period_id == period.id
-        ))
-        prev_final = self.db.scalar(select(PayrollRun).where(
-            PayrollRun.payroll_period_id == period.id,
-            PayrollRun.status.in_(("FINALIZED", "PAID")),
-        ).order_by(PayrollRun.run_no.desc()))
+        next_run_no = self.payroll_repo.get_next_run_no(period.id)
+        prev_final = self.payroll_repo.get_latest_final_run(period.id)
 
         post_lock_by_emp: dict[UUID, list[AttendanceAdjustment]] = {}
         applied_adj_ids: list[str] = []
@@ -228,9 +290,14 @@ class PayrollViewModel:
                 if adj.applied_period_id is None:
                     applied_adj_ids.append(str(adj.id))
 
+        # Batch load compensation & employment terms (eliminates 2*N queries)
+        emp_ids = {ln.employee_id for ln in ts_lines}
+        comp_by_emp = self.payroll_repo.batch_compensation_terms(emp_ids, m_first, m_last)
+        emp_term_by_emp = self.payroll_repo.batch_employment_terms(emp_ids, m_first, m_last)
+
         run = PayrollRun(
             payroll_period_id=period.id,
-            run_no=int(max_no or 0) + 1,
+            run_no=next_run_no,
             run_kind=run_kind,
             reference_run_id=prev_final.id if (run_kind == "ADJUSTMENT" and prev_final) else None,
             status="DRAFT",
@@ -251,11 +318,7 @@ class PayrollViewModel:
         total_empr_ins = Decimal("0")
 
         for ln in ts_lines:
-            comp_rows = list(self.db.scalars(select(CompensationTerm).where(
-                CompensationTerm.employee_id == ln.employee_id,
-                CompensationTerm.effective_from <= m_last,
-                (CompensationTerm.effective_to.is_(None) | (CompensationTerm.effective_to >= m_first)),
-            ).order_by(CompensationTerm.effective_from.asc())))
+            comp_rows = comp_by_emp.get(ln.employee_id, [])
             if not comp_rows:
                 raise BusinessRuleError(
                     "ERR_MISSING_COMPENSATION",
@@ -268,25 +331,23 @@ class PayrollViewModel:
                 e_d = min(cr.effective_to or m_last, m_last)
                 active_d = (e_d - s_d).days + 1
                 if active_d > 0:
-                    slices.append(CompensationSlice(
-                        active_days=active_d,
-                        total_month_days=total_days,
-                        base_monthly_salary=cr.base_monthly_salary,
-                        insurance_salary_base=cr.insurance_salary_base,
-                        shift_allowance=cr.shift_allowance,
-                        meal_allowance=cr.meal_allowance,
-                        transport_allowance=cr.transport_allowance,
-                        other_taxable_allowance=cr.other_taxable_allowance,
-                        other_nontaxable_allowance=cr.other_nontaxable_allowance,
-                    ))
+                    slices.append(
+                        CompensationSlice(
+                            active_days=active_d,
+                            total_month_days=total_days,
+                            base_monthly_salary=cr.base_monthly_salary,
+                            insurance_salary_base=cr.insurance_salary_base,
+                            shift_allowance=cr.shift_allowance,
+                            meal_allowance=cr.meal_allowance,
+                            transport_allowance=cr.transport_allowance,
+                            other_taxable_allowance=cr.other_taxable_allowance,
+                            other_nontaxable_allowance=cr.other_nontaxable_allowance,
+                        )
+                    )
 
-            emp_term = self.db.scalar(select(EmploymentTerm).where(
-                EmploymentTerm.employee_id == ln.employee_id,
-                EmploymentTerm.effective_from <= m_last,
-                (EmploymentTerm.effective_to.is_(None) | (EmploymentTerm.effective_to >= m_first)),
-            ).order_by(EmploymentTerm.effective_from.desc()))
-
+            emp_term = emp_term_by_emp.get(ln.employee_id)
             emp_adjs = post_lock_by_emp.get(ln.employee_id, [])
+
             def _sum_delta(key: str, fallback: int = 0, emp_adjs=emp_adjs) -> int:
                 total = 0
                 for adj in emp_adjs:
@@ -316,7 +377,16 @@ class PayrollViewModel:
                 unemployment_insurance_eligible=emp_term.unemployment_insurance_eligible if emp_term else True,
             )
 
-            calc = calculate_payslip(timesheet=ts_input, comp_slices=slices, policy=policy_spec)
+            try:
+                calc = calculate_payslip(
+                    timesheet=ts_input,
+                    comp_slices=slices,
+                    policy=policy_spec,
+                    period_month=period.period_month,
+                )
+            except ValueError as exc:
+                raise BusinessRuleError("ERR_PAYROLL_CALCULATION", str(exc)) from exc
+
             ps = Payslip(
                 payroll_run_id=run.id,
                 payroll_period_id=period.id,
@@ -344,20 +414,22 @@ class PayrollViewModel:
             self.db.add(ps)
             self.db.flush()
             for line_spec in calc.lines:
-                self.db.add(PayslipLine(
-                    payslip_id=ps.id,
-                    line_order=line_spec.line_order,
-                    category=line_spec.category,
-                    code=line_spec.code,
-                    label=line_spec.label,
-                    quantity=line_spec.quantity,
-                    unit=line_spec.unit,
-                    rate=line_spec.rate,
-                    amount=line_spec.amount,
-                    unrounded_amount=line_spec.unrounded_amount,
-                    is_taxable=line_spec.is_taxable,
-                    formula_note=line_spec.formula_note,
-                ))
+                self.db.add(
+                    PayslipLine(
+                        payslip_id=ps.id,
+                        line_order=line_spec.line_order,
+                        category=line_spec.category,
+                        code=line_spec.code,
+                        label=line_spec.label,
+                        quantity=line_spec.quantity,
+                        unit=line_spec.unit,
+                        rate=line_spec.rate,
+                        amount=line_spec.amount,
+                        unrounded_amount=line_spec.unrounded_amount,
+                        is_taxable=line_spec.is_taxable,
+                        formula_note=line_spec.formula_note,
+                    )
+                )
 
             total_gross += calc.gross_income
             total_net += calc.net_pay
@@ -368,30 +440,43 @@ class PayrollViewModel:
         run.total_employer_insurance = total_empr_ins
         period.revision += 1
 
-        self.db.add(AuditLog(
-            actor_user_id=actor.id,
-            audit_scope=AuditScope.PAYROLL,
-            action="PAYROLL_DRAFT_CALCULATED",
-            entity_type="payroll_run",
-            entity_id=run.id,
-            after_state={"run_no": run.run_no, "total_gross": str(total_gross), "total_net": str(total_net)},
-        ))
+        if meta and meta.idempotency_key:
+            self.db.add(
+                IdempotencyKey(
+                    user_id=actor.id,
+                    endpoint=idem_endpoint,
+                    key=meta.idempotency_key,
+                    request_hash=idem_hash,
+                    response_status=201,
+                    response_body={"run_id": str(run.id)},
+                    expires_at=now_utc() + timedelta(hours=24),
+                )
+            )
+
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.PAYROLL,
+                action="PAYROLL_DRAFT_CALCULATED",
+                entity_type="payroll_run",
+                entity_id=run.id,
+                after_state={"run_no": run.run_no, "total_gross": str(total_gross), "total_net": str(total_net)},
+            )
+        )
         self.db.commit()
         self.db.refresh(run)
         return run
 
-    def list_runs(self, actor: User, period_id: UUID) -> list[PayrollRun]:
+    def list_runs(self, actor: User, period_id: UUID, *, limit: int = 100, offset: int = 0) -> list[PayrollRun]:
         self._require_hr(actor)
-        return list(self.db.scalars(
-            select(PayrollRun).where(PayrollRun.payroll_period_id == period_id).order_by(PayrollRun.run_no.desc())
-        ))
+        return self.payroll_repo.list_runs(period_id, limit=limit, offset=offset)
 
     def finalize_run(self, actor: User, run_id: UUID, payload: PayrollRunAction) -> PayrollRun:
         self._require_hr(actor)
-        run = self.db.get(PayrollRun, run_id, with_for_update=True)
+        run = self.payroll_repo.get_run(run_id, for_update=True)
         if not run:
             raise NotFoundError("Không tìm thấy đợt tính lương.")
-        period = self.db.get(PayrollPeriod, run.payroll_period_id, with_for_update=True)
+        period = self.payroll_repo.get_period(run.payroll_period_id, for_update=True)
         if not period:
             raise NotFoundError("Không tìm thấy kỳ lương.")
         if period.revision != payload.revision:
@@ -414,7 +499,6 @@ class PayrollViewModel:
         for ps in payslips:
             ps.status = "FINALIZED"
 
-        # Mark post-lock adjustments included in this ADJUSTMENT run as applied exactly once (#10)
         adj_ids = (run.input_snapshot or {}).get("post_lock_adjustment_ids") or []
         if run.run_kind == "ADJUSTMENT" and adj_ids:
             adjs = list(
@@ -428,21 +512,23 @@ class PayrollViewModel:
             for adj in adjs:
                 adj.applied_period_id = period.timesheet_period_id
 
-        self.db.add(AuditLog(
-            actor_user_id=actor.id,
-            audit_scope=AuditScope.PAYROLL,
-            action="PAYROLL_FINALIZED",
-            entity_type="payroll_run",
-            entity_id=run.id,
-            after_state={"status": "FINALIZED", "total_net": str(run.total_net)},
-        ))
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.PAYROLL,
+                action="PAYROLL_FINALIZED",
+                entity_type="payroll_run",
+                entity_id=run.id,
+                after_state={"status": "FINALIZED", "total_net": str(run.total_net)},
+            )
+        )
         self.db.commit()
         self.db.refresh(run)
         return run
 
     def mark_paid(self, actor: User, period_id: UUID, payload: PayrollRunAction) -> PayrollPeriod:
         self._require_hr(actor)
-        period = self.db.get(PayrollPeriod, period_id, with_for_update=True)
+        period = self.payroll_repo.get_period(period_id, for_update=True)
         if not period:
             raise NotFoundError("Không tìm thấy kỳ lương.")
         if period.status != "FINALIZED":
@@ -459,41 +545,55 @@ class PayrollViewModel:
         period.payment_reference = payload.payment_reference.strip()
         period.revision += 1
 
-        for run in self.db.scalars(select(PayrollRun).where(
-            PayrollRun.payroll_period_id == period.id, PayrollRun.status == "FINALIZED"
-        )):
+        final_runs = list(
+            self.db.scalars(
+                select(PayrollRun).where(
+                    PayrollRun.payroll_period_id == period.id,
+                    PayrollRun.status == "FINALIZED",
+                )
+            )
+        )
+        run_ids = [r.id for r in final_runs]
+        for run in final_runs:
             run.status = "PAID"
-            for ps in self.db.scalars(select(Payslip).where(Payslip.payroll_run_id == run.id)):
+        if run_ids:
+            for ps in self.db.scalars(select(Payslip).where(Payslip.payroll_run_id.in_(run_ids))):
                 ps.status = "PAID"
 
-        self.db.add(AuditLog(
-            actor_user_id=actor.id,
-            audit_scope=AuditScope.PAYROLL,
-            action="PAYROLL_MARKED_PAID",
-            entity_type="payroll_period",
-            entity_id=period.id,
-            after_state={"status": "PAID", "payment_reference": period.payment_reference},
-        ))
+        self.db.add(
+            AuditLog(
+                actor_user_id=actor.id,
+                audit_scope=AuditScope.PAYROLL,
+                action="PAYROLL_MARKED_PAID",
+                entity_type="payroll_period",
+                entity_id=period.id,
+                after_state={"status": "PAID", "payment_reference": period.payment_reference},
+            )
+        )
         self.db.commit()
         self.db.refresh(period)
         return period
 
     # ---- Payslips (HR sees all; EMPLOYEE sees ONLY own FINALIZED/PAID payslips; others 403) ----
-    def list_payslips(self, actor: User, run_id: UUID | None = None) -> list[Payslip]:
-        query = select(Payslip).options(selectinload(Payslip.lines))
+    def list_payslips(
+        self,
+        actor: User,
+        run_id: UUID | None = None,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[Payslip]:
         if actor.role == UserRole.HR:
-            if run_id is not None:
-                query = query.where(Payslip.payroll_run_id == run_id)
-        elif actor.role == UserRole.EMPLOYEE:
+            return self.payroll_repo.list_payslips(run_id=run_id, limit=limit, offset=offset)
+        if actor.role == UserRole.EMPLOYEE:
             emp = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
             if not emp:
                 return []
-            query = query.where(
-                Payslip.employee_id == emp.id,
-                Payslip.status.in_(("FINALIZED", "PAID")),
+            return self.payroll_repo.list_payslips(
+                run_id=run_id,
+                employee_id=emp.id,
+                only_released=True,
+                limit=limit,
+                offset=offset,
             )
-            if run_id is not None:
-                query = query.where(Payslip.payroll_run_id == run_id)
-        else:
-            raise ForbiddenError("Vai trò hiện tại không có quyền xem phiếu lương.")
-        return list(self.db.scalars(query.order_by(Payslip.created_at.desc())))
+        raise ForbiddenError("Vai trò hiện tại không có quyền xem phiếu lương.")

@@ -20,10 +20,15 @@ from app.viewmodels.swap_vm import MIN_SWAP_LEAD_HOURS, SwapViewModel
 
 
 def test_swap_rbac_permissions_matrix() -> None:
+    assert set(ROLE_PERMISSIONS.keys()) == {
+        UserRole.ADMIN,
+        UserRole.MANAGER,
+        UserRole.TEAM_LEAD,
+        UserRole.HR,
+        UserRole.EMPLOYEE,
+    }
     assert "swap.read" in ROLE_PERMISSIONS[UserRole.MANAGER]
     assert "swap.decide" in ROLE_PERMISSIONS[UserRole.MANAGER]
-    assert "swap.read" in ROLE_PERMISSIONS[UserRole.SHIFT_LEAD]
-    assert "swap.decide" in ROLE_PERMISSIONS[UserRole.SHIFT_LEAD]
     assert "swap.read" in ROLE_PERMISSIONS[UserRole.TEAM_LEAD]
     assert "swap.decide" not in ROLE_PERMISSIONS[UserRole.TEAM_LEAD]
     assert "swap.read" not in ROLE_PERMISSIONS[UserRole.ADMIN]

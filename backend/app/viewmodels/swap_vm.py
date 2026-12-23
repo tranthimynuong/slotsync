@@ -23,7 +23,6 @@ from app.models.enums import (
 from app.models.hr import Employee, Position, Team
 from app.models.identity import User
 from app.models.operations import AuditLog, Notification, OvertimeRequest
-from app.models.planning import Module
 from app.models.requests import ShiftSwapRequest
 from app.models.scheduling import Assignment, PublicationBatch, ScheduleVersion
 from app.models.shifts import ShiftInstance
@@ -56,6 +55,9 @@ class SwapViewModel:
         self.hr_repo = HRRepository(db)
         self.sched_repo = ScheduleRepository(db)
         self.ops_repo = OperationsRepository(db)
+        from app.repositories.swap_repo import SwapRepository
+
+        self.swap_repo = SwapRepository(db)
         self.schedule_vm = ScheduleViewModel(db)
         self.validator = RuleValidator()
 
@@ -227,11 +229,10 @@ class SwapViewModel:
         actor: User,
         *,
         status_filter: SwapStatus | None = None,
+        limit: int = 200,
+        offset: int = 0,
     ) -> list[ShiftSwapOut]:
-        stmt = select(ShiftSwapRequest).order_by(ShiftSwapRequest.created_at.desc())
-        if status_filter is not None:
-            stmt = stmt.where(ShiftSwapRequest.status == status_filter)
-        rows = list(self.db.scalars(stmt).all())
+        rows = self.swap_repo.list_swaps(status_filter=status_filter, limit=limit, offset=offset)
 
         if actor.role == UserRole.EMPLOYEE:
             emp = self._require_employee(actor)
@@ -253,14 +254,6 @@ class SwapViewModel:
                 if r.requester_employee_id in team_emp_ids
                 or (r.target_employee_id in team_emp_ids)
             ]
-        elif actor.role == UserRole.SHIFT_LEAD:
-            owned_modules = set(
-                self.db.scalars(select(Module.id).where(Module.shift_lead_user_id == actor.id, Module.is_active.is_(True)))
-            )
-            allowed_shifts = set(
-                self.db.scalars(select(ShiftInstance.id).where(ShiftInstance.module_id.in_(owned_modules)))
-            )
-            rows = [r for r in rows if r.shift_id in allowed_shifts]
         elif actor.role not in (UserRole.MANAGER, UserRole.HR):
             raise ForbiddenError()
 
