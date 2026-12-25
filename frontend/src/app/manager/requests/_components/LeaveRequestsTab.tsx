@@ -536,7 +536,7 @@ export function LeaveRequestsTab() {
 
                 <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--hairline)" }}>
                   <Link
-                    href={`/manager/schedule?week=${weekStartOf(new Date(selected.starts_at))}`}
+                    href={`/manager/scheduling?view=week&week=${weekStartOf(new Date(selected.starts_at))}`}
                     style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600, color: "var(--primary)" }}
                   >
                     <Calendar size={14} /> Kiểm tra lịch tuần này <ChevronRight size={14} />

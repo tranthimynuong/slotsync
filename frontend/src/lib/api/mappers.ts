@@ -386,6 +386,7 @@ export function mapAssignment(a: V5Assignment, otStatusByAssign?: Map<string, V5
     overtime_minutes: a.overtime_minutes,
     consent_status,
     locked: a.is_locked,
+    is_split: a.is_split,
     kind:
       a.overtime_minutes > 0
         ? "overtime"

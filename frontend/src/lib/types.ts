@@ -123,6 +123,7 @@ export interface Assignment {
   overtime_minutes: number;
   consent_status: ConsentStatus;
   locked: boolean;
+  is_split?: boolean;
   kind?: "regular" | "transfer" | "overtime";
 }
 

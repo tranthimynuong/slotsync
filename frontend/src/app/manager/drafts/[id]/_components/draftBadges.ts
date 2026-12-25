@@ -11,17 +11,17 @@ export const CONSENT_BADGE: Record<string, { label: string; tone: BadgeTone }> =
 };
 
 export const SOLVER_BADGE: Record<string, { label: string; tone: BadgeTone }> = {
-  OPTIMAL: { label: "Đã chứng minh tối ưu (OPTIMAL)", tone: "ok" },
-  FEASIBLE: { label: "Đã có phương án khả thi (FEASIBLE)", tone: "accent" },
+  OPTIMAL: { label: "Đã có phương án xếp lịch", tone: "ok" },
+  FEASIBLE: { label: "Đã có phương án xếp lịch", tone: "accent" },
   INFEASIBLE: { label: "Chưa tìm được phương án", tone: "danger" },
-  UNKNOWN: { label: "Hết thời gian tìm nghiệm", tone: "warn" },
+  UNKNOWN: { label: "Cần thử xếp lịch lại", tone: "warn" },
 };
 
 export const DRAFT_STATUS_BADGE: Record<NonNullable<Draft["status"]>, { label: string; tone: BadgeTone }> = {
-  DRAFT: { label: "Bản nháp (DRAFT)", tone: "neutral" },
-  OPTIMIZING: { label: "Đang tối ưu (OPTIMIZING)", tone: "accent" },
-  REVIEW: { label: "Chờ duyệt (REVIEW)", tone: "accent" },
-  PUBLISHED: { label: "Đã công bố (PUBLISHED)", tone: "ok" },
-  SUPERSEDED: { label: "Đã thay thế (SUPERSEDED)", tone: "warn" },
-  ARCHIVED: { label: "Đã lưu trữ (ARCHIVED)", tone: "neutral" },
+  DRAFT: { label: "Bản nháp", tone: "neutral" },
+  OPTIMIZING: { label: "Đang xếp lịch", tone: "accent" },
+  REVIEW: { label: "Cần Quản lý quyết định", tone: "accent" },
+  PUBLISHED: { label: "Đã công bố", tone: "ok" },
+  SUPERSEDED: { label: "Đã thay thế", tone: "warn" },
+  ARCHIVED: { label: "Đã lưu trữ", tone: "neutral" },
 };

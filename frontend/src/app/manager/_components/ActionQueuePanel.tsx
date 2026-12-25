@@ -27,7 +27,7 @@ export function ActionQueuePanel({ wwLabel, items }: ActionQueuePanelProps) {
                 : "ok"
           }
         >
-          {items.filter((i) => i.tone !== "neutral").length} mục cần duyệt
+          {items.filter((i) => i.tone !== "neutral").length} cần xử lý
         </Badge>
       </div>
       <div className="ov-action-list">

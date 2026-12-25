@@ -2,7 +2,7 @@
 
 import { AlertTriangle, Lock, Plus, Send, Trash2, UserPlus } from "lucide-react";
 import { shiftLabel } from "@/lib/api";
-import { fmtHourRange, fmtMinutes, fmtRange } from "@/lib/time";
+import { fmtHourRange, fmtMinutes, fmtRange, ymdOf } from "@/lib/time";
 import type { Assignment, Draft, Employee, Position, Requirement, Shift, Team } from "@/lib/types";
 import { Badge } from "@/components/ui";
 import { CONSENT_BADGE } from "./draftBadges";
@@ -39,10 +39,24 @@ export function DraftAssignmentsPanel({
   onOpenEditor,
   onSendConsents,
   onRemoveAssignment,
-}: DraftAssignmentsPanelProps) {
+ }: DraftAssignmentsPanelProps) {
+  const byDay = new Map<string, Requirement[]>();
+  for (const req of relevantReqs) {
+    const shift = shiftMap.get(req.shift_id);
+    if (!shift) continue;
+    const day = ymdOf(shift.starts_at);
+    byDay.set(day, [...(byDay.get(day) ?? []), req]);
+  }
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      {relevantReqs.map((req) => {
+      {[...byDay].map(([day, requirements], dayIndex) => (
+        <details key={day} className="draft-day" open={dayIndex === 0 || requirements.some((req) => draft.shortages.some((shortage) => shortage.requirement_id === req.id))}>
+          <summary>
+            <strong>{day.slice(8, 10)}/{day.slice(5, 7)}/{day.slice(0, 4)}</strong>
+            <span>{new Set(requirements.map((req) => req.shift_id)).size} ca · {requirements.length} vị trí cần xem</span>
+          </summary>
+          <div className="draft-day__body">
+      {requirements.map((req) => {
         const shift = shiftMap.get(req.shift_id);
         if (!shift) return null;
         const pos = posMap.get(req.position_id);
@@ -133,7 +147,7 @@ export function DraftAssignmentsPanel({
                         </span>
                       )}
                       {isSplit ? (
-                        <Badge tone="accent">Chia ca: {fmtHourRange(a.starts_at, a.ends_at)}</Badge>
+                        <Badge tone={a.is_split ? "accent" : "neutral"}>{a.is_split ? "Chia ca" : "Đoạn ca"}: {fmtHourRange(a.starts_at, a.ends_at)}</Badge>
                       ) : (
                         <Badge tone="neutral">Nguyên ca</Badge>
                       )}
@@ -190,6 +204,9 @@ export function DraftAssignmentsPanel({
           </section>
         );
       })}
+          </div>
+        </details>
+      ))}
 
       {rejectedCandidates.length > 0 && (
         <section className="panel">

@@ -14,7 +14,7 @@ const CORE_ROLE_LABELS: Record<CoreRole, string> = {
  */
 export const ROLE_LABELS: Record<Role, string> = {
   ...CORE_ROLE_LABELS,
-  shift_lead: "Quản lý bộ phận",
+  shift_lead: "Tổ trưởng",
 };
 
 const CORE_ROLE_BADGE_TONE: Record<CoreRole, "accent" | "ok" | "dark" | "warn" | "neutral"> = {
@@ -77,7 +77,7 @@ export const ROUTE_RULES: readonly RouteRule[] = [
 ];
 
 function normalizeCoreRole(role: Role): CoreRole {
-  return role === "shift_lead" ? "manager" : role;
+  return role === "shift_lead" ? "team_lead" : role;
 }
 
 function matchRouteRule(pathname: string): RouteRule | null {
@@ -143,7 +143,7 @@ export function defaultRouteForUser(user: Me | null): string {
   }
   if (hasPermission(user, "schedule.read")) return "/manager";
   if (hasPermission(user, "hr.read")) return "/manager/people";
-  if (hasPermission(user, "leave.read")) return "/manager/leave";
+  if (hasPermission(user, "leave.read")) return "/manager/requests?tab=leave";
   if (hasPermission(user, "employee.self_service")) return "/employee";
   return "/login";
 }

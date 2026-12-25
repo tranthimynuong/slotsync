@@ -50,8 +50,9 @@ def _user(role: UserRole) -> User:
     )
 
 
-def test_default_gemini_model_is_flash_lite() -> None:
-    assert Settings().gemini_model == "gemini-2.5-flash-lite"
+def test_default_gemini_model_is_flash_lite(monkeypatch) -> None:
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    assert Settings(_env_file=None).gemini_model == "gemini-2.5-flash-lite"
 
 
 def test_rotation_team_code_supports_rot_4t_3s_8h_and_legacy_cycle() -> None:
@@ -295,7 +296,7 @@ def test_idempotency_replay_across_endpoints() -> None:
     assert gen == {"week_start": date(2027, 1, 4), "shift_count": 21, "requirement_count": 105}
 
 
-def test_schedule_review_message_and_team_lead_batch_query() -> None:
+def test_schedule_publish_state_and_team_lead_batch_query() -> None:
     vm = ScheduleViewModel.__new__(ScheduleViewModel)
     vm.db = MagicMock()
     vm.ops_repo = MagicMock()
@@ -305,12 +306,11 @@ def test_schedule_review_message_and_team_lead_batch_query() -> None:
 
     vid = uuid4()
     vm.sched_repo.get_schedule_version.return_value = SimpleNamespace(
-        id=vid, revision=1, status=ScheduleStatus.DRAFT, week_start=date(2027, 1, 4), leave_request_id=None
+        id=vid, revision=1, status=ScheduleStatus.PUBLISHED, week_start=date(2027, 1, 4), leave_request_id=None
     )
     with pytest.raises(BusinessRuleError) as exc:
         vm.publish_batch(_user(UserRole.MANAGER), [(vid, 1)], None, RequestMeta("r", None, None, None))
-    assert "REVIEW" in exc.value.message
-    assert "DRAFT" not in exc.value.message
+    assert exc.value.code == "BR08"
 
     # Verify list_schedules_for_actor batches TEAM_LEAD counts without calling get_schedule
     v1 = SimpleNamespace(id=uuid4())

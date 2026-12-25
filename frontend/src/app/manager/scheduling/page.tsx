@@ -14,7 +14,6 @@ function SchedulingCenterContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user, loading: authLoading } = useAuth();
-  const isManager = user?.role === "manager";
 
   const paramView = searchParams.get("view");
   const paramWeek = searchParams.get("week");
@@ -24,15 +23,10 @@ function SchedulingCenterContent() {
 
   const options = useMemo(() => {
     const items: Array<{ value: View; label: string }> = [];
-    if (isManager) {
-      if (hasPermission(user, "planning.annual.read")) items.push({ value: "year", label: "Lịch năm" });
-      if (hasPermission(user, "schedule.read")) items.push({ value: "week", label: "Lịch tuần" });
-    } else {
-      if (hasPermission(user, "schedule.read")) items.push({ value: "week", label: "Lịch tuần" });
-      if (hasPermission(user, "planning.annual.read")) items.push({ value: "year", label: "Lịch năm" });
-    }
+    if (hasPermission(user, "schedule.read")) items.push({ value: "week", label: "Lịch tuần" });
+    if (hasPermission(user, "planning.annual.read")) items.push({ value: "year", label: "Lịch năm" });
     return items;
-  }, [user, isManager]);
+  }, [user]);
 
   const [userPickedView, setUserPickedView] = useState<View | null>(null);
 
@@ -40,8 +34,8 @@ function SchedulingCenterContent() {
     if (paramView === "week" || (hasWeekContext && paramView !== "year")) return "week";
     if (paramView === "year") return "year";
     if (userPickedView) return userPickedView;
-    return isManager ? "year" : "week";
-  }, [paramView, hasWeekContext, userPickedView, isManager]);
+    return user?.role === "manager" ? "year" : "week";
+  }, [paramView, hasWeekContext, userPickedView, user?.role]);
 
   const view: View = useMemo(() => {
     if (options.length === 0) return preferredView;
@@ -90,7 +84,7 @@ function SchedulingCenterContent() {
   return (
     <>
       {options.length > 1 && (
-        <nav aria-label="Chế độ xem lịch" className="no-print" style={{ display: "flex", alignItems: "center" }}>
+        <nav aria-label="Chế độ xem lịch" className="schedule-period-switch no-print">
           <Segmented value={view} onChange={handleViewChange} options={options} />
         </nav>
       )}

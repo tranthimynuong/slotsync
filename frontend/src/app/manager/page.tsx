@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ErrorPanel, LoadingPanel } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
 import { hasPermission } from "@/lib/rbac";
@@ -62,6 +62,7 @@ export default function ManagerOverviewPage() {
   const [matrixExpanded, setMatrixExpanded] = useState(false);
   const [motion, setMotion] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
+  const mapSectionRef = useRef<HTMLDetailsElement>(null);
 
   const activeTeamFilter = useMemo(
     () => (teams.some((t) => t.id === teamFilter) ? teamFilter : ""),
@@ -138,7 +139,7 @@ export default function ManagerOverviewPage() {
         tone: "danger",
         title: `Tuần ${wwLabel} chưa công bố lịch`,
         detail: "Chưa có phiên bản lịch chính thức cho tuần đang chọn.",
-        href: canDraft ? "/manager/drafts" : `/manager/schedule?week=${weekStart}`,
+        href: canDraft ? "/manager/drafts" : `/manager/scheduling?view=week&week=${weekStart}`,
         cta: canDraft ? "Công bố lịch" : "Xem lịch",
       });
     } else if (weeklyStats.shortage > 0) {
@@ -147,7 +148,7 @@ export default function ManagerOverviewPage() {
         tone: "danger",
         title: `Thiếu ${weeklyStats.shortage} suất định biên trong ${wwLabel}`,
         detail: `Hiện mới phủ ${weeklyStats.covered}/${weeklyStats.required} suất toàn tuần.`,
-        href: `/manager/schedule?week=${weekStart}`,
+        href: `/manager/scheduling?view=week&week=${weekStart}`,
         cta: "Bổ sung ca",
       });
     }
@@ -162,6 +163,10 @@ export default function ManagerOverviewPage() {
         onClick: () => {
           setSelected(unscheduledZonesInShift[0].position.id);
           setDetailOpen(true);
+          if (mapSectionRef.current) {
+            mapSectionRef.current.open = true;
+            mapSectionRef.current.scrollIntoView({ block: "start" });
+          }
         },
         cta: "Xem sơ đồ",
       });
@@ -184,6 +189,10 @@ export default function ManagerOverviewPage() {
   const handleSelectZoneAndOpenDetail = (id: string) => {
     setSelected(id);
     setDetailOpen(true);
+    if (mapSectionRef.current) {
+      mapSectionRef.current.open = true;
+      mapSectionRef.current.scrollIntoView({ block: "start" });
+    }
   };
 
   return (
@@ -214,8 +223,6 @@ export default function ManagerOverviewPage() {
               hasWeek={Boolean(week)}
               hasPublishedWeek={hasPublishedWeek}
               weeklyStats={weeklyStats}
-              segmentRequired={segmentRequired}
-              segmentShortage={segmentShortage}
               counts={counts}
             />
 
@@ -230,6 +237,8 @@ export default function ManagerOverviewPage() {
               />
             </div>
 
+            <details className="disclosure-section" ref={mapSectionRef}>
+              <summary><span><strong>Khu vực sản xuất</strong><small>Xem sơ đồ và nhân sự trong ca đang chọn</small></span></summary>
             <FactoryFloorSection
               activeShiftLabel={activeShiftLabel}
               hasPublishedWeek={hasPublishedWeek}
@@ -256,6 +265,10 @@ export default function ManagerOverviewPage() {
               canDraft={canDraft}
             />
 
+            </details>
+
+            <details className="disclosure-section">
+              <summary><span><strong>Nhân sự theo tổ</strong><small>Tra cứu vị trí và người có thể bố trí trong ca</small></span></summary>
             <TeamsPositionTable
               teams={filteredTableTeams}
               totalTeamsCount={teams.length}
@@ -270,6 +283,10 @@ export default function ManagerOverviewPage() {
               onToggleTeamFilter={(teamId) => {
                 setTeamFilter((old) => (old === teamId ? "" : teamId));
                 setDetailOpen(true);
+                if (mapSectionRef.current) {
+                  mapSectionRef.current.open = true;
+                  mapSectionRef.current.scrollIntoView({ block: "start" });
+                }
               }}
               onClearTeamFilter={() => setTeamFilter("")}
               activeDayYmd={activeDayYmd}
@@ -278,6 +295,10 @@ export default function ManagerOverviewPage() {
               totalQualifiedForSelected={totalQualifiedForSelected}
             />
 
+            </details>
+
+            <details className="disclosure-section">
+              <summary><span><strong>Lịch các tổ trong tuần</strong><small>Đối chiếu phân công giữa các tổ</small></span></summary>
             <TeamShiftMatrixPanel
               wwLabel={wwLabel}
               totalTeamsCount={teams.length}
@@ -289,6 +310,7 @@ export default function ManagerOverviewPage() {
               matrixExpanded={matrixExpanded}
               onToggleMatrixExpanded={() => setMatrixExpanded((v) => !v)}
             />
+            </details>
           </>
         )
       )}
@@ -296,7 +318,7 @@ export default function ManagerOverviewPage() {
       <style jsx>{`
         .ov-top-grid {
           display: grid;
-          grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+          grid-template-columns: minmax(280px, 0.85fr) minmax(0, 1.65fr);
           gap: 16px;
           align-items: stretch;
         }

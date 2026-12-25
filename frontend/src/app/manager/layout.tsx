@@ -13,6 +13,7 @@ import {
   requiredPermissionsForPath,
 } from "@/lib/rbac";
 import { AppShell } from "@/components/AppShell";
+import { SchedulingWorkspaceNav } from "@/components/SchedulingWorkspaceNav";
 import { LoadingPanel } from "@/components/ui";
 
 export default function ManagerLayout({ children }: { children: React.ReactNode }) {
@@ -45,7 +46,10 @@ export default function ManagerLayout({ children }: { children: React.ReactNode 
   return (
     <AppShell role={user.role === "admin" ? "admin" : "manager"}>
       {canViewRoute ? (
-        children
+        <>
+          {(/^\/manager\/(scheduling|drafts|versions)(\/|$)/).test(pathname) && <SchedulingWorkspaceNav />}
+          {children}
+        </>
       ) : (
         <section className="panel" style={{ maxWidth: 560, margin: "40px auto", textAlign: "center" }}>
           <div className="panel-body" style={{ padding: "36px 28px", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>

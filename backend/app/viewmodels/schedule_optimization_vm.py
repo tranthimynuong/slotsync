@@ -31,7 +31,7 @@ from app.repositories.ops_repo import OperationsRepository
 from app.repositories.request_repo import RequestRepository
 from app.repositories.schedule_repo import ScheduleRepository
 from app.repositories.shift_repo import ShiftRepository
-from app.scheduling.cpsat_solver import CPSATSolver
+from app.scheduling.automatic_solver import AutomaticSolver
 from app.scheduling.fingerprint import (
     compute_data_fingerprint,
     deserialize_snapshot,
@@ -278,7 +278,7 @@ class ScheduleOptimizationViewModel:
                     ),
                 )
             else:
-                result = CPSATSolver().solve(
+                result = AutomaticSolver().solve(
                     snapshot,
                     time_limit_seconds=run.input_snapshot.get("solver", {}).get(
                         "time_limit_seconds", settings.solver_time_limit_seconds

@@ -2,7 +2,7 @@
 
 import { Lock, Moon, Sun, Sunset } from "lucide-react";
 import type { Draft, Employee, LeaveRequest, ScheduleVersion, Shift, Team } from "@/lib/types";
-import { dowShort, fmtRange } from "@/lib/time";
+import { dowShort, fmtTime, ymdOf } from "@/lib/time";
 import { Badge } from "@/components/ui";
 import { deriveShiftTeamLabel, requirementHasTeam, resolveShiftKind } from "./shiftHelpers";
 
@@ -67,9 +67,13 @@ export function ScheduleGridView({
                   );
                   const need = reqs.reduce((n, r) => n + r.required_count, 0);
                   const teamLabel = deriveShiftTeamLabel(reqs, asgs, teamMap, empMap);
+                  const teamNames = teamLabel
+                    .split("+")
+                    .filter(Boolean)
+                    .map((code) => [...teamMap.values()].find((team) => team.code === code)?.name ?? code)
+                    .join(", ");
                   const hasPendingLeave = shiftLeaves(shift).some((l) => l.status === "pending");
                   const locked = Date.parse(shift.starts_at) <= Date.now();
-                  const shiftTone = kind.code === "M" ? "ok" : kind.code === "A" ? "accent" : "dark";
                   const ShiftIcon = kind.code === "N" ? Moon : kind.code === "A" ? Sunset : Sun;
 
                   return (
@@ -81,25 +85,30 @@ export function ScheduleGridView({
                       }`}
                       onClick={() => onOpenShift(shift.id)}
                     >
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                        <Badge tone={shiftTone}>
+                      <div className="shift-tile__header">
+                        <span className={`shift-kind shift-kind--${kind.code.toLowerCase()}`}>
                           <ShiftIcon size={12} />
                           {kind.label} ({kind.code})
-                        </Badge>
-                        <span className="mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
-                          {shift.module_id ? moduleNames.get(shift.module_id) ?? "Module" : "Chưa gán module"}
-                          {teamLabel ? ` · Tổ ${teamLabel}` : ""}
                         </span>
                       </div>
 
-                      <div className="tabular" style={{ fontSize: 11.5, color: "var(--text-2)" }}>
-                        {fmtRange(shift.starts_at, shift.ends_at)}
+                      <div className="shift-tile__time tabular">
+                        {fmtTime(shift.starts_at)}–{fmtTime(shift.ends_at)}
+                        {ymdOf(shift.ends_at) !== ymdOf(shift.starts_at) && <small>+1 ngày</small>}
                       </div>
 
-                      <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", marginTop: 2 }}>
+                      {(teamNames || shift.module_id) && (
+                        <div className="shift-tile__meta">
+                          {teamNames && <span className="shift-tile__team">{teamNames}</span>}
+                          {shift.module_id && <span>{moduleNames.get(shift.module_id) ?? "Module chưa có tên"}</span>}
+                        </div>
+                      )}
+
+                      <div className="shift-tile__status">
                         <Badge tone={shs.length > 0 ? "danger" : "ok"}>
-                          {asgs.length}/{need} lượt
+                          {new Set(asgs.map((assignment) => assignment.employee_id)).size} nhân sự
                         </Badge>
+                        <span className="shift-tile__demand">Định biên {need}</span>
                         {hasPendingLeave && <Badge tone="warn">Có đơn nghỉ</Badge>}
                         {locked && (
                           <Badge tone="neutral">

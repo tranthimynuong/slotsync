@@ -19,7 +19,7 @@ const SHIFT_META: Record<ShiftCode, { label: string; time: string }> = {
   M: { label: "Ca sáng", time: "06:00–14:00" },
   A: { label: "Ca chiều", time: "14:00–22:00" },
   N: { label: "Ca đêm", time: "22:00–06:00" },
-  O: { label: "Nghỉ / Off", time: "Nghỉ theo chu kỳ" },
+  O: { label: "Nghỉ theo chu kỳ", time: "Nghỉ theo chu kỳ" },
 };
 
 function isoWeek1Monday(year: number): string {
@@ -114,7 +114,8 @@ export function AnnualTeamShiftMatrix({
 
   const quarters = useMemo(() => {
     const ww1 = isoWeek1Monday(year);
-    const allWeeks = Array.from({ length: 52 }, (_, i) => {
+    const weekCount = Math.round((Date.parse(isoWeek1Monday(year + 1)) - Date.parse(ww1)) / (7 * 86400000));
+    const allWeeks = Array.from({ length: weekCount }, (_, i) => {
       const start = addDays(ww1, i * 7);
       const end = addDays(start, 6);
       const days = Array.from({ length: 7 }, (_, d) => addDays(start, d));
@@ -126,25 +127,24 @@ export function AnnualTeamShiftMatrix({
       };
     });
     return [
-      { id: "Q1" as const, title: "Q1 | WW01–WW13", weeks: allWeeks.slice(0, 13) },
-      { id: "Q2" as const, title: "Q2 | WW14–WW26", weeks: allWeeks.slice(13, 26) },
-      { id: "Q3" as const, title: "Q3 | WW27–WW39", weeks: allWeeks.slice(26, 39) },
-      { id: "Q4" as const, title: "Q4 | WW40–WW52", weeks: allWeeks.slice(39, 52) },
+      { id: "Q1" as const, title: "Quý 1", weeks: allWeeks.slice(0, 13) },
+      { id: "Q2" as const, title: "Quý 2", weeks: allWeeks.slice(13, 26) },
+      { id: "Q3" as const, title: "Quý 3", weeks: allWeeks.slice(26, 39) },
+      { id: "Q4" as const, title: "Quý 4", weeks: allWeeks.slice(39) },
     ];
   }, [year]);
 
   const visibleQuarters = quarter === "ALL" ? quarters : quarters.filter((q) => q.id === quarter);
   const firstWeek = quarters[0].weeks[0];
-  const lastWeek = quarters[3].weeks[12];
+  const lastWeek = quarters[3].weeks[quarters[3].weeks.length - 1];
 
   return (
     <>
       <div className="page-head">
         <div>
-          <div className="page-eyebrow">FY{year} ANNUAL SHIFT SCHEDULE · 年間シフト表 · ISO WW01–WW52</div>
-          <h1 className="page-title">Lịch phân ca năm {year}</h1>
+          <h1 className="page-title">Lịch năm {year}</h1>
           <p className="page-sub tabular">
-            Mô hình 4 Tổ / 3 Ca 8 tiếng / 24 giờ ({fmtShortDm(firstWeek.start)}/{year} – {fmtShortDm(lastWeek.end)}/{lastWeek.end.slice(0, 4)})
+            Mô hình 4 Tổ / 3 Ca 8 tiếng / 24 giờ ({fmtShortDm(firstWeek.start)}/{firstWeek.start.slice(0, 4)} – {fmtShortDm(lastWeek.end)}/{lastWeek.end.slice(0, 4)})
           </p>
         </div>
 
@@ -197,7 +197,7 @@ export function AnnualTeamShiftMatrix({
                 <i className="shift-chip shift-chip--n">N</i> Ca đêm (22:00–06:00)
               </span>
               <span>
-                <i className="shift-chip shift-chip--o">O</i> Nghỉ / Off
+                <i className="shift-chip shift-chip--o">O</i> Nghỉ theo chu kỳ
               </span>
               <span>
                 <i className="shift-chip shift-chip--holiday">L</i> Ngày lễ VN
@@ -223,16 +223,16 @@ export function AnnualTeamShiftMatrix({
             <div className="quarters-stack">
               {visibleQuarters.map((q) => (
                 <div key={q.id} className="quarter-block">
-                  <div className="quarter-bar">{q.title}</div>
-                  <div className="quarter-scroll">
+                  <div className="quarter-bar"><strong>{q.title}</strong><span>{q.weeks[0].ww}–{q.weeks[q.weeks.length - 1].ww} · {fmtShortDm(q.weeks[0].start)}–{fmtShortDm(q.weeks[q.weeks.length - 1].end)}</span></div>
+                  <div className="quarter-scroll" role="region" aria-label={`Bảng phân ca ${q.title} năm ${year}`} tabIndex={0}>
                     <table className="fy-table tabular">
                       <thead>
                         <tr>
                           <th rowSpan={2} className="fy-team-col">
-                            TỔ / TEAM
+                            Tổ làm việc
                           </th>
                           {q.weeks.map((w) => (
-                            <th key={w.ww} colSpan={7} className="fy-ww-head">
+                            <th key={w.ww} colSpan={7} className="fy-ww-head" scope="colgroup">
                               {onSelectWeek ? (
                                 <button
                                   type="button"
@@ -312,7 +312,7 @@ export function AnnualTeamShiftMatrix({
           gap: 2px;
           background: var(--surface);
           border: 1px solid var(--hairline-strong);
-          border-radius: var(--r-pill);
+          border-radius: var(--r-chip);
           padding: 2px;
         }
         .fy-stepper button {
@@ -335,7 +335,7 @@ export function AnnualTeamShiftMatrix({
         .shift-legend {
           display: flex;
           flex-wrap: wrap;
-          gap: 14px;
+          gap: 16px;
           align-items: center;
           font-size: 12px;
           color: var(--text-2);
@@ -353,26 +353,26 @@ export function AnnualTeamShiftMatrix({
           border-radius: 5px;
           font-style: normal;
           font-size: 11px;
-          font-weight: 700;
+          font-weight: 600;
         }
         .shift-chip--m {
-          background: var(--ok-bg);
-          color: var(--ok);
-          border: 1px solid rgba(21, 128, 61, 0.22);
+          background: var(--shift-m-bg);
+          color: var(--shift-m-ink);
+          border: 1px solid var(--hairline);
         }
         .shift-chip--a {
-          background: var(--primary-soft);
-          color: var(--primary-soft-text);
-          border: 1px solid rgba(7, 89, 232, 0.22);
+          background: var(--shift-a-bg);
+          color: var(--shift-a-ink);
+          border: 1px solid var(--hairline);
         }
         .shift-chip--n {
-          background: var(--text);
-          color: #ffffff;
+          background: var(--shift-n-bg);
+          color: var(--shift-n-ink);
         }
         .shift-chip--o {
-          background: var(--surface-muted);
-          color: var(--text-3);
-          border: 1px solid var(--hairline-strong);
+          background: var(--shift-o-bg);
+          color: var(--shift-o-ink);
+          border: 1px solid var(--hairline);
         }
         .shift-chip--holiday {
           background: var(--heat-bg);
@@ -382,7 +382,7 @@ export function AnnualTeamShiftMatrix({
         .quarters-stack {
           display: flex;
           flex-direction: column;
-          gap: 18px;
+          gap: 24px;
         }
         .quarter-block {
           border: 1px solid var(--hairline-strong);
@@ -391,13 +391,26 @@ export function AnnualTeamShiftMatrix({
           background: var(--surface);
         }
         .quarter-bar {
-          background: var(--primary-tint);
-          color: var(--primary-soft-text);
-          border-bottom: 1px solid var(--hairline-strong);
-          font-size: 12px;
-          font-weight: 700;
-          letter-spacing: 0.03em;
-          padding: 8px 14px;
+          display: flex;
+          flex-wrap: wrap;
+          align-items: baseline;
+          justify-content: space-between;
+          gap: 8px 16px;
+          background: var(--surface);
+          color: var(--text);
+          border-bottom: 1px solid var(--hairline);
+          font-size: 13px;
+          padding: 16px;
+        }
+        .quarter-bar strong { font-weight: 600; }
+        .quarter-bar span { color: var(--text-3); font-size: 12px; }
+        .quarter-scroll:focus-visible { outline-offset: -2px; }
+        .fy-cell:hover { outline: 1px solid var(--primary); outline-offset: -1px; }
+        .fy-table tbody tr:hover .fy-team-cell { background: var(--primary-tint); }
+        .fy-ww-btn:focus-visible { outline-offset: -2px; }
+        .quarter-scroll {
+          overscroll-behavior-x: contain;
+          scrollbar-width: thin;
         }
         .quarter-scroll {
           overflow-x: auto;
@@ -417,14 +430,14 @@ export function AnnualTeamShiftMatrix({
           padding: 6px 12px;
           text-align: left;
           min-width: 116px;
-          border-right: 2px solid var(--faint);
+          border-right: 1px solid var(--hairline-strong);
           border-bottom: 1px solid var(--hairline-strong);
           font-size: 11px;
         }
         .fy-ww-head {
-          background: var(--primary-tint);
+          background: var(--surface-muted);
           color: var(--text);
-          border-right: 2px solid var(--faint);
+          border-right: 1px solid var(--hairline-strong);
           border-bottom: 1px solid var(--hairline-strong);
           padding: 0;
         }
@@ -434,7 +447,8 @@ export function AnnualTeamShiftMatrix({
           flex-direction: column;
           align-items: center;
           width: 100%;
-          padding: 5px 3px;
+          gap: 4px;
+          padding: 10px 4px;
           border: 0;
           background: transparent;
           color: inherit;
@@ -452,22 +466,22 @@ export function AnnualTeamShiftMatrix({
         .fy-ww-btn strong,
         .fy-ww-static strong {
           font-size: 11px;
-          font-weight: 700;
+          font-weight: 600;
         }
         .fy-ww-btn span,
         .fy-ww-static span {
-          font-size: 9px;
+          font-size: 10px;
           color: var(--text-3);
           white-space: nowrap;
         }
         .fy-dow-head {
           background: var(--surface-muted);
           color: var(--text-2);
-          font-size: 9.5px;
-          font-weight: 700;
+          font-size: 10px;
+          font-weight: 600;
           text-align: center;
           padding: 4px 2px;
-          min-width: 22px;
+          min-width: 28px;
           border-right: 1px solid var(--hairline);
           border-bottom: 1px solid var(--hairline-strong);
         }
@@ -477,44 +491,45 @@ export function AnnualTeamShiftMatrix({
           z-index: 2;
           background: var(--surface);
           color: var(--text);
-          font-weight: 700;
+          font-weight: 600;
           font-size: 12px;
           padding: 7px 12px;
           text-align: left;
           white-space: nowrap;
-          border-right: 2px solid var(--faint);
+          border-right: 1px solid var(--hairline-strong);
           border-bottom: 1px solid var(--hairline);
         }
         .fy-cell {
           text-align: center;
-          font-weight: 700;
-          font-size: 10.5px;
-          padding: 6px 2px;
-          min-width: 22px;
-          border-right: 1px solid rgba(33, 66, 119, 0.08);
+          font-weight: 600;
+          font-size: 12px;
+          height: 40px;
+          padding: 8px 4px;
+          min-width: 28px;
+          border-right: 1px solid var(--hairline);
           border-bottom: 1px solid var(--hairline);
         }
         .fy-cell--m {
-          background: var(--ok-bg);
-          color: var(--ok);
+          background: var(--shift-m-bg);
+          color: var(--shift-m-ink);
         }
         .fy-cell--a {
-          background: var(--primary-soft);
-          color: var(--primary-soft-text);
+          background: var(--shift-a-bg);
+          color: var(--shift-a-ink);
         }
         .fy-cell--n {
-          background: var(--text);
-          color: #ffffff;
+          background: var(--shift-n-bg);
+          color: var(--shift-n-ink);
         }
         .fy-cell--o {
-          background: var(--surface-muted);
-          color: var(--text-3);
+          background: var(--shift-o-bg);
+          color: var(--shift-o-ink);
         }
         .fy-cell--holiday {
           box-shadow: inset 0 -2px 0 var(--heat);
         }
         .fy-week-end {
-          border-right: 2px solid var(--faint) !important;
+          border-right: 1px solid var(--hairline-strong) !important;
         }
         .fy-footnote {
           margin-top: 12px;

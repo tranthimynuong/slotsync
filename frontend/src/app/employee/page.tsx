@@ -147,7 +147,6 @@ function EmployeeScheduleContent() {
     <>
       <div className="page-head">
         <div>
-          <div className="page-eyebrow">Lịch cá nhân đã công bố</div>
           <h1 className="page-title">Lịch của tôi</h1>
         </div>
         <div className="page-actions">
@@ -171,7 +170,7 @@ function EmployeeScheduleContent() {
             <div className="panel emp-next-card">
               <div>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <div className="emp-eyebrow">CA LÀM VIỆC TIẾP THEO</div>
+                  <div className="emp-eyebrow">Ca làm việc tiếp theo</div>
                   {nextShiftDayTag && (
                     <Badge tone={nextShiftDayTag === "Hôm nay" ? "ok" : "accent"}>{nextShiftDayTag}</Badge>
                   )}
@@ -183,9 +182,7 @@ function EmployeeScheduleContent() {
                   {nextShift ? [nextShift.position?.name, nextShift.module_name].filter(Boolean).join(" · ") : "Xem lịch tuần để biết phân công của bạn."}
                 </p>
               </div>
-              <Link href="/employee/preferences" className="btn btn--primary">
-                <CalendarCheck size={16} /> Cập nhật nguyện vọng ca
-              </Link>
+              <a href="#employee-week" className="btn btn--secondary">Xem lịch trong tuần</a>
             </div>
 
             <div className="panel emp-summary-card" aria-label="Tóm tắt công và thu nhập">
@@ -200,6 +197,10 @@ function EmployeeScheduleContent() {
                   <strong className="tabular">{stats.totalHours}h</strong>
                   <small>{stats.otMinutes > 0 ? `Gồm ${fmtMinutes(stats.otMinutes)} OT` : "Không có làm thêm"}</small>
                 </div>
+              </div>
+              <details className="emp-monthly">
+                <summary>Công & thu nhập trong tháng</summary>
+                <div className="emp-summary-grid">
                 <div>
                   <span>Đã ghi nhận tháng</span>
                   <strong className="tabular">{accrual?.recorded_minutes != null ? fmtMinutes(accrual.recorded_minutes) : "—"}</strong>
@@ -230,6 +231,7 @@ function EmployeeScheduleContent() {
                   <Link href="/employee/payslips">Xem phiếu lương</Link>
                 </span>
               </div>
+              </details>
             </div>
           </section>
 
@@ -250,18 +252,21 @@ function EmployeeScheduleContent() {
             }
             .emp-eyebrow {
               font-size: 11px;
-              font-weight: 700;
-              letter-spacing: 0.06em;
+              font-weight: 600;
+              letter-spacing: 0;
               color: var(--primary);
             }
             .emp-next-time {
               font-size: clamp(20px, 2vw, 25px);
-              font-weight: 700;
+              font-weight: 600;
               letter-spacing: -0.025em;
               line-height: 1.25;
               margin: 8px 0 6px;
               color: var(--text);
             }
+            .emp-monthly { border-top: 1px solid var(--hairline); padding-top: 12px; }
+            .emp-monthly > summary { cursor: pointer; color: var(--text-2); font-size: 12px; padding: 4px 0; }
+            .emp-monthly[open] > summary { margin-bottom: 12px; }
             .emp-next-meta {
               font-size: 13px;
               color: var(--text-2);
@@ -275,7 +280,7 @@ function EmployeeScheduleContent() {
             }
             .emp-summary-grid {
               display: grid;
-              grid-template-columns: repeat(3, minmax(0, 1fr));
+              grid-template-columns: repeat(2, minmax(0, 1fr));
               gap: 10px;
             }
             .emp-summary-grid > div {
@@ -283,10 +288,8 @@ function EmployeeScheduleContent() {
               flex-direction: column;
               gap: 3px;
               min-width: 0;
-              padding: 11px 13px;
-              border-radius: 10px;
-              background: var(--surface-muted);
-              border: 1px solid var(--hairline);
+              padding: 12px 0;
+              border-bottom: 1px solid var(--hairline);
             }
             .emp-summary-grid span {
               font-size: 12px;
@@ -295,7 +298,7 @@ function EmployeeScheduleContent() {
             }
             .emp-summary-grid strong {
               font-size: clamp(17px, 1.6vw, 21px);
-              font-weight: 700;
+              font-weight: 600;
               letter-spacing: -0.02em;
               color: var(--text);
               line-height: 1.25;
@@ -324,14 +327,13 @@ function EmployeeScheduleContent() {
               padding: 14px 16px;
               border: 1px solid var(--hairline-strong);
               border-radius: var(--r-chip);
-              background: var(--ok-bg);
+              background: var(--surface-muted);
             }
             .emp-health--warn { background: var(--heat-bg); }
             .emp-health--neutral { background: var(--surface-muted); }
             .emp-health :global(.badge) { max-width: 100%; white-space: normal; line-height: 1.6; }
             .employee-week__date { flex-wrap: wrap; }
             .emp-health p { margin-top: 5px; font-size: 12px; color: var(--text-2); line-height: 1.6; }
-            .emp-health-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
             .emp-day-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
             .emp-day-warning {
               display: inline-flex;
@@ -356,13 +358,12 @@ function EmployeeScheduleContent() {
               color: var(--primary-soft-text);
               background: var(--primary-soft);
               font-size: 11px;
-              font-weight: 700;
+              font-weight: 600;
             }
             .emp-shift-kind--M { color: var(--ok); background: var(--ok-bg); }
             .emp-shift-kind--N { color: #ffffff; background: var(--text); }
             @media (max-width: 600px) {
               .emp-health { margin: 12px; padding: 12px; }
-              .emp-health-actions :global(.btn) { width: 100%; justify-content: center; white-space: normal; }
             }
             @media (max-width: 960px) {
               .emp-top-grid {
@@ -378,7 +379,7 @@ function EmployeeScheduleContent() {
 
           <div className="employee-schedule-layout">
             {/* Lịch tuần đang xem */}
-            <section className="panel">
+            <section className="panel" id="employee-week" style={{ scrollMarginTop: 80 }}>
               <div className="panel-head">
                 <div>
                   <h2 className="panel-title">Phân công trong tuần</h2>
@@ -415,14 +416,6 @@ function EmployeeScheduleContent() {
                 {schedule?.version_id && stats.count > 0 && <p>
                   Kiểm tra từ các phân công trong tuần đang xem; chưa bao gồm ca ngoài tuần.
                 </p>}
-                <div className="emp-health-actions">
-                  <Link href={`/employee/preferences?week=${weekStart}`} className="btn btn--secondary btn--sm">
-                    <CalendarCheck size={14} /> Cập nhật nguyện vọng
-                  </Link>
-                  <Link href="/employee/leave" className="btn btn--secondary btn--sm">
-                    <CalendarClock size={14} /> Đăng ký nghỉ phép
-                  </Link>
-                </div>
               </div>
 
               {!schedule?.version_id ? (
@@ -474,7 +467,7 @@ function EmployeeScheduleContent() {
                               {isNight ? <Moon size={12} /> : <Sun size={12} />}{shiftKind.code} · {shiftKind.label}
                             </div>
                             <div className="employee-week__time">{fmtTime(start)} <span>→</span> {fmtTime(end)}{ymdOf(end) !== date && <small>+1 ngày</small>}</div>
-                            <div className="employee-week__position">{isNight ? <Moon size={15} /> : <Sun size={15} />}<strong>{item.position?.name || "Chưa có tên vị trí"}</strong></div>
+                            <div className="employee-week__position"><strong>{item.position?.name || "Chưa có tên vị trí"}</strong></div>
                             {item.module_name && <div className="employee-week__module">{item.module_name}</div>}
                             <div className="employee-week__tags">
                               {isPartial && <span>Một phần ca · {fmtHourRange(start, end)}</span>}

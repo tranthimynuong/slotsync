@@ -27,23 +27,19 @@ export default function DraftDetailPage() {
   const pendingConsentIds = draft.assignments.filter((a) => a.consent_status === "pending").map((a) => a.id);
   const rejectedConsentIds = draft.assignments.filter((a) => a.consent_status === "rejected").map((a) => a.id);
   const canPublish = !!validation?.valid && !draft.stale;
-  const canReview = hasPermission(vm.user, "schedule.review");
   const canPublishAction = hasPermission(vm.user, "schedule.publish");
 
   return (
     <>
       <DraftHeaderBar
         draft={draft}
-        algorithm={vm.algorithm}
-        onAlgorithmChange={vm.setAlgorithm}
         busy={vm.busy}
         optimizing={vm.optimizing}
-        canReview={canReview}
         canPublishAction={canPublishAction}
+        readyToPublish={canPublish}
         onReload={vm.load}
         onOptimize={vm.handleOptimize}
         onValidate={vm.handleValidate}
-        onSubmitReview={vm.handleSubmitReview}
         onPublish={vm.handlePublish}
       />
 

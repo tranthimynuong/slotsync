@@ -46,8 +46,8 @@ Các điểm nghẽn của quy trình thủ công (giả định):
 
 | Vai trò hệ thống  | Đối tượng                                   | Nhu cầu chính                                                                      | Trách nhiệm & Phạm vi sở hữu trong hệ thống                                                                                        |
 | -------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `MANAGER` (Chính) | Quản lý bộ phận / Quản lý sản xuất        | Ban hành lịch năm, điều phối tổng thể và công bố lịch tuần minh bạch   | Ban hành Lịch phân ca năm (`年間シフト表` 4 Tổ × WW01–WW52), duyệt & công bố lịch tuần (`PUBLISHED`), duyệt đơn nghỉ/OT/điều chuyển, xử lý sự cố trong ca |
-| `TEAM_LEAD`        | Tổ trưởng (4 tổ A, B, C, D)                 | Theo dõi quân số tổ mình, xác nhận chấm công và đề xuất người hỗ trợ | Xem lịch và quân số tổ được giao (`teams.lead_user_id`), xác nhận ngoại lệ chấm công trong tổ, tạo đề xuất điều chuyển (`transfer_proposals`), báo sự cố trong ca; không tự sửa hoặc công bố lịch chính thức |
+| `MANAGER` (Chính) | Quản lý bộ phận / Quản lý sản xuất        | Ban hành lịch năm, điều phối tổng thể và công bố lịch tuần minh bạch   | Ban hành kế hoạch năm, theo dõi tổng thể, xử lý đề xuất vượt thẩm quyền; quyết định các ngoại lệ, đơn nghỉ và điều chuyển ngoài phạm vi của Team Lead |
+| `TEAM_LEAD`        | Tổ trưởng (4 tổ A, B, C, D)                 | Theo dõi quân số tổ mình, xác nhận chấm công và đề xuất người hỗ trợ | Nhận nhiệm vụ điều phối ca trước đây của Shift Lead: lập và điều chỉnh lịch tuần trong phạm vi được giao, kiểm tra đủ người/xác nhận OT, công bố phương án hợp lệ trong thẩm quyền; đề xuất Manager khi không xử lý được hoặc vượt phạm vi; xác nhận chấm công tổ phụ trách |
 | `HR`               | Nhân sự / C&B                                 | Dữ liệu nhân sự, chứng nhận, bảng công và bảng lương luôn chính xác   | Quản lý hồ sơ nhân viên, tổ, kỹ năng, chứng nhận, điều khoản hợp đồng/lương, đối soát & khóa bảng công cơ bản, tính và chốt bảng lương tháng |
 | `EMPLOYEE`         | Nhân viên sản xuất (5 vị trí KV-01..KV-05) | Nắm rõ lịch cá nhân, đăng ký nguyện vọng/OT/nghỉ, xem phiếu lương | Xem lịch công bố cá nhân, gửi nguyện vọng ca, đăng ký tăng ca OT, tạo/hủy đơn nghỉ, xem phiếu lương cá nhân (Thu nhập / Khấu trừ) |
 | `ADMIN`            | Quản trị hệ thống                           | Vận hành hệ thống ổn định, kiểm soát truy cập                              | Quản lý tài khoản, gán vai trò (5 role), khóa/mở tài khoản, đặt lại mật khẩu, xem ma trận phân quyền & nhật ký kỹ thuật; tuyệt đối không xem dữ liệu lương/khấu trừ |
@@ -114,9 +114,9 @@ SlotSync là **Workforce Scheduling System (Hệ thống lập lịch nhân sự
 
 1. **Chuẩn bị dữ liệu:** HR duy trì hồ sơ, kỹ năng, chứng nhận và *work plan* hiệu lực; Manager cấu hình mẫu ca, chu kỳ và định biên tuần.
 2. **Thu thập yêu cầu:** Employee gửi nguyện vọng ca và đơn xin nghỉ; Manager duyệt các đơn nghỉ hợp lệ.
-3. **Lập lịch tự động:** Manager chọn tuần cần lập lịch và kích hoạt tối ưu; hệ thống sinh bản `DRAFT`, tính toán độ phủ và chỉ rõ điểm thiếu hụt (nếu có).
-4. **Hoàn thiện & Xác nhận OT:** Manager tinh chỉnh thủ công (nếu cần), hệ thống tự động nhận diện các suất phân công ngoài *work plan* là OT và gửi đề nghị OT tới Employee. Employee xác nhận (`ACCEPTED`) hoặc từ chối (`REJECTED`).
-5. **Kiểm tra & Công bố:** Khi bản nháp đạt 100% định biên, không vi phạm quy tắc và mọi đề nghị OT liên quan đã được chấp nhận, Manager thực hiện công bố (`PUBLISHED`). Hệ thống gửi thông báo trong ứng dụng.
+3. **Lập lịch tự động:** Team Lead chọn tuần thuộc phạm vi phụ trách và kích hoạt xếp lịch tự động; hệ thống sinh bản `DRAFT`, tính toán độ phủ và chỉ rõ điểm thiếu hụt (nếu có).
+4. **Hoàn thiện & Xác nhận OT:** Team Lead tinh chỉnh phân công trong phạm vi (nếu cần), hệ thống tự động nhận diện các suất phân công ngoài *work plan* là OT và gửi đề nghị OT tới Employee. Employee xác nhận (`ACCEPTED`) hoặc từ chối (`REJECTED`).
+5. **Kiểm tra & Công bố:** Khi bản nháp đạt 100% định biên, không vi phạm quy tắc và mọi đề nghị OT liên quan đã được chấp nhận, người có thẩm quyền trong phạm vi thực hiện công bố (`PUBLISHED`); đề xuất đã trình lên do Manager quyết định. Hệ thống gửi thông báo trong ứng dụng.
 6. **Xử lý biến động (Tái lập lịch):** Khi có nghỉ khẩn cấp, nghỉ kế hoạch mới hoặc đổi định biên, Manager tạo sự cố/yêu cầu tái lập. Hệ thống khóa toàn bộ ca đã bắt đầu, giữ nguyên lịch sử, tạo bản `DRAFT` mới từ lịch đang công bố và chạy tối ưu tái lập (có thể mở chia ca nếu thiếu người).
 
 ## 2.2. Yêu cầu chức năng chính (Core Functional Requirements)
@@ -127,14 +127,14 @@ SlotSync là **Workforce Scheduling System (Hệ thống lập lịch nhân sự
 | FR02 | Cấu hình ca, chu kỳ và định biên tuần                   | `MANAGER`                | Sinh tự động các ca trong tuần theo múi giờ `Asia/Ho_Chi_Minh`, hỗ trợ ca đêm qua ngày mới, chặn trùng khung ca                                                                                         | Must      |
 | FR03 | Đăng ký nguyện vọng ca làm việc                          | `EMPLOYEE`               | Nhân viên chỉ thao tác trên nguyện vọng của mình trước thời điểm chốt tuần; mỗi cặp `(employee_id, shift_id)` chỉ có 1 bản ghi                                                                    | Must      |
 | FR04 | Gửi, hủy và phê duyệt đơn nghỉ phép                    | `EMPLOYEE`, `MANAGER`  | Phân biệt nghỉ kế hoạch và nghỉ khẩn cấp; nghỉ kế hoạch trùng lịch công bố bắt buộc phải có phương án thay thế đạt 100% định biên trước khi duyệt                                        | Must      |
-| FR05 | Lập lịch tuần tự động (CP-SAT / Greedy)                   | `MANAGER`                | Chạy bất đồng bộ trên snapshot bất biến; trả về bản nháp, số phút-người thiếu theo đoạn, trạng thái solver (`OPTIMAL`/`FEASIBLE`...) và thời gian chạy                                       | Must      |
-| FR06 | Chỉnh sửa phân công trực tiếp trên bản nháp            | `MANAGER`                | Cho phép thêm/đổi/xóa người trên từng đoạn ca; kiểm tra tức thì bằng bộ quy tắc chuẩn và hiển thị mã lỗi cụ thể nếu vi phạm                                                                   | Must      |
-| FR07 | Tái lập lịch khi có biến động                            | `MANAGER`                | Khóa cứng các ca có `start_at <= now()`; tối thiểu hóa số phân công thay đổi so với lịch đang công bố; bảo toàn 100% độ phủ của các ca nguồn không bị ảnh hưởng                          | Must      |
+| FR05 | Lập lịch tuần tự động (CP-SAT / Greedy)                   | `TEAM_LEAD` (phạm vi), `MANAGER` (ngoại lệ) | Chạy bất đồng bộ trên snapshot bất biến; trả về bản nháp, số phút-người thiếu theo đoạn, trạng thái solver (`OPTIMAL`/`FEASIBLE`...) và thời gian chạy                                       | Must      |
+| FR06 | Chỉnh sửa phân công trực tiếp trên bản nháp            | `TEAM_LEAD` (phạm vi), `MANAGER` (ngoại lệ) | Cho phép thêm/đổi/xóa người trên từng đoạn ca; kiểm tra tức thì bằng bộ quy tắc chuẩn và hiển thị mã lỗi cụ thể nếu vi phạm                                                                   | Must      |
+| FR07 | Tái lập lịch khi có biến động                            | `TEAM_LEAD` (phạm vi), `MANAGER` (ngoại lệ) | Khóa cứng các ca có `start_at <= now()`; tối thiểu hóa số phân công thay đổi so với lịch đang công bố; bảo toàn 100% độ phủ của các ca nguồn không bị ảnh hưởng                          | Must      |
 | FR08 | Điều chuyển chéo tổ & Chia ca (Split-shift)                | `MANAGER`, `TEAM_LEAD` | Chỉ mở chia ca tại điểm giữa (6h đầu / 6h sau) khi tái lập mà không đủ người nhận cả ca; hai đoạn phải do 2 nhân viên khác nhau đảm nhiệm và đủ kỹ năng                                  | Must      |
 | FR09 | Đề nghị và phản hồi làm thêm giờ (OT)                  | `MANAGER`, `EMPLOYEE`  | Tự động xác định phút OT theo *work plan*; chỉ nhân viên được đề nghị mới có quyền phản hồi; lịch không thể công bố nếu còn OT ở trạng thái `PENDING`, `REJECTED` hoặc `EXPIRED` | Must      |
 | FR10 | Kiểm tra độc lập và Công bố lịch                        | `MANAGER`                | Chạy lại toàn bộ ràng buộc và kiểm tra `revision` trong một transaction nguyên tử; bảo đảm tại mỗi tuần chỉ có tối đa 1 lịch `PUBLISHED`                                                       | Must      |
 | FR11 | Tra cứu lịch làm việc cá nhân                             | `EMPLOYEE`               | Chỉ hiển thị lịch đã `PUBLISHED` của chính nhân viên đó; thể hiện rõ giờ bắt đầu, giờ kết thúc (kèm ngày hôm sau nếu là ca đêm), vị trí và đoạn ca                                   | Must      |
-| FR12 | Theo dõi lịch tổ và Đề xuất hỗ trợ                     | `TEAM_LEAD`              | Chỉ xem dữ liệu thuộc tổ mình quản lý; tạo đề xuất điều chuyển nhân sự hỗ trợ gửi Manager phê duyệt; không sửa trực tiếp lịch chính thức                                                    | Must      |
+| FR12 | Điều phối ca, lịch tổ và đề xuất vượt thẩm quyền | `TEAM_LEAD`              | Team Lead nhận nhiệm vụ vận hành ca trước đây của Shift Lead; lập/điều chỉnh lịch tuần trong phạm vi, gửi đề xuất có lý do khi không tự xử lý được; xem trạng thái kích hoạt tại §2.6 | Must      |
 
 ## 2.3. Yêu cầu chức năng hỗ trợ (Supporting Functional Requirements)
 
@@ -218,9 +218,9 @@ Toàn bộ các quy tắc dưới đây đã được chuẩn hóa toán học �
 * **BR12 — Nguyện vọng cá nhân & Lịch chốt tuần thống nhất (Múi giờ `Asia/Ho_Chi_Minh`):**
   * Nguyện vọng ca (`PREFER` / `AVOID`) là ràng buộc mềm (soft constraint), được tối ưu hóa ở tầng ưu tiên cuối cùng và không bảo đảm cam kết tuyệt đối.
   * **Mốc chốt tuần thống nhất cho tuần `W` (bắt đầu 00:00 Thứ Hai của tuần `W`):**
-    1. **Hạn chót nhân viên gửi yêu cầu (Nguyện vọng ca, Đăng ký OT, Đơn nghỉ kế hoạch cho tuần `W`):** hết ngày **Thứ Năm (`23:59 Thứ Năm` tuần `W-1`, tức mốc cắt độc quyền `00:00 Thứ Sáu` giờ Việt Nam)**. Sau mốc này, hệ thống khóa cập nhật nguyện vọng ca; đăng ký OT nộp muộn tự động gắn trạng thái `EXCEPTION` (luồng ngoại lệ cần `MANAGER`/`SHIFT_LEAD` xét duyệt riêng); đơn nghỉ kế hoạch nộp muộn được đánh dấu `is_late_exception = TRUE`.
-    2. **Khung xử lý của Tổ trưởng / Quản lý (`TEAM_LEAD` / `MANAGER`):** `00:00 – 12:00 Thứ Sáu` tuần `W-1` (`TEAM_LEAD` rà soát quân số tổ; `MANAGER` duyệt đăng ký OT, sinh ca tuần, chạy tối ưu, tinh chỉnh nháp).
-    3. **Khung kiểm tra của Quản lý (`MANAGER`):** `12:00 – 16:00 Thứ Sáu` tuần `W-1` (rà soát diff, kết quả `RuleValidator` và xác nhận OT từ nhân viên).
+    1. **Hạn chót nhân viên gửi yêu cầu (Nguyện vọng ca, Đăng ký OT, Đơn nghỉ kế hoạch cho tuần `W`):** hết ngày **Thứ Năm (`23:59 Thứ Năm` tuần `W-1`, tức mốc cắt độc quyền `00:00 Thứ Sáu` giờ Việt Nam)**. Sau mốc này, hệ thống khóa cập nhật nguyện vọng ca; đăng ký OT nộp muộn tự động gắn trạng thái `EXCEPTION` (luồng ngoại lệ cần `MANAGER` xét duyệt riêng); đơn nghỉ kế hoạch nộp muộn được đánh dấu `is_late_exception = TRUE`.
+    2. **Khung điều phối của Team Lead:** `00:00–12:00 Thứ Sáu` tuần `W-1`: rà soát quân số, chuẩn bị lịch tuần và phương án bổ sung; vấn đề vượt phạm vi được đề xuất Manager theo §2.6.
+    3. **Khung quyết định của Manager:** `12:00–16:00 Thứ Sáu` tuần `W-1`: theo dõi tổng thể, xử lý đề xuất và ngoại lệ; không yêu cầu Manager tự gửi duyệt.
     4. **Mốc công bố lịch tuần (`PUBLISHED`):** `17:00 Thứ Sáu` tuần `W-1`.
   * Thay đổi nguyện vọng trước hạn làm bộ dữ liệu tối ưu của tuần mất hiệu lực (`STALE`).
 * **BR13 — Đổi ca ngang hàng (Shift Swap) & Gợi ý ứng viên giải thích được (Candidate Recommender):**
@@ -236,37 +236,40 @@ Toàn bộ các quy tắc dưới đây đã được chuẩn hóa toán học �
 
 ## 2.6. Ma trận phân quyền chuẩn hóa (RBAC 5 vai trò)
 
-Mỗi tài khoản chỉ sở hữu **01 vai trò duy nhất** (`ADMIN`, `MANAGER`, `TEAM_LEAD`, `HR`, `EMPLOYEE` — đã loại bỏ `SHIFT_LEAD` từ v7.0). Mọi endpoint API đều kiểm tra đồng thời **Vai trò (Role)** và **Phạm vi dữ liệu (Data Scope)** (kết hợp chính sách PostgreSQL RLS theo session context `app.current_user_id` / `app.current_role`).
-Ma trận quyền của hệ thống là chính sách cố định tại Backend; Admin có thể xem ma trận và gán vai trò cho tài khoản, không chỉnh sửa từng quyền hoặc tạo cơ chế override động.
+Mỗi tài khoản có một vai trò: `ADMIN`, `MANAGER`, `TEAM_LEAD`, `HR`, `EMPLOYEE`. **Bỏ vai trò `SHIFT_LEAD`, gộp nhiệm vụ điều phối ca vào `TEAM_LEAD`, không gộp vào `MANAGER`.** Manager quản lý tổng thể; Team Lead vận hành lịch tuần trong phạm vi được giao và trình Manager khi thiếu khả năng xử lý hoặc vượt thẩm quyền. Mọi quyền phải kiểm tra ở FastAPI và PostgreSQL RLS; chỉ ẩn nút không đủ.
 
-| Nhóm chức năng                                         | `ADMIN`                  | `MANAGER`           | `TEAM_LEAD` (Tổ)        | `HR`                | `EMPLOYEE`    |
-| --------------------------------------------------------- | -------------------------- | --------------------- | ------------------------ | --------------------- | --------------- |
-| Quản lý tài khoản & gán vai trò                     | Toàn quyền               | —                    | —                       | —                    | —              |
-| Quản lý hồ sơ, 5 vị trí, chứng nhận, *work plan* | —                         | Xem toàn bộ phận   | Xem tổ mình            | Toàn quyền          | Xem của mình  |
-| Quản lý Lịch Năm (`DRAFT/REVIEW/ACTIVE`) & Sinh ca tuần | —                         | Toàn quyền & Công bố | Xem                      | Xem                   | —              |
-| Lập lịch tuần, chạy tối ưu, sửa nháp & Công bố (`PUBLISHED`) | —                         | Toàn quyền          | Tạo đề xuất hỗ trợ | —            | —              |
-| Đăng ký nguyện vọng ca, đăng ký OT & đơn nghỉ      | —                         | —                    | —                       | —                    | Của mình      |
-| Xét duyệt đăng ký OT, đơn nghỉ, sự cố & đổi ca `BR13` | —                         | Toàn quyền          | Đề xuất hỗ trợ / Xem tổ | Xem                   | —              |
-| Phản hồi đề nghị OT (`ACCEPTED`/`REJECTED`)      | —                         | —                    | —                       | —                    | Của mình      |
-| Nhập log máy vân tay (`DEVICE`), Đối soát & Khóa công (`LOCKED`) | —                       | Xác nhận công/OT    | Xác nhận hiện diện tổ | Toàn quyền & Khóa kỳ | Xem công & Gửi giải trình |
-| Điều khoản lương, Chính sách & Bảng lương (`PAYROLL`) | — (Cấm đọc lương)   | — (Cấm đọc lương)  | — (Cấm đọc lương)       | Toàn quyền & Chốt lương | Xem phiếu lương của mình |
-| Cấu hình phiên bản quy tắc (`rule_versions`)       | —                         | Toàn quyền          | Xem                      | Xem                   | —              |
-| Xem nhật ký kiểm toán (`audit_logs`)                | Log kỹ thuật/tài khoản | Log nghiệp vụ lịch | —                       | Log nhân sự/công/lương | —            |
+| Nhóm công việc | ADMIN | MANAGER | TEAM_LEAD | HR | EMPLOYEE |
+| --- | --- | --- | --- | --- | --- |
+| Tài khoản và gán vai trò | Quản trị | — | — | — | — |
+| Kế hoạch năm, quy tắc và phân công phạm vi | — | Ban hành, quản lý tổng thể | Xem và đề xuất | Xem | — |
+| Chuẩn bị kế hoạch tháng, sinh ca và xếp lịch tuần | — | Giám sát, can thiệp khi cần | Thực hiện trong phạm vi được giao | Xem | Xem lịch của mình |
+| Điều chỉnh phân công và xác nhận đủ điều kiện | — | Xem tổng thể, quyết định ngoại lệ | Thực hiện trong phạm vi | — | Phản hồi OT của mình |
+| Công bố lịch tuần hợp lệ trong thẩm quyền | — | Quyết định toàn bộ phận | Được phép trong phạm vi; không tự duyệt đề xuất đã trình Manager | — | — |
+| Thiếu người, điều chuyển ngoài phạm vi, vấn đề không tự giải quyết | — | Quyết định và chịu trách nhiệm | Lập đề xuất có lý do và ảnh hưởng cụ thể | Phối hợp dữ liệu | Gửi yêu cầu cá nhân |
+| Hồ sơ và năng lực vận hành | — | Xem | Xem dữ liệu cần cho phạm vi điều phối | Quản lý | Xem của mình |
+| Chấm công | — | Xác nhận vận hành | Xác nhận tổ được giao | Nhập, đối soát, khóa kỳ | Xem và giải trình của mình |
+| Lương và khấu trừ | Không đọc | Không đọc | Không đọc | Quản lý, chốt lương | Chỉ phiếu lương của mình |
+
+**Phân biệt hai thao tác:** công bố lịch đạt điều kiện là công việc vận hành; đề xuất lên Manager là xử lý ngoại lệ. Manager không có bước tự “Gửi duyệt”. Thiếu người, vi phạm quy tắc, dữ liệu cũ hoặc OT chưa được nhân viên đồng ý vẫn chặn công bố ở Backend.
+
+**Phạm vi an toàn:** khi có module, Team Lead phải được giao module và không sửa lịch ngoài phạm vi; tuần giao nhiều phạm vi cần quyết định phối hợp của Manager. Dữ liệu hiện tại chưa có module là lịch chung một bộ phận, vì vậy việc trao thêm quyền điều phối lịch chung phải được kiểm thử và phê duyệt cùng chính sách RLS; không tự nâng quyền các tài khoản hiện có bằng nhãn hiển thị.
+
+**Trạng thái triển khai 25/12/2026:** giao diện năm/tuần và luồng Manager công bố trực tiếp đã được chỉnh; việc lựa chọn thuật toán nằm trong hệ thống. Quyền điều phối tuần mới của Team Lead **chưa kích hoạt trên DB**: bộ kiểm duyệt tự động đã chặn migration RLS nhiều bảng do phạm vi ảnh hưởng tới nhân sự vận hành, phân công, OT và công bố lịch. Các quyền Team Lead đang chạy vẫn giữ như trước cho tới khi chính sách cụ thể được duyệt và qua kiểm thử. Đây là khoảng thiếu triển khai, không phải thay đổi ngược mô hình nghiệp vụ đã chốt ở bảng trên.
 
 ### 2.6.1. Quy chuẩn Phạm vi Dữ liệu & Tính bất biến (v7.0)
 
-* **Tách quyền đọc và ghi kế hoạch:** `planning.annual.read` dành cho Manager, Team Lead và HR theo phạm vi. `planning.annual` và `planning.publish` chỉ dành cho `MANAGER`.
+* **Tách quyền đọc và ghi kế hoạch:** `planning.annual.read` dành cho Manager, Team Lead và HR theo phạm vi. `planning.annual` và quyền ban hành kế hoạch năm chỉ dành cho `MANAGER`; quyền vận hành tuần của Team Lead phải theo ma trận §2.6 và phạm vi được giao.
 * **Công theo ngày và tổng hợp tháng:** Team Lead chỉ xem và xác nhận hiện diện cho nhân viên thuộc tổ mình (`teams.lead_user_id`), tuyệt đối không sửa cột OT hoặc khóa kỳ. Tổng hợp tháng bao gồm dữ liệu cả kỳ chỉ cấp cho `MANAGER` (đọc) và `HR` (quản trị/khóa).
 * **Bất biến sau khóa:** API khóa bản ghi kỳ công trước khi xác nhận hoặc duyệt giải trình; trigger DB (`guard_locked_timesheet`) chặn sửa/xóa dòng công của kỳ `APPROVED`/`LOCKED`, kể cả tài khoản DB có quyền bỏ qua RLS. Thay đổi sau khóa phải qua quy trình điều chỉnh riêng tại §3.7.1.
 * **RLS và kết nối thực tế (Cloud-ready):** Backend dùng `slotsync_api`, worker dùng `slotsync_worker`; cả hai là `NOBYPASSRLS`, không sở hữu schema/bảng, không có quyền superuser. Owner chỉ dùng cho migration/seed/backup. Hỗ trợ transaction pooler (Supabase/Neon/PgBouncer) với `prepare_threshold=None` và `SET LOCAL search_path`.
 
 ### 2.6.2. Role PostgreSQL và ngữ cảnh RLS — 07/12/2026
 
-Sáu vai trò nghiệp vụ giữ nguyên. Role PostgreSQL là tài khoản kỹ thuật, không bổ sung vai trò nghiệp vụ thứ bảy.
+Năm vai trò nghiệp vụ được giữ thống nhất. Role PostgreSQL là tài khoản kỹ thuật, không bổ sung vai trò nghiệp vụ mới.
 
 | Role/kết nối | Phạm vi |
 | --- | --- |
-| `slotsync_api` / `DATABASE_URL` | Policy theo người dùng đã xác thực và sáu vai trò nghiệp vụ. Chưa có ngữ cảnh thì không đọc được nhân viên. Người dùng thường chỉ đọc tài khoản mình; Manager kiểm tra người phụ trách module qua hàm hẹp, không đọc hash mật khẩu người khác. |
+| `slotsync_api` / `DATABASE_URL` | Policy theo người dùng đã xác thực và năm vai trò nghiệp vụ. Chưa có ngữ cảnh thì không đọc được nhân viên. Người dùng thường chỉ đọc tài khoản mình; Manager kiểm tra người phụ trách module qua hàm hẹp, không đọc hash mật khẩu người khác. |
 | `slotsync_worker` / `WORKER_DATABASE_URL` | Đọc dữ liệu vận hành cần cho solver; ghi job và kết quả lịch nháp. Không đọc hợp đồng, lương, công, phiên đăng nhập hoặc hộp thông báo; thông báo chỉ được INSERT. Không ghi lịch đã công bố. Audit chỉ thuộc scheduling/system. |
 | Owner / `DATABASE_ADMIN_URL` | Chỉ migration, cấp quyền runtime, seed chính thức, backup/restore và thiết lập fixture kiểm thử có rollback; không dùng phục vụ request hoặc worker. |
 
@@ -276,8 +279,8 @@ Ngữ cảnh `user_id`, `employee_id`, `token_version` dùng biến giao dịch 
 
 | Mã UC | Tên Use Case                        | Tác nhân                  | Luồng chính                                                                                                                                                         | Ngoại lệ & Hậu điều kiện                                                                                          |
 | ------ | ------------------------------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| UC01   | Lập lịch tuần tự động          | `MANAGER`                 | Chọn tuần $\rightarrow$ hệ thống chụp snapshot $\rightarrow$ chạy solver (CP-SAT/Greedy) $\rightarrow$ hiển thị nháp & báo cáo độ phủ             | Thiếu nhân sự: lưu nháp kèm danh sách đoạn thiếu; lỗi/timeout solver: giữ nguyên trạng thái cũ          |
-| UC02   | Tái lập lịch khi biến động     | `MANAGER`                 | Chọn sự kiện biến động $\rightarrow$ khóa ca đã bắt đầu $\rightarrow$ chạy tái lập (mở chia ca nếu cần) $\rightarrow$ xem bảng so sánh diff | Không tìm đủ người: lưu nháp cảnh báo, không ghi đè lịch đang công bố                                  |
+| UC01   | Lập lịch tuần tự động          | `TEAM_LEAD` (phạm vi), `MANAGER` (ngoại lệ) | Chọn tuần $\rightarrow$ hệ thống chụp snapshot $\rightarrow$ chạy solver (CP-SAT/Greedy) $\rightarrow$ hiển thị nháp & báo cáo độ phủ             | Thiếu nhân sự: lưu nháp kèm danh sách đoạn thiếu; lỗi/timeout solver: giữ nguyên trạng thái cũ          |
+| UC02   | Tái lập lịch khi biến động     | `TEAM_LEAD` (phạm vi), `MANAGER` (ngoại lệ) | Chọn sự kiện biến động $\rightarrow$ khóa ca đã bắt đầu $\rightarrow$ chạy tái lập (mở chia ca nếu cần) $\rightarrow$ xem bảng so sánh diff | Không tìm đủ người: lưu nháp cảnh báo, không ghi đè lịch đang công bố                                  |
 | UC03   | Xin nghỉ phép                      | `EMPLOYEE`, `MANAGER`   | Nhân viên gửi khoảng thời gian nghỉ $\rightarrow$ Manager kiểm tra ảnh hưởng $\rightarrow$ duyệt (hoặc tái lập trước khi duyệt)                  | Nghỉ khẩn cấp: ghi nhận mất khả dụng ngay, tách ca đã chạy sang `incidents`                                |
 | UC04   | Đề nghị & Xác nhận OT           | `MANAGER`, `EMPLOYEE`   | Hệ thống phát hiện phân công ngoài *work plan* $\rightarrow$ gửi thông báo OT $\rightarrow$ nhân viên xác nhận hoặc từ chối                    | Từ chối hoặc hết hạn: nháp chuyển trạng thái `WAITING_OT`/`INVALID`, Manager chạy lại phương án khác |
 | UC05   | Kiểm tra & Công bố lịch          | `MANAGER`                 | Bấm công bố $\rightarrow$ kiểm tra `revision`, chạy `RuleValidator` độc lập, xác nhận 100% OT `ACCEPTED` $\rightarrow$ commit `PUBLISHED`       | Xung đột `revision` (`409`) hoặc vi phạm quy tắc (`422`): rollback toàn bộ, lịch cũ giữ nguyên         |
@@ -477,19 +480,20 @@ Mọi phản hồi lỗi tuân theo cấu trúc chuẩn: `{"error": {"code": "ER
 
 ### Các màn hình chính theo phân khu
 
-* **Khu vực chung (`/login`, `/profile`):** Đăng nhập, đổi mật khẩu, xem thông tin vai trò.
-* **Phân khu Quản trị (`/admin/users`, `/admin/audit`):** Quản lý tài khoản, khóa/mở khóa, xem log kỹ thuật.
-* **Phân khu Quản lý (`/manager/dashboard`, `/manager/schedule`, `/manager/requests`, `/manager/rules`):**
-  * Bảng lịch tuần trực quan dạng lưới (Ma trận Ca $\times$ Vị trí), phân biệt rõ **Ca ngày (Nền sáng + Biểu tượng Mặt trời)** và **Ca đêm (Nền tối dịu + Biểu tượng Mặt trăng + Nhãn ngày `T -> T+1`)**.
-  * Thanh trạng thái bản nháp hiển thị trực quan: Số phút thiếu hụt, số yêu cầu OT đang chờ duyệt và nút mở **Modal So sánh chênh lệch (Diff View)** trước khi bấm Công bố.
-* **Phân khu Tổ trưởng (`/team-lead/schedule`, `/team-lead/proposals`):** Lịch nhân sự của tổ, cảnh báo ca thiếu và form gửi đề xuất hỗ trợ.
-* **Phân khu Nhân sự (`/hr/employees`, `/hr/work-plans`):** Quản lý hồ sơ, hạn chứng nhận (cảnh báo màu vàng/đỏ khi sắp hết hạn) và bảng *work plan* chu kỳ 42 ngày.
-* **Phân khu Nhân viên (`/employee/dashboard`, `/employee/schedule`, `/employee/requests`):** Giao diện tối ưu cho màn hình điện thoại; thẻ ca làm việc rõ giờ, thẻ phản hồi OT có hai nút `Đồng ý` và `Từ chối` kích thước ngang nhau, không gây thao tác nhầm.
+* **Quy chuẩn giao diện:** nền trung tính, một màu nhấn xanh cho thao tác chính; dùng `Be Vietnam Pro` và `JetBrains Mono`. Menu chính nhóm theo công việc và lọc theo quyền hiện hành. Bảng lịch và cảnh báo mang thông tin chính; bộ lọc, sơ đồ và bảng tra cứu chi tiết chỉ mở khi cần. Giao diện dùng dữ liệu Live API, không tạo dữ liệu giả lập.
+* **Khu vực chung (`/login`, `/profile`):** đăng nhập, đổi mật khẩu và thông tin tài khoản; thông báo truy cập qua chuông trên thanh công cụ.
+* **Quản trị (`/admin`, `/admin?tab=matrix`):** quản lý tài khoản và ma trận quyền.
+* **Quản lý / Tổ trưởng:** Tổng quan (`/manager`) ưu tiên độ phủ tuần, suất thiếu và việc cần xử lý. Sơ đồ sản xuất, nhân sự theo tổ và lịch tổ nằm trong các mục có thể mở rộng; chọn hành động xem sơ đồ tự mở đúng khu vực chi tiết.
+* **Không gian Lịch làm việc:** một mục menu dẫn tới `/manager/scheduling`; các tab chung liên kết Lịch làm việc, Bản nháp & công bố (`/manager/drafts`, `/manager/drafts/{id}`) và Lịch sử (`/manager/versions`). Tab hiển thị theo quyền, giữ tham số tuần khi chuyển trang. Mặc định xem lịch tuần; lịch năm vẫn truy cập qua bộ chuyển chế độ. Bản nháp lọc theo tuần đã chọn. Xử lý tối ưu, xác nhận OT, so sánh thay đổi và công bố giữ nguyên kiểm tra nghiệp vụ ở Backend.
+* **Yêu cầu quản lý (`/manager/requests`):** nghỉ phép, đăng ký OT, điều chuyển và đổi ca chia theo tab; sự cố trong ca dùng `/manager/incidents`. Các đường dẫn cũ `/manager/schedule` và `/manager/leave` chỉ chuyển hướng tương thích; liên kết nội bộ dùng đường dẫn hiện hành.
+* **Nhân sự:** hồ sơ, tổ và năng lực tại `/manager/people`; chấm công tại `/manager/attendance`; lương tại `/manager/payroll`. Khả năng truy cập và phạm vi dữ liệu tiếp tục thực thi ở Backend.
+* **Nhân viên:** Lịch của tôi (`/employee`), Yêu cầu của tôi và Phiếu lương (`/employee/payslips`). Yêu cầu nhóm ba tab Nghỉ phép (`/employee/leave`), Tăng ca (`/employee/overtime`), Đổi & nhượng ca (`/employee/swaps`). Trên điện thoại giữ thanh điều hướng dưới, lịch hiển thị theo ngày; hai nút phản hồi OT rõ ràng và ngang nhau.
 
 ### Máy trạng thái (State Machines)
 
 * **Vòng đời phiên bản lịch (`schedule_versions.status`):**
   `DRAFT` $\rightarrow$ `PUBLISHED` $\rightarrow$ `SUPERSEDED` (khi có bản tái lập mới được công bố đè lên tuần đó) hoặc `ARCHIVED`.
+* **Đề xuất ngoại lệ:** bản nháp được trình Manager phải nêu lý do và phạm vi ảnh hưởng; Team Lead không được tự quyết định đề xuất đã chuyển cấp. Trạng thái `REVIEW` cũ được đọc để tương thích, không bắt Manager tự gửi duyệt trước công bố.
 * **Trạng thái sẵn sàng công bố (`schedule_versions.readiness` — tính động bởi Validator):**
   * `INVALID`: Còn thiếu định biên hoặc vi phạm quy tắc `BR01–BR07`.
   * `STALE`: Dữ liệu nguồn thay đổi sau thời điểm tạo/kiểm tra nháp.
@@ -502,13 +506,13 @@ Mọi phản hồi lỗi tuân theo cấu trúc chuẩn: `{"error": {"code": "ER
 
 Luồng nguồn dữ liệu chính duy nhất: **Lịch vận hành Năm theo Module $\rightarrow$ Kế hoạch Tháng theo Module $\rightarrow$ Lịch phân công Tuần có tên nhân viên $\rightarrow$ Phiên bản điều chỉnh phát sinh**. Trên sidebar chỉ có một mục **Lịch**; trang này hỗ trợ ba chế độ xem Năm / Tháng / Tuần. Lịch năm và tháng không hiển thị tên nhân viên; chỉ lịch tuần gắn người vào ca, vị trí và module. Tổng quan lịch năm ưu tiên ma trận module × 12 tháng (số ngày chạy, số ca dự kiến, ngày thiếu định biên, số lần điều chỉnh), sau đó chọn tháng/ngày để xem module vận hành hay nghỉ và định biên theo ca/vị trí lấy từ quy tắc năm. Lịch ngày dạng 12 × 31 là phần chi tiết có thể mở khi cần; chỉ lịch tuần đã công bố mới cho biết nhân viên cụ thể.
 
-**Bộ dữ liệu mô phỏng vận hành 2026:** Nạp bằng `backend/seed/load_baseline.py --year-2026`, cùng một cơ sở dữ liệu cho Manager, Shift Lead, Team Lead, HR và Employee. Dữ liệu phải có lịch năm đã duyệt, 12 kế hoạch tháng đã duyệt, định biên và ca tuần, phân công được bộ kiểm tra quy tắc chấp nhận rồi mới công bố. Nhân viên được gắn module và chỉ thấy ca của chính mình. Các tháng đã qua và những ca đã kết thúc trong tháng hiện tại có sự kiện chấm công gắn nhãn `DEMO_SEED` và bảng công đối soát từ phân công; ca tương lai hoặc đang diễn ra không bị tính vắng mặt trong kỳ công đang mở; dữ liệu này không đại diện cho GPS hoặc lần chấm công thực tế. Không tự tạo phiếu lương thực nhận hay thuế khi thiếu chính sách HR. Script phải giữ nguyên lịch đã công bố và dừng khi gặp bản nháp chưa giải quyết; không thay dữ liệu sản xuất bằng dữ liệu giả qua giao diện. Tuần đầu năm bắt đầu 29/12/2025, ba ngày của năm 2025 là ngày nghỉ trong mô phỏng và có kế hoạch tháng 12/2025 làm nguồn; tuần cuối bắt đầu 28/12/2026 dùng kế hoạch tháng 01/2027. Không ghi lùi thời gian công bố thật.
+**Bộ dữ liệu mô phỏng vận hành 2026:** Nạp bằng `backend/seed/load_baseline.py --year-2026`, cùng một cơ sở dữ liệu cho Manager, Team Lead, HR và Employee. Dữ liệu phải có lịch năm đã duyệt, 12 kế hoạch tháng đã duyệt, định biên và ca tuần, phân công được bộ kiểm tra quy tắc chấp nhận rồi mới công bố. Nhân viên được gắn module và chỉ thấy ca của chính mình. Các tháng đã qua và những ca đã kết thúc trong tháng hiện tại có sự kiện chấm công gắn nhãn `DEMO_SEED` và bảng công đối soát từ phân công; ca tương lai hoặc đang diễn ra không bị tính vắng mặt trong kỳ công đang mở; dữ liệu này không đại diện cho GPS hoặc lần chấm công thực tế. Không tự tạo phiếu lương thực nhận hay thuế khi thiếu chính sách HR. Script phải giữ nguyên lịch đã công bố và dừng khi gặp bản nháp chưa giải quyết; không thay dữ liệu sản xuất bằng dữ liệu giả qua giao diện. Tuần đầu năm bắt đầu 29/12/2025, ba ngày của năm 2025 là ngày nghỉ trong mô phỏng và có kế hoạch tháng 12/2025 làm nguồn; tuần cuối bắt đầu 28/12/2026 dùng kế hoạch tháng 01/2027. Không ghi lùi thời gian công bố thật.
 
-**Chuẩn bị năm kế tiếp:** Khoảng 01/11 của năm trước, Shift Lead chuẩn bị quy tắc vận hành và định biên theo module để Manager duyệt, công bố lịch năm; đến tháng 12 phải xem được lịch năm 2027 và kế hoạch tháng 01/2027 trên các màn có thẩm quyền. Lịch năm là khung vận hành, chưa phải lịch phân công cá nhân. Script chính thức có chế độ `--year-2027` để bổ sung lịch năm 2027 và tháng 01/2027 cho module đang hoạt động, giữ nguyên phiên bản đã có. Thời điểm thực tế chạy seed được lưu làm thời gian công bố, không ghi lùi về 01/11 nếu chưa công bố vào ngày đó. Lịch tuần 04/01/2027 chỉ hiển thị cho nhân viên khi được lập, duyệt và công bố riêng.
+**Chuẩn bị năm kế tiếp:** Khoảng 01/11 của năm trước, Team Lead chuẩn bị đề xuất quy tắc vận hành và định biên theo module để Manager duyệt, công bố lịch năm; đến tháng 12 phải xem được lịch năm 2027 và kế hoạch tháng 01/2027 trên các màn có thẩm quyền. Lịch năm là khung vận hành, chưa phải lịch phân công cá nhân. Script chính thức có chế độ `--year-2027` để bổ sung lịch năm 2027 và tháng 01/2027 cho module đang hoạt động, giữ nguyên phiên bản đã có. Thời điểm thực tế chạy seed được lưu làm thời gian công bố, không ghi lùi về 01/11 nếu chưa công bố vào ngày đó. Lịch tuần 04/01/2027 chỉ hiển thị cho nhân viên khi được lập, duyệt và công bố riêng.
 
 * **Thẩm quyền Lập lịch 2 tầng (v7.0):**
-  * `MANAGER` quản trị & công bố Lịch Năm (`ACTIVE`), sinh ca tuần, chạy tối ưu, duyệt đăng ký OT, duyệt đổi ca `BR13` và công bố Lịch Tuần (`PUBLISHED`).
-  * `TEAM_LEAD` theo dõi lịch tổ (`teams.lead_user_id`), tạo đề xuất điều chuyển hỗ trợ (`transfer_proposals`) và xác nhận hiện diện chấm công trong tổ.
+  * `MANAGER` quản trị và ban hành Lịch Năm (`ACTIVE`), xem tình hình toàn bộ phận và quyết định đề xuất vượt thẩm quyền theo §2.6; có quyền can thiệp lịch tuần khi cần.
+  * `TEAM_LEAD` nhận cả nhiệm vụ điều phối ca và tổ: chuẩn bị lịch tuần, điều chỉnh nhân sự và công bố trong phạm vi/thẩm quyền; khi không giải quyết được thì đề xuất Manager. Phạm vi chấm công vẫn là tổ phụ trách. Quyền mới chỉ được kích hoạt sau khi hoàn tất chốt RLS nêu tại §2.6.
 * **Quy trình công bố Lịch Năm (`annual_operating_plans`) & Kế hoạch Tháng (`monthly_workforce_plans`):**
   * Vòng đời chuẩn: `DRAFT` $\rightarrow$ `REVIEW` $\rightarrow$ `ACTIVE` $\rightarrow$ `SUPERSEDED` / `ARCHIVED`.
   * **Kiểm tra trước công bố (Pre-publish Validation):**

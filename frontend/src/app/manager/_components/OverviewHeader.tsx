@@ -45,6 +45,10 @@ export function OverviewHeader({
         </div>
       </div>
       <div className="page-actions">
+        <WeekNavigator weekStart={weekStart} onChange={onWeekChange} />
+        <details className="schedule-generation">
+          <summary className="btn btn--secondary btn--sm">Chọn tuần</summary>
+          <div className="schedule-generation__body">
         <select
           className="select tabular"
           style={{ width: "auto", minHeight: 36, padding: "4px 28px 4px 10px", fontSize: 13 }}
@@ -71,7 +75,8 @@ export function OverviewHeader({
             </option>
           ))}
         </select>
-        <WeekNavigator weekStart={weekStart} onChange={onWeekChange} />
+          </div>
+        </details>
         <button
           type="button"
           className="btn btn--secondary btn--sm"

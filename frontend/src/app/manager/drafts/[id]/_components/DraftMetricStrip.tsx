@@ -1,7 +1,6 @@
 "use client";
 
 import { AlertTriangle, Send } from "lucide-react";
-import { fmtSeconds } from "@/lib/format";
 import { fmtDateTime } from "@/lib/time";
 import type { Draft, ValidateResult } from "@/lib/types";
 import { Badge } from "@/components/ui";
@@ -38,6 +37,8 @@ export function DraftMetricStrip({
   onSendConsents,
   onReload,
 }: DraftMetricStripProps) {
+  const affectedPeople = new Set(draft.changes.flatMap((change) => [change.before?.employee_id, change.after?.employee_id]).filter(Boolean)).size;
+  const affectedShifts = new Set(draft.changes.flatMap((change) => [change.before?.requirement_id.split(":")[0], change.after?.requirement_id.split(":")[0]]).filter(Boolean)).size;
   return (
     <>
       {draft.stale && (
@@ -126,32 +127,30 @@ export function DraftMetricStrip({
         </div>
 
         <div className="metric-cell">
-          <span className="metric-label">Trạng thái bộ giải</span>
+          <span className="metric-label">Phương án xếp lịch</span>
           <div style={{ marginTop: 2 }}>
             {optimizing ? (
-              <Badge tone="accent">Đang tính toán...</Badge>
+              <Badge tone="accent">Đang xếp lịch…</Badge>
             ) : draft.solver ? (
               <Badge tone={SOLVER_BADGE[draft.solver.solver_status]?.tone ?? "neutral"}>
-                {SOLVER_BADGE[draft.solver.solver_status]?.label ?? draft.solver.solver_status}
+                {SOLVER_BADGE[draft.solver.solver_status]?.label ?? "Cần kiểm tra phương án"}
               </Badge>
             ) : (
-              <Badge tone="neutral">Chưa chạy tối ưu</Badge>
+              <Badge tone="neutral">Chưa có phương án</Badge>
             )}
           </div>
           <span className="metric-meta tabular">
             {draft.solver
-              ? `Thời gian chạy ${fmtSeconds(draft.solver.elapsed_ms)}`
-              : "Nhấn Chạy tối ưu để tìm phương án"}
+              ? "Rà soát phân công trước khi áp dụng"
+              : "Chọn Tự động xếp lịch để bắt đầu"}
           </span>
         </div>
 
         <div className="metric-cell">
-          <span className="metric-label">Thay đổi so với lịch gốc</span>
-          <span className="metric-value">{draft.changes.length}</span>
+          <span className="metric-label">Nhân viên đổi lịch</span>
+          <span className="metric-value">{affectedPeople}</span>
           <span className="metric-meta">
-            {draft.solver?.objective_metrics
-              ? `Phút-người thiếu: ${draft.solver.objective_metrics.shortage_person_minutes} · Đáp ứng nguyện vọng: ${draft.solver.objective_metrics.preferences_satisfied}`
-              : "So sánh với phiên bản đang công bố"}
+            {affectedShifts} ca bị ảnh hưởng · Xem tab Đối chiếu
           </span>
         </div>
       </section>

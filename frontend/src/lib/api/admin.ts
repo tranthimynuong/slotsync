@@ -262,17 +262,9 @@ export const adminApi = {
           key: "schedule.draft",
           module: "scheduling",
           module_label: "Lập lịch & Công bố",
-          label: "Chạy tối ưu CP-SAT/Greedy & chỉnh sửa nháp",
+          label: "Tự động xếp lịch và chỉnh sửa nháp",
           description: "Tạo job tối ưu lập/tái lập lịch, chia ca 4h+4h, chỉnh tay có Optimistic Locking.",
           endpoints: ["POST /api/v1/optimization-runs", "PATCH /api/v1/schedules/{id}/assignments"],
-        },
-        {
-          key: "schedule.review",
-          module: "scheduling",
-          module_label: "Lập lịch & Công bố",
-          label: "Gửi duyệt bản nháp lịch tuần (DRAFT → REVIEW)",
-          description: "Chuyển bản nháp tuần sang trạng thái chờ Quản lý rà soát và công bố.",
-          endpoints: ["POST /api/v1/schedules/{id}/review"],
         },
         {
           key: "schedule.publish",

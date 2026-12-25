@@ -178,7 +178,7 @@ export function ShiftDetailDrawer({
                         {fmtRange(l.starts_at, l.ends_at)} · {l.reason}
                       </div>
                     </div>
-                    <Link href={`/manager/leave?id=${l.id}`} className="btn btn--secondary btn--sm">
+                    <Link href={`/manager/requests?tab=leave&id=${l.id}`} className="btn btn--secondary btn--sm">
                       Mở đơn
                     </Link>
                   </div>

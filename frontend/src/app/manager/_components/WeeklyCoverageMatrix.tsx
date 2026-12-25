@@ -26,9 +26,9 @@ export function WeeklyCoverageMatrix({
       <div className="panel-head">
         <div>
           <h2 className="panel-title">Độ phủ nhân sự trong tuần</h2>
-          <p className="panel-sub">Ca sáng, chiều, đêm (8h) · Nhấn vào ô để xem sơ đồ tương ứng.</p>
+          <p className="panel-sub">Chọn ca để cập nhật khu vực và nhân sự bên dưới</p>
         </div>
-        <Link href={`/manager/schedule?week=${weekStart}`} className="btn btn--secondary btn--sm">
+        <Link href={`/manager/scheduling?view=week&week=${weekStart}`} className="btn btn--secondary btn--sm">
           Mở lịch phân công <ArrowRight size={14} />
         </Link>
       </div>

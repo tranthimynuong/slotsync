@@ -137,7 +137,7 @@ export function ZoneDetailPanel({
           </p>
         )}
       </div>
-      <Link className="btn btn--primary" href={`/manager/schedule?week=${weekStart}`}>
+      <Link className="btn btn--primary" href={`/manager/scheduling?view=week&week=${weekStart}`}>
         Mở lịch phân công <ArrowRight size={16} />
       </Link>
       {canDraft && (

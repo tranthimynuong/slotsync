@@ -31,14 +31,18 @@ export function WeeklyScheduleView({
     <>
       <div className="page-head">
         <div>
-          <div className="page-eyebrow">Lịch phân công 7 ngày</div>
           <h1 className="page-title">Lịch tuần</h1>
+          <p className="page-sub">Theo dõi phân công, xử lý thiếu người và chuẩn bị công bố</p>
         </div>
         <div className="page-actions">
           <WeekNavigator weekStart={vm.weekStart} onChange={vm.setWeekStart} />
           {canGenerateWeek && (
-            <>
+            <details className="schedule-generation no-print">
+              <summary className="btn btn--secondary btn--sm">Sinh ca từ kế hoạch</summary>
+              <div className="schedule-generation__body">
+              <label className="field-label" htmlFor="schedule-module">Module kế hoạch</label>
               <select
+                id="schedule-module"
                 className="select"
                 style={{ width: "auto", minWidth: 164, minHeight: 32, padding: "4px 32px 4px 12px", fontSize: 12.5 }}
                 aria-label="Module lập lịch"
@@ -60,7 +64,8 @@ export function WeeklyScheduleView({
               >
                 Sinh lịch từ tháng
               </button>
-            </>
+              </div>
+            </details>
           )}
           {canDraft &&
             (vm.activeDraft ? (

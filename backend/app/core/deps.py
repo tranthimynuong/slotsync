@@ -34,7 +34,6 @@ ROLE_PERMISSIONS: dict[UserRole, tuple[str, ...]] = {
         "planning.publish",
         "schedule.read",
         "schedule.draft",
-        "schedule.review",
         "schedule.publish",
         "leave.read",
         "leave.decide",

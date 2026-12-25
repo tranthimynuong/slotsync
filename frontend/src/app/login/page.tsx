@@ -45,8 +45,7 @@ export default function LoginPage() {
     if (submitting) return;
     setError(null); clearExpired(); setSubmitting(true);
     try {
-      const me = await login(email.trim(), password);
-      router.replace(defaultRouteForUser(me));
+      await login(email.trim(), password);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Không thể đăng nhập. Vui lòng thử lại.");
     } finally { setSubmitting(false); }
@@ -54,19 +53,18 @@ export default function LoginPage() {
 
   return (
     <main className={styles.page}>
-      <section className={styles.glassCard} aria-label="Biểu mẫu đăng nhập">
+      <section className={styles.card} aria-label="Biểu mẫu đăng nhập">
         <header className={styles.brand}>
           <BrandLogo size={38} />
           <div>
             <strong>SlotSync</strong>
-            <span>Factory Control Center</span>
+            <span>Điều phối ca làm việc</span>
           </div>
         </header>
 
         <div className={styles.formContent}>
-          <span className={styles.eyebrow}><span /> KHÔNG GIAN LÀM VIỆC</span>
-          <h1>Chào mừng<br />trở lại.</h1>
-          <p className={styles.intro}>Đăng nhập để quản lý lịch làm việc và kết nối với đội ngũ của bạn.</p>
+          <h1>Đăng nhập</h1>
+          <p className={styles.intro}>Xem lịch làm việc và xử lý công việc của bạn.</p>
 
           {(error || expiredMessage) && (
             <div className={`banner ${error ? "banner--danger" : "banner--warn"} ${styles.alert}`} role="alert">
@@ -153,10 +151,6 @@ export default function LoginPage() {
         </footer>
       </section>
 
-      <aside className={styles.heroHeadline} aria-label="Thông điệp SlotSync">
-        <h2>Mỗi ca làm việc.<br />Một nhịp vận hành.</h2>
-        <p>Điều phối nhân sự thông minh cho nhà máy Việt.</p>
-      </aside>
     </main>
   );
 }

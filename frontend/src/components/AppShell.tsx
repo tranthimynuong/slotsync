@@ -6,25 +6,19 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   Bell,
-  Building2,
   Calendar,
   CalendarCheck,
   CalendarClock,
   ChevronRight,
   FileCheck2,
-  GitBranch,
-  History,
-  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageCircle,
   PanelLeftClose,
-  RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
-  Sliders,
-  Sparkles,
   User,
   Users,
   X,
@@ -50,6 +44,7 @@ import { CORE_ROLES, type CoreRole } from "@/lib/types";
 interface NavItem {
   href: string;
   label: string;
+  shortLabel?: string;
   icon: React.ReactNode;
   badge?: number;
   permission?: string;
@@ -225,9 +220,8 @@ function AppShellContent({
   const normalizedCoreRole: CoreRole | undefined = user
     ? (CORE_ROLES as readonly string[]).includes(user.role)
       ? (user.role as CoreRole)
-      : "manager"
+      : "team_lead"
     : undefined;
-  const isDeptManager = normalizedCoreRole === "manager";
   const managerGroups: NavGroup[] = [
     {
       label: "",
@@ -238,12 +232,11 @@ function AppShellContent({
     {
       label: "Điều hành",
       items: [
-        { href: "/manager/scheduling", label: isDeptManager ? "Lịch kế hoạch" : "Lịch tuần", icon: <Calendar size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "hr"] },
+        { href: "/manager/scheduling", label: "Lịch làm việc", shortLabel: "Lịch", icon: <Calendar size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "hr"] },
         { href: "/manager/people", label: user?.role === "team_lead" ? "Nhân sự tổ tôi" : "Nhân sự & tổ", icon: <Users size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "manager"] },
-        { href: "/manager/requests", label: user?.role === "team_lead" ? "Đề xuất điều chuyển" : "Yêu cầu & phê duyệt", icon: <CalendarClock size={16} strokeWidth={1.75} />, badge: pendingRequests || undefined, excludeRoles: ["admin", "hr"] },
-        { href: "/manager/incidents", label: "Sự cố trong ca", icon: <ShieldAlert size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "hr"] },
-        { href: "/manager/drafts", label: "Duyệt & công bố", icon: <Layers size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "hr", "team_lead"] },
-        { href: "/manager/attendance", label: user?.role === "team_lead" ? "Xác nhận chấm công" : "Chấm công & bảng công", icon: <CalendarCheck size={16} strokeWidth={1.75} />, excludeRoles: ["admin"] },
+        { href: "/manager/requests", label: user?.role === "team_lead" ? "Đề xuất điều chuyển" : "Yêu cầu", shortLabel: "Yêu cầu", icon: <CalendarClock size={16} strokeWidth={1.75} />, badge: pendingRequests || undefined, excludeRoles: ["admin", "hr"] },
+        { href: "/manager/incidents", label: "Sự cố trong ca", shortLabel: "Sự cố", icon: <ShieldAlert size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "hr"] },
+        { href: "/manager/attendance", label: user?.role === "team_lead" ? "Xác nhận chấm công" : "Chấm công", shortLabel: "Chấm công", icon: <CalendarCheck size={16} strokeWidth={1.75} />, excludeRoles: ["admin"] },
         { href: "/manager/payroll", label: "Bảng lương tháng", icon: <FileCheck2 size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "manager", "team_lead"] },
       ],
     },
@@ -251,7 +244,6 @@ function AppShellContent({
       label: "Theo dõi",
       items: [
         { href: role === "admin" ? "/admin/notifications" : "/manager/notifications", label: hasPermission(user, "audit.read") ? "Thông báo & Nhật ký" : "Thông báo", icon: <Bell size={16} strokeWidth={1.75} />, badge: unread || undefined },
-        { href: "/manager/versions", label: "Phiên bản lịch", icon: <GitBranch size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "hr", "team_lead"] },
       ],
     },
   ];
@@ -261,19 +253,8 @@ function AppShellContent({
       label: "Cổng nhân viên",
       items: [
         { href: "/employee", label: "Lịch của tôi", icon: <Calendar size={16} strokeWidth={1.75} /> },
-        { href: "/employee/leave", label: "Đơn nghỉ của tôi", icon: <CalendarClock size={16} strokeWidth={1.75} /> },
-        {
-          href: "/employee/overtime",
-          label: "Đăng ký tăng ca",
-          icon: <FileCheck2 size={16} strokeWidth={1.75} />,
-          badge: pendingConsents || undefined,
-        },
-        {
-          href: "/employee/swaps",
-          label: "Đổi ca / Nhượng ca",
-          icon: <RefreshCw size={16} strokeWidth={1.75} />,
-        },
-        { href: "/employee/payslips", label: "Phiếu lương của tôi", icon: <FileCheck2 size={16} strokeWidth={1.75} /> },
+        { href: "/employee/leave", label: "Yêu cầu của tôi", shortLabel: "Yêu cầu", icon: <CalendarClock size={16} strokeWidth={1.75} />, badge: pendingConsents || undefined },
+        { href: "/employee/payslips", label: "Phiếu lương", icon: <FileCheck2 size={16} strokeWidth={1.75} /> },
       ],
     },
     {
@@ -315,6 +296,8 @@ function AppShellContent({
 
   const isActive = (href: string) => {
     const cleanHref = href.split("?")[0];
+    if (cleanHref === "/manager/scheduling" && /^\/manager\/(drafts|versions)(\/|$)/.test(pathname)) return true;
+    if (cleanHref === "/employee/leave" && ["/employee/leave", "/employee/overtime", "/employee/swaps"].includes(pathname)) return true;
     if (cleanHref === "/manager/scheduling" && ["/manager/annual", "/manager/monthly", "/manager/schedule"].includes(pathname)) return true;
     if (cleanHref === "/manager/requests" && pathname === "/manager/leave") return true;
     if (href.includes("?")) return pathname === cleanHref && searchParams.get("tab") === "matrix";
@@ -334,13 +317,17 @@ function AppShellContent({
   const activeNavItem = flatNavItems.find((it) => isActive(it.href));
   const currentPageLabel = (() => {
     if (pathname.startsWith("/manager/drafts/")) return "Chi tiết phương án lịch";
+    if (pathname === "/manager/drafts") return "Bản nháp & công bố";
+    if (pathname === "/manager/versions") return "Lịch sử lịch làm việc";
+    if (pathname === "/employee/overtime") return "Tăng ca";
+    if (pathname === "/employee/swaps") return "Đổi & nhượng ca";
     if (pathname === "/employee/preferences") return "Nguyện vọng ca";
     if (pathname === "/profile") return "Hồ sơ cá nhân";
     if (pathname === "/privacy") return "Chính sách dữ liệu";
     return activeNavItem?.label ?? roleLabel;
   })();
   const nestedBackHref = pathname.startsWith("/manager/drafts/")
-    ? "/manager/drafts"
+    ? `/manager/drafts${searchParams.get("week") ? `?week=${encodeURIComponent(searchParams.get("week")!)}` : ""}`
     : pathname === "/employee/preferences"
       ? "/employee"
       : null;
@@ -362,7 +349,7 @@ function AppShellContent({
       label: "Mở Trợ lý AI vận hành",
       group: "Thao tác nhanh",
       hint: "AI Copilot",
-      icon: <Sparkles size={16} strokeWidth={1.75} />,
+      icon: <MessageCircle size={16} strokeWidth={1.75} />,
       onSelect: () => setAiOpen(true),
     },
     {
@@ -515,7 +502,6 @@ function AppShellContent({
               </Link>
             )}
             <nav className="topbar-status" aria-label="Vị trí hiện tại">
-              <span className="status-dot" style={{ background: "var(--ok-bright)" }} />
               <span className="topbar-status__system">{roleLabel}</span>
               <ChevronRight size={13} className="topbar-status__sep" style={{ color: "var(--text-4)", flexShrink: 0 }} />
               <span className="topbar-status__role">{currentPageLabel}</span>
@@ -564,7 +550,7 @@ function AppShellContent({
               onClick={() => setAiOpen(true)}
               aria-label="Mở Trợ lý AI"
             >
-              <Sparkles size={15} strokeWidth={1.75} /> <span className="hide-sm">Trợ lý AI</span>
+              <MessageCircle size={15} strokeWidth={1.75} /> <span className="hide-sm">Trợ lý</span>
             </button>
             <Link
               href={notifHref}
@@ -607,9 +593,10 @@ function AppShellContent({
                 href={it.href}
                 className={`mobile-bottom-nav__item ${active ? "active" : ""}`}
                 aria-current={active ? "page" : undefined}
+                aria-label={it.label}
               >
                 {it.icon}
-                <span>{it.label}</span>
+                <span>{it.shortLabel ?? it.label}</span>
                 {it.badge !== undefined && it.badge > 0 && (
                   <span className="mobile-bottom-nav__badge tabular">{it.badge > 99 ? "99+" : it.badge}</span>
                 )}
@@ -642,8 +629,8 @@ function AppShellContent({
         .topbar-status {
           display: flex;
           align-items: center;
-          gap: 7px;
-          font-size: 13px;
+          gap: 8px;
+          font-size: 12px;
           color: var(--text-2);
           min-width: 0;
           white-space: nowrap;
@@ -660,15 +647,14 @@ function AppShellContent({
           gap: 6px;
           min-height: 34px;
           padding: 0 8px 0 10px;
-          border-radius: var(--r-pill);
+          border-radius: var(--r-chip);
           background: var(--surface);
           border: 1px solid var(--hairline-strong);
         }
         .demo-switcher__tag {
           font-size: 10.5px;
-          font-weight: 700;
-          letter-spacing: 0.04em;
-          text-transform: uppercase;
+          font-weight: 500;
+          letter-spacing: 0;
           color: var(--primary);
           flex-shrink: 0;
         }
@@ -693,8 +679,8 @@ function AppShellContent({
           .topbar-status {
             display: none;
           }
-          .demo-switcher__select {
-            max-width: 120px;
+          .demo-switcher {
+            display: none;
           }
         }
       `}</style>

@@ -15,11 +15,23 @@ function DraftsListContent() {
   const params = useSearchParams();
   const { toast } = useAuth();
   const [weekStart, setWeekStart] = useState(() => params.get("week") || addDays(weekStartOf(new Date()), 7));
-  const [algorithm, setAlgorithm] = useState<"CP_SAT" | "GREEDY">("CP_SAT");
   const [items, setItems] = useState<DraftSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const visibleItems = items.filter((item) => item.week_start === weekStart);
+
+  useEffect(() => {
+    const nextWeek = params.get("week");
+    if (nextWeek) setWeekStart(nextWeek);
+  }, [params]);
+
+  const changeWeek = (nextWeek: string) => {
+    setWeekStart(nextWeek);
+    const next = new URLSearchParams(params.toString());
+    next.set("week", nextWeek);
+    router.replace(`/manager/drafts?${next.toString()}`, { scroll: false });
+  };
 
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
@@ -78,13 +90,13 @@ function DraftsListContent() {
     if (busy) return;
     setBusy(true);
     try {
-      const d = await api.createDraft(weekStart, null, algorithm);
+      const d = await api.createDraft(weekStart, null);
       if (!mountedRef.current) return;
       toast(
-        `Đã tạo bản nháp (${algorithm === "GREEDY" ? "Greedy" : "CP-SAT"}) cho tuần ${weekLabel(weekStart)}`,
+        `Đã xếp lịch nháp cho tuần ${weekLabel(weekStart)}`,
         "success",
       );
-      router.push(`/manager/drafts/${d.id}`);
+      router.push(`/manager/drafts/${d.id}?week=${weekStart}`);
     } catch (e) {
       if (!mountedRef.current) return;
       toast(e instanceof ApiError ? e.message : (e as Error).message, "error");
@@ -97,21 +109,11 @@ function DraftsListContent() {
     <>
       <div className="page-head">
         <div>
-          <div className="page-eyebrow">Lập lịch & Tái lập lịch</div>
-          <h1 className="page-title">Danh sách bản nháp</h1>
+          <h1 className="page-title">Bản nháp & công bố</h1>
+          <p className="page-sub">Kiểm tra phương án, xác nhận tăng ca và công bố lịch</p>
         </div>
         <div className="page-actions">
-          <WeekNavigator weekStart={weekStart} onChange={setWeekStart} />
-          <select
-            className="select"
-            aria-label="Thuật toán tối ưu"
-            style={{ width: "auto", minWidth: 115 }}
-            value={algorithm}
-            onChange={(e) => setAlgorithm(e.target.value as "CP_SAT" | "GREEDY")}
-          >
-            <option value="CP_SAT">CP-SAT</option>
-            <option value="GREEDY">Greedy</option>
-          </select>
+          <WeekNavigator weekStart={weekStart} onChange={changeWeek} />
           <button type="button" className="btn btn--primary" disabled={busy} onClick={handleCreate}>
             <Plus size={15} /> Tạo bản nháp mới
           </button>
@@ -122,16 +124,16 @@ function DraftsListContent() {
 
       {loading ? (
         <LoadingPanel rows={4} />
-      ) : items.length === 0 ? (
+      ) : visibleItems.length === 0 ? (
         <EmptyPanel
-          title="Chưa có bản nháp nào đang mở"
+          title="Tuần này chưa có bản nháp đang mở"
           description="Tạo bản nháp cho tuần đã chọn hoặc mở một đơn nghỉ trùng lịch để tạo phương án thay thế."
           action={
             <div style={{ display: "flex", gap: 8 }}>
               <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={handleCreate}>
                 <Sparkles size={14} /> Tạo bản nháp tuần {weekLabel(weekStart)}
               </button>
-              <Link href="/manager/leave" className="btn btn--secondary btn--sm">
+              <Link href="/manager/requests?tab=leave" className="btn btn--secondary btn--sm">
                 Mở đơn nghỉ
               </Link>
             </div>
@@ -140,9 +142,9 @@ function DraftsListContent() {
       ) : (
         <section className="panel">
           <div className="panel-head">
-            <h2 className="panel-title">Bản nháp đang mở ({items.length})</h2>
+            <h2 className="panel-title">Bản nháp tuần {weekLabel(weekStart)} ({visibleItems.length})</h2>
           </div>
-          {items.map((d) => (
+          {visibleItems.map((d) => (
             <div key={d.id} className="panel-row">
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -150,14 +152,14 @@ function DraftsListContent() {
                   <span className="mono" style={{ fontSize: 12.5, color: "var(--text-3)" }}>
                     {d.id} · rev {d.revision}
                   </span>
-                  {d.status === "REVIEW" && <Badge tone="accent">Chờ duyệt</Badge>}
+                  {d.status === "REVIEW" && <Badge tone="warn">Cần Quản lý quyết định</Badge>}
                   {d.stale && <Badge tone="danger">Dữ liệu cũ</Badge>}
                   {!d.stale && d.shortage_count > 0 && <Badge tone="danger">Thiếu {d.shortage_count} đoạn</Badge>}
                   {!d.stale && d.shortage_count === 0 && d.pending_consents > 0 && (
                     <Badge tone="warn">Chờ {d.pending_consents} xác nhận OT</Badge>
                   )}
                   {!d.stale && d.shortage_count === 0 && d.pending_consents === 0 && d.solver_status && (
-                    <Badge tone="ok">{d.solver_status}</Badge>
+                    <Badge tone="ok">Đã có phương án</Badge>
                   )}
                 </div>
                 <div style={{ fontSize: 12.5, color: "var(--text-2)", marginTop: 3 }}>
@@ -165,7 +167,7 @@ function DraftsListContent() {
                   {fmtDateTime(d.updated_at)}
                 </div>
               </div>
-              <Link href={`/manager/drafts/${d.id}`} className="btn btn--primary btn--sm">
+              <Link href={`/manager/drafts/${d.id}?week=${d.week_start}`} className="btn btn--secondary btn--sm">
                 Mở bản nháp <ArrowRight size={14} />
               </Link>
             </div>

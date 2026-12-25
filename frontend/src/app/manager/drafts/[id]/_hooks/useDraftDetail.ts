@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { fmtSeconds } from "@/lib/format";
 import type {
   Assignment,
   Candidate,
@@ -41,7 +40,6 @@ export function useDraftDetail(id: string) {
   const [rejectedCandidates, setRejectedCandidates] = useState<{ employee_id: string; reasons: string[] }[]>([]);
 
   const [view, setView] = useState<DraftViewTab>("assignments");
-  const [algorithm, setAlgorithm] = useState<"CP_SAT" | "GREEDY">("CP_SAT");
   const [onlyChangedOrShort, setOnlyChangedOrShort] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -175,7 +173,7 @@ export function useDraftDetail(id: string) {
     setOptimizing(true);
     setPublishBlock(null);
     try {
-      const res = await api.optimizeDraft(draft.id, draft.revision, algorithm);
+      const res = await api.optimizeDraft(draft.id, draft.revision);
       if (!mountedRef.current) return;
       if (res.draft) {
         setDraft(res.draft);
@@ -185,7 +183,7 @@ export function useDraftDetail(id: string) {
       }
       setRejectedCandidates(res.rejected_candidates ?? []);
       toast(
-        `Tối ưu (${algorithm === "GREEDY" ? "Greedy" : "CP-SAT"}) hoàn tất: ${res.solver_status} (${fmtSeconds(res.elapsed_ms)})`,
+        "Đã cập nhật phương án xếp lịch. Kiểm tra ca thiếu người và xác nhận tăng ca trước khi công bố.",
         "success",
       );
     } catch (e) {
@@ -195,28 +193,6 @@ export function useDraftDetail(id: string) {
       toast(msg, "error");
     } finally {
       if (mountedRef.current) setOptimizing(false);
-    }
-  }, [draft, busy, optimizing, algorithm, toast]);
-
-  const handleSubmitReview = useCallback(async () => {
-    if (!draft || busy || optimizing) return;
-    setBusy(true);
-    setPublishBlock(null);
-    try {
-      const updated = await api.submitDraftReview(draft.id, draft.revision);
-      if (!mountedRef.current) return;
-      setDraft(updated);
-      const v = await api.validateDraft(updated.id, updated.revision);
-      if (!mountedRef.current) return;
-      setValidation(v);
-      toast("Đã chuyển bản nháp sang trạng thái Chờ duyệt (REVIEW) để Quản lý rà soát và công bố.", "success");
-    } catch (e) {
-      if (!mountedRef.current) return;
-      const msg = e instanceof ApiError ? e.message : (e as Error).message;
-      setPublishBlock({ code: e instanceof ApiError ? e.code : "ERROR", message: msg });
-      toast(msg, "error");
-    } finally {
-      if (mountedRef.current) setBusy(false);
     }
   }, [draft, busy, optimizing, toast]);
 
@@ -428,8 +404,6 @@ export function useDraftDetail(id: string) {
     rejectedCandidates,
     view,
     setView,
-    algorithm,
-    setAlgorithm,
     onlyChangedOrShort,
     setOnlyChangedOrShort,
     loading,
@@ -452,7 +426,6 @@ export function useDraftDetail(id: string) {
     relevantReqs,
     load,
     handleOptimize,
-    handleSubmitReview,
     handleValidate,
     handleSendConsents,
     handlePublish,

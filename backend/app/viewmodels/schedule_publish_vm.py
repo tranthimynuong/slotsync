@@ -2,10 +2,11 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.deps import RequestMeta
-from app.core.errors import BusinessRuleError, ConflictError, NotFoundError
+from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
 from app.core.time import now_utc
 from app.models.enums import (
     AuditScope,
@@ -14,6 +15,7 @@ from app.models.enums import (
     OTLedgerStatus,
     ScheduleReadiness,
     ScheduleStatus,
+    UserRole,
 )
 from app.models.identity import User
 from app.models.operations import AuditLog, Notification, OvertimeLedger
@@ -54,6 +56,8 @@ class SchedulePublishViewModel:
         payload: SchedulePublishRequest,
         meta: RequestMeta,
     ) -> ScheduleVersion:
+        if actor.role != UserRole.TEAM_LEAD:
+            raise ForbiddenError("Quản lý quyết định và công bố trực tiếp, không gửi duyệt cho chính mình.")
         db = self._attr("db")
         sched_repo = self._attr("sched_repo")
         ops_repo = self._attr("ops_repo")
@@ -162,8 +166,15 @@ class SchedulePublishViewModel:
                 raise NotFoundError(f"Không tìm thấy phiên bản lịch {vid}.")
             if ver.revision != expected_rev:
                 raise ConflictError("Bản nháp đã bị thay đổi đồng thời (409 Conflict).")
-            if ver.status != ScheduleStatus.REVIEW:
-                raise BusinessRuleError("BR08", f"Phiên bản lịch {vid} không ở trạng thái REVIEW.")
+            if ver.status not in (ScheduleStatus.DRAFT, ScheduleStatus.REVIEW):
+                raise BusinessRuleError("BR08", "Chỉ công bố bản nháp chưa được công bố.")
+            if actor.role == UserRole.TEAM_LEAD:
+                if ver.status == ScheduleStatus.REVIEW or leave_request_id is not None:
+                    raise ForbiddenError("Đề xuất đã chuyển cấp hoặc gắn duyệt đơn nghỉ cần Quản lý quyết định.")
+                if db.scalar(text("SELECT slotsync.can_write_week(:week)"), {"week": ver.week_start}) is not True:
+                    raise ForbiddenError("Không thể công bố lịch ngoài phạm vi điều phối.")
+            elif actor.role != UserRole.MANAGER:
+                raise ForbiddenError("Vai trò hiện tại không được công bố lịch.")
             versions.append(ver)
         if len({ver.week_start for ver in versions}) != len(versions):
             raise BusinessRuleError("BR10", "Chỉ được công bố một phiên bản cho mỗi tuần.")
@@ -280,46 +291,12 @@ class SchedulePublishViewModel:
         meta: RequestMeta,
     ) -> list[ScheduleVersion]:
         sched_repo = self._attr("sched_repo")
-        ops_repo = self._attr("ops_repo")
-        builder = ScheduleSnapshotBuilder(self._attr("db"), owner=self._owner)
-        build_ver_fn = (
-            self._owner._build_version_snapshot
-            if self._owner is not None and hasattr(self._owner, "_build_version_snapshot")
-            else builder.build_version_snapshot
-        )
-        validate_fn = (
-            self._owner._validate_version_internal
-            if self._owner is not None and hasattr(self._owner, "_validate_version_internal")
-            else builder.validate_version_internal
-        )
-
         items = []
         covered = set()
         for vid in sorted(version_ids):
             ver = sched_repo.get_schedule_version(vid, for_update=True)
             if ver is None:
                 raise NotFoundError("Không tìm thấy bản nháp thay thế.")
-            if ver.status == ScheduleStatus.DRAFT:
-                snapshot, _, current_fp = build_ver_fn(ver)
-                validation = validate_fn(ver, snapshot, current_fp)
-                if validation.readiness != ScheduleReadiness.READY:
-                    raise BusinessRuleError("BR08", "Bản nháp thay thế chưa sẵn sàng để công bố.")
-                ver.status = ScheduleStatus.REVIEW
-                ver.revision += 1
-                ops_repo.add_audit_log(
-                    AuditLog(
-                        actor_user_id=actor.id,
-                        audit_scope=AuditScope.SCHEDULING,
-                        action="SCHEDULE_SUBMITTED_FOR_REVIEW",
-                        entity_type="schedule_version",
-                        entity_id=ver.id,
-                        before_state={"status": ScheduleStatus.DRAFT.value},
-                        after_state={"status": ScheduleStatus.REVIEW.value},
-                        request_id=meta.request_id,
-                        ip_address=meta.ip_address,
-                        user_agent=meta.user_agent,
-                    )
-                )
             items.append((ver.id, ver.revision))
             covered.add(ver.week_start)
         if not set(required_weeks).issubset(covered):

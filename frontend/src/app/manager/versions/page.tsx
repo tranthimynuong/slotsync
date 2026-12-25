@@ -69,8 +69,8 @@ export default function VersionsHistoryPage() {
     <>
       <div className="page-head">
         <div>
-          <div className="page-eyebrow">Theo dõi &amp; lịch sử</div>
-          <h1 className="page-title">Lịch sử phiên bản &amp; Nhật ký công bố</h1>
+          <h1 className="page-title">Lịch sử lịch làm việc</h1>
+          <p className="page-sub">Tra cứu phiên bản và các lần công bố lịch</p>
         </div>
       </div>
 

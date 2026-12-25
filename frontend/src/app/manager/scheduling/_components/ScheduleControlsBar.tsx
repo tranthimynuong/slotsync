@@ -1,6 +1,6 @@
 "use client";
 
-import { Search } from "lucide-react";
+import { Search, SlidersHorizontal } from "lucide-react";
 import type { Position, ScheduleWeek, Team } from "@/lib/types";
 import type { ShiftKindCode } from "@/lib/time";
 import { Segmented } from "@/components/ui";
@@ -46,15 +46,12 @@ export function ScheduleControlsBar({
   positions,
 }: ScheduleControlsBarProps) {
   return (
-    <div
-      className="panel-body"
-      style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}
-    >
+    <div className="schedule-controls">
+      <div className="schedule-controls__row">
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
         <Segmented
           value={mode}
           onChange={onModeChange}
-          dark
           options={[
             {
               value: "published",
@@ -92,7 +89,7 @@ export function ScheduleControlsBar({
             { value: "grid", label: "Lưới ca" },
           ]}
         />
-        <div style={{ position: "relative", width: 170 }}>
+        <div className="schedule-search">
           <Search
             size={14}
             style={{
@@ -114,6 +111,11 @@ export function ScheduleControlsBar({
             aria-label="Tìm nhân sự hoặc vị trí"
           />
         </div>
+      </div>
+      </div>
+      <details className="schedule-filters">
+        <summary><SlidersHorizontal size={16} /> Bộ lọc{[teamFilter, posFilter, typeFilter].filter(Boolean).length > 0 && ` (${[teamFilter, posFilter, typeFilter].filter(Boolean).length})`}</summary>
+        <div className="schedule-filters__body">
         <select
           className="select"
           style={{ width: 126, minHeight: 36 }}
@@ -154,7 +156,11 @@ export function ScheduleControlsBar({
           <option value="A">Ca chiều (A)</option>
           <option value="N">Ca đêm (N)</option>
         </select>
-      </div>
+        {[teamFilter, posFilter, typeFilter].some(Boolean) && (
+          <button type="button" className="btn btn--ghost btn--sm" onClick={() => { onTeamFilterChange(""); onPosFilterChange(""); onTypeFilterChange(""); }}>Xóa bộ lọc</button>
+        )}
+        </div>
+      </details>
     </div>
   );
 }

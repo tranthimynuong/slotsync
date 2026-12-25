@@ -2,6 +2,7 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.deps import RequestMeta
@@ -48,10 +49,14 @@ class ScheduleEditorViewModel:
             return getattr(self._owner, name)
         return getattr(self, name)
 
-    def assert_week_scope(self, actor: User, _week_start: date) -> None:
-        """Only MANAGER may mutate weekly schedule versions in the 5-role model."""
-        if actor.role != UserRole.MANAGER:
-            raise ForbiddenError("Chỉ Quản lý (MANAGER) mới được thao tác phiên bản lịch tuần.")
+    def assert_week_scope(self, actor: User, week_start: date) -> None:
+        if actor.role == UserRole.MANAGER:
+            return
+        if actor.role == UserRole.TEAM_LEAD and self._attr("db").scalar(
+            text("SELECT slotsync.can_write_week(:week)"), {"week": week_start}
+        ) is True:
+            return
+        raise ForbiddenError("Tuần này nằm ngoài phạm vi điều phối được giao. Hãy đề xuất Quản lý hỗ trợ.")
 
     def assert_version_scope(self, actor: User, version_id: UUID) -> None:
         sched_repo = self._attr("sched_repo")

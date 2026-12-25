@@ -370,11 +370,6 @@ export const schedulingApi = {
     return mapScheduleToDraft(detail, demands, otReqs, diff, shiftMap);
   },
 
-  submitDraftReview: async (id: string, revision: number): Promise<Draft> => {
-    await rawRequest<V5ScheduleSummary>("POST", `/schedules/${id}/review`, { body: { revision } });
-    return schedulingApi.draft(id);
-  },
-
   deleteDraft: (id: string) => rawRequest<void>("DELETE", `/schedules/${id}`),
 
   putRequirements: async (id: string, _expectedRevision: number, items: Requirement[]): Promise<Draft> => {
@@ -633,22 +628,9 @@ export const schedulingApi = {
     leaveRequestId?: string | null,
     idempotencyKey = makeIdempotencyKey("pub"),
   ): Promise<PublishResult> => {
-    const reviewed = await Promise.all(
-      drafts.map(async (draft) => {
-        const current = await rawRequest<V5ScheduleSummary>("GET", `/schedules/${draft.id}`);
-        if (current.revision !== draft.expected_revision) {
-          throw new ApiError(409, "ERR_CONFLICT", "Bản nháp đã thay đổi. Hãy tải lại lịch.");
-        }
-        return current.status === "REVIEW"
-          ? current
-          : rawRequest<V5ScheduleSummary>("POST", `/schedules/${draft.id}/review`, {
-              body: { revision: draft.expected_revision },
-            });
-      }),
-    );
     const published = await rawRequest<V5ScheduleSummary[]>("POST", "/schedules/publish-batch", {
       body: {
-        versions: reviewed.map((d) => ({ version_id: d.id, revision: d.revision })),
+        versions: drafts.map((d) => ({ version_id: d.id, revision: d.expected_revision })),
         leave_request_id: leaveRequestId ?? null,
       },
       idempotencyKey,

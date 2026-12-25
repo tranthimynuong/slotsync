@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth";
 import { defaultRouteForUser, hasPermission } from "@/lib/rbac";
 import { AppShell } from "@/components/AppShell";
+import { EmployeeRequestsNav } from "@/components/EmployeeRequestsNav";
 
 export default function EmployeeLayout({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -26,5 +27,5 @@ export default function EmployeeLayout({ children }: { children: React.ReactNode
     );
   }
 
-  return <AppShell role="employee">{children}</AppShell>;
+  return <AppShell role="employee"><EmployeeRequestsNav />{children}</AppShell>;
 }
