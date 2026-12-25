@@ -1,19 +1,26 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useCallback, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AnnualTeamShiftMatrix } from "@/components/AnnualTeamShiftMatrix";
-import WeeklyPage from "@/app/manager/schedule/page";
-import { Segmented } from "@/components/ui";
+import { LoadingPanel, Segmented } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
 import { hasPermission } from "@/lib/rbac";
+import { WeeklyScheduleView } from "./_components/WeeklyScheduleView";
 
 type View = "year" | "week";
 
-export default function SchedulingCenterPage() {
+function SchedulingCenterContent() {
   const router = useRouter();
-  const { user } = useAuth();
+  const searchParams = useSearchParams();
+  const { user, loading: authLoading } = useAuth();
   const isManager = user?.role === "manager";
+
+  const paramView = searchParams.get("view");
+  const paramWeek = searchParams.get("week");
+  const paramShift = searchParams.get("shift");
+  const paramDraft = searchParams.get("draft");
+  const hasWeekContext = Boolean(paramWeek || paramShift || paramDraft);
 
   const options = useMemo(() => {
     const items: Array<{ value: View; label: string }> = [];
@@ -27,26 +34,84 @@ export default function SchedulingCenterPage() {
     return items;
   }, [user, isManager]);
 
-  const [view, setView] = useState<View>(() => (isManager ? "year" : "week"));
+  const [userPickedView, setUserPickedView] = useState<View | null>(null);
 
-  useEffect(() => {
-    if (options.length > 0 && !options.some((opt) => opt.value === view)) {
-      setView(options[0].value);
-    }
-  }, [options, view]);
+  const preferredView: View = useMemo(() => {
+    if (paramView === "week" || (hasWeekContext && paramView !== "year")) return "week";
+    if (paramView === "year") return "year";
+    if (userPickedView) return userPickedView;
+    return isManager ? "year" : "week";
+  }, [paramView, hasWeekContext, userPickedView, isManager]);
+
+  const view: View = useMemo(() => {
+    if (options.length === 0) return preferredView;
+    return options.some((opt) => opt.value === preferredView) ? preferredView : options[0].value;
+  }, [options, preferredView]);
+
+  const handleViewChange = useCallback(
+    (nextView: View) => {
+      setUserPickedView(nextView);
+      const next = new URLSearchParams(searchParams.toString());
+      next.set("view", nextView);
+      if (nextView === "year") {
+        next.delete("week");
+        next.delete("shift");
+        next.delete("draft");
+      }
+      router.replace(`/manager/scheduling?${next.toString()}`, { scroll: false });
+    },
+    [router, searchParams],
+  );
+
+  const handleSelectWeek = useCallback(
+    (weekStart: string) => {
+      setUserPickedView("week");
+      router.replace(`/manager/scheduling?view=week&week=${encodeURIComponent(weekStart)}`, {
+        scroll: false,
+      });
+    },
+    [router],
+  );
+
+  const handleWeekUrlChange = useCallback(
+    (weekStart: string) => {
+      const next = new URLSearchParams(searchParams.toString());
+      next.set("view", "week");
+      next.set("week", weekStart);
+      router.replace(`/manager/scheduling?${next.toString()}`, { scroll: false });
+    },
+    [router, searchParams],
+  );
+
+  if (authLoading && !user) {
+    return <LoadingPanel rows={4} />;
+  }
 
   return (
     <>
       {options.length > 1 && (
         <nav aria-label="Chế độ xem lịch" className="no-print" style={{ display: "flex", alignItems: "center" }}>
-          <Segmented value={view} onChange={setView} options={options} />
+          <Segmented value={view} onChange={handleViewChange} options={options} />
         </nav>
       )}
       {view === "year" ? (
-        <AnnualTeamShiftMatrix onSelectWeek={(weekStart) => router.push(`/manager/schedule?week=${weekStart}`)} />
+        <AnnualTeamShiftMatrix onSelectWeek={handleSelectWeek} />
       ) : (
-        <WeeklyPage />
+        <WeeklyScheduleView
+          weekFromUrl={paramWeek}
+          shiftFromUrl={paramShift}
+          draftFromUrl={paramDraft}
+          onWeekUrlChange={handleWeekUrlChange}
+        />
       )}
     </>
+  );
+}
+
+export default function SchedulingCenterPage() {
+  return (
+    <Suspense fallback={<LoadingPanel rows={4} />}>
+      <SchedulingCenterContent />
+    </Suspense>
   );
 }

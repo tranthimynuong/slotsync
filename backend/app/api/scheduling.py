@@ -26,14 +26,14 @@ from app.viewmodels.schedule_vm import ScheduleViewModel
 router = APIRouter(tags=["Optimization & Schedules"])
 
 ManagerDep = Annotated[User, Depends(require_roles(UserRole.MANAGER))]
-PlannerDep = Annotated[User, Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD))]
+PlannerDep = Annotated[User, Depends(require_roles(UserRole.MANAGER))]
 ScheduleReadDep = Annotated[
     User,
-    Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD, UserRole.HR, UserRole.TEAM_LEAD)),
+    Depends(require_roles(UserRole.MANAGER, UserRole.HR, UserRole.TEAM_LEAD)),
 ]
 DiffReadDep = Annotated[
     User,
-    Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD, UserRole.TEAM_LEAD)),
+    Depends(require_roles(UserRole.MANAGER, UserRole.TEAM_LEAD)),
 ]
 
 

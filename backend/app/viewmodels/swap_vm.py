@@ -23,7 +23,6 @@ from app.models.enums import (
 from app.models.hr import Employee, Position, Team
 from app.models.identity import User
 from app.models.operations import AuditLog, Notification, OvertimeRequest
-from app.models.planning import Module
 from app.models.requests import ShiftSwapRequest
 from app.models.scheduling import Assignment, PublicationBatch, ScheduleVersion
 from app.models.shifts import ShiftInstance
@@ -31,7 +30,7 @@ from app.repositories.hr_repo import HRRepository
 from app.repositories.ops_repo import OperationsRepository
 from app.repositories.schedule_repo import ScheduleRepository
 from app.scheduling.domain import AssignmentSpec, SchedulingSnapshot, ShiftSpec
-from app.scheduling.fingerprint import compute_assignment_signature
+from app.scheduling.fingerprint import compute_assignment_signature, compute_data_fingerprint
 from app.scheduling.recommender import evaluate_candidates
 from app.scheduling.validator import RuleValidator, compute_ot_slices
 from app.schemas.requests import (
@@ -56,6 +55,9 @@ class SwapViewModel:
         self.hr_repo = HRRepository(db)
         self.sched_repo = ScheduleRepository(db)
         self.ops_repo = OperationsRepository(db)
+        from app.repositories.swap_repo import SwapRepository
+
+        self.swap_repo = SwapRepository(db)
         self.schedule_vm = ScheduleViewModel(db)
         self.validator = RuleValidator()
 
@@ -227,41 +229,27 @@ class SwapViewModel:
         actor: User,
         *,
         status_filter: SwapStatus | None = None,
+        limit: int = 200,
+        offset: int = 0,
     ) -> list[ShiftSwapOut]:
-        stmt = select(ShiftSwapRequest).order_by(ShiftSwapRequest.created_at.desc())
-        if status_filter is not None:
-            stmt = stmt.where(ShiftSwapRequest.status == status_filter)
-        rows = list(self.db.scalars(stmt).all())
-
         if actor.role == UserRole.EMPLOYEE:
             emp = self._require_employee(actor)
-            rows = [
-                r
-                for r in rows
-                if r.requester_employee_id == emp.id
-                or r.target_employee_id == emp.id
-                or r.status == SwapStatus.OPEN
-            ]
+            rows = self.swap_repo.list_swaps(
+                status_filter=status_filter, employee_id=emp.id, limit=limit, offset=offset
+            )
         elif actor.role == UserRole.TEAM_LEAD:
-            team_ids = {t.id for t in self.hr_repo.get_teams_by_lead(actor.id)}
+            team_ids = [t.id for t in self.hr_repo.get_teams_by_lead(actor.id)]
             team_emp_ids = {
-                e.id for e in self.db.scalars(select(Employee).where(Employee.team_id.in_(team_ids)))
-            }
-            rows = [
-                r
-                for r in rows
-                if r.requester_employee_id in team_emp_ids
-                or (r.target_employee_id in team_emp_ids)
-            ]
-        elif actor.role == UserRole.SHIFT_LEAD:
-            owned_modules = set(
-                self.db.scalars(select(Module.id).where(Module.shift_lead_user_id == actor.id, Module.is_active.is_(True)))
+                e.id for e in self.hr_repo.list_employees(team_ids=team_ids)
+            } if team_ids else set()
+            rows = self.swap_repo.list_swaps(
+                status_filter=status_filter, team_emp_ids=team_emp_ids, limit=limit, offset=offset
             )
-            allowed_shifts = set(
-                self.db.scalars(select(ShiftInstance.id).where(ShiftInstance.module_id.in_(owned_modules)))
+        elif actor.role in (UserRole.MANAGER, UserRole.HR):
+            rows = self.swap_repo.list_swaps(
+                status_filter=status_filter, limit=limit, offset=offset
             )
-            rows = [r for r in rows if r.shift_id in allowed_shifts]
-        elif actor.role not in (UserRole.MANAGER, UserRole.HR):
+        else:
             raise ForbiddenError()
 
         with self._eval_session(actor) as read_db:
@@ -394,6 +382,19 @@ class SwapViewModel:
 
     def create_swap(self, actor: User, payload: ShiftSwapCreate, meta: RequestMeta) -> ShiftSwapOut:
         emp = self._require_employee(actor)
+        request_hash = compute_data_fingerprint(payload.model_dump(mode="json"))
+        previous = self.ops_repo.find_idempotency(
+            actor.id, "shift-swaps", meta.idempotency_key, request_hash
+        )
+        if previous is not None:
+            swap_id = (previous.response_body or {}).get("swap_id")
+            if swap_id:
+                found = self.swap_repo.get_swap(UUID(str(swap_id)))
+                if found is not None:
+                    with self._eval_session(actor) as read_db:
+                        return self._build_swap_out([found], read_db=read_db)[0]
+            raise ConflictError("Yêu cầu đổi ca trước đó không còn tồn tại.")
+
         asgn = self.db.get(Assignment, payload.requester_assignment_id)
         if asgn is None or asgn.employee_id != emp.id:
             raise NotFoundError("Không tìm thấy phân công ca của bạn.")
@@ -485,6 +486,14 @@ class SwapViewModel:
                     ip_address=meta.ip_address,
                     user_agent=meta.user_agent,
                 )
+            )
+            self.ops_repo.save_idempotency(
+                actor.id,
+                "shift-swaps",
+                meta.idempotency_key,
+                request_hash,
+                201,
+                {"swap_id": str(swap.id)},
             )
             out = self._build_swap_out([swap], read_db=eval_db)[0]
             self.db.commit()

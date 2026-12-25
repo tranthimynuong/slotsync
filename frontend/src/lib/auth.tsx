@@ -3,7 +3,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
-import { api, getToken, onUnauthenticated, setToken } from "./api";
+import {
+  api,
+  clearTokens,
+  getRefreshToken,
+  getToken,
+  onUnauthenticated,
+  refreshAccessToken,
+  setTokens,
+} from "./api";
 import type { Me } from "./types";
 
 interface ToastItem {
@@ -41,23 +49,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshUser = useCallback(async () => {
-    const token = getToken();
-    const refreshToken = getRefreshToken();
-    if (!token && !refreshToken) {
+    let token = getToken();
+    if (!token && getRefreshToken()) {
+      token = await refreshAccessToken();
+    }
+    if (!token) {
       setUser(null);
       setLoading(false);
       return;
     }
-    // Tránh bắn GET /api/v1/me gây 401 khi access token cũ đã hết hạn và không có refresh token
-    if ((!token || isTokenExpired(token)) && !refreshToken) {
-      clearTokens();
-      setUser(null);
-      setLoading(false);
-      return;
-    }
-    const onLoginPage = typeof window !== "undefined" && window.location.pathname === "/login";
     try {
-      const me = await api.me({ skipAuthEvent: onLoginPage });
+      const me = await api.me();
       setUser(me);
     } catch {
       clearTokens();
@@ -81,10 +83,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const res = await api.login(email, password);
-    setToken(res.access_token);
-    if (res.refresh_token) setRefreshToken(res.refresh_token);
+    setTokens(res.access_token, res.refresh_token);
     setExpiredMessage(null);
-    const me = res.user ?? (await api.me());
+    const me: Me = res.user ?? {
+      user_id: res.user_id,
+      role: res.role,
+      employee_id: res.employee_id,
+      email: res.email ?? email,
+      name: res.name,
+      permissions: res.permissions ?? [],
+    };
     setUser(me);
     return me;
   }, []);

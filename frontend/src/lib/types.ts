@@ -1,8 +1,18 @@
-// Kiểu dữ liệu theo hợp đồng API (THIET_KE_API.md). Frontend chỉ đọc/hiển thị,
+// Kiểu dữ liệu theo hợp đồng API (kehoach.md). Frontend chỉ đọc/hiển thị,
 // mọi phán quyết ràng buộc (độ phủ, kỹ năng, nghỉ 12 giờ, làm thêm...) đến từ backend.
 
-export type Role = "admin" | "manager" | "shift_lead" | "team_lead" | "hr" | "employee";
+export type CoreRole = "admin" | "manager" | "team_lead" | "hr" | "employee";
+export const CORE_ROLES: readonly CoreRole[] = ["admin", "manager", "team_lead", "hr", "employee"];
+
+/**
+ * @deprecated Temporary compile-time bridge for M4.1 gate;
+ * remove "shift_lead" in M4.5 after M4.2/M4.3 update AppShell.tsx and admin/page.tsx.
+ */
+export type Role = CoreRole | "shift_lead";
+
 export type ShiftType = "day" | "night";
+export type ShiftCode = "M" | "A" | "N";
+export type ShiftKind = "morning" | "afternoon" | "night";
 export type LeaveStatus = "pending" | "approved" | "rejected" | "cancelled";
 export type ConsentStatus = "not_required" | "not_requested" | "pending" | "approved" | "rejected";
 export type SolverStatus = "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "RUNNING";
@@ -35,7 +45,7 @@ export interface Team {
   code: string;
   name: string;
   cycle_start: string; // thứ Hai bắt đầu chu kỳ YYYY-MM-DD
-  first_phase: ShiftType; // loại ca của ba tuần đầu
+  first_phase: ShiftType;
   work_days: number[]; // 1 = thứ Hai ... 7 = Chủ nhật
   member_count?: number;
 }
@@ -75,6 +85,8 @@ export interface Employee {
 
 export interface ShiftTemplate {
   id: string;
+  code?: ShiftCode | string;
+  shift_code?: ShiftCode;
   name: string;
   shift_type: ShiftType;
   start_time: string; // HH:mm giờ địa phương
@@ -86,6 +98,7 @@ export interface Shift {
   module_id?: string | null;
   code: string;
   shift_type: ShiftType;
+  shift_code?: ShiftCode;
   starts_at: string;
   ends_at: string;
   template_id?: string | null;
@@ -407,7 +420,8 @@ export interface AuditLog {
 }
 
 export interface ApiErrorBody {
-  error: { code: string; message: string; details?: Record<string, unknown> };
+  error?: { code?: string; message?: string; details?: Record<string, unknown> | unknown[] };
+  detail?: string | { loc?: (string | number)[]; msg?: string; type?: string }[];
 }
 
 export interface AdminUser {
@@ -427,6 +441,9 @@ export interface AdminSummary {
   inactive_users: number;
   admins: number;
   managers: number;
+  /**
+   * @deprecated Always 0 at runtime; remove in M4.5 after M4.3 updates admin/page.tsx.
+   */
   shift_leads: number;
   team_leads: number;
   hrs: number;
@@ -452,5 +469,5 @@ export interface PermissionDefinition {
 export interface PermissionMatrix {
   roles: RoleDefinition[];
   permissions: PermissionDefinition[];
-  matrix: Record<Role, string[]>;
+  matrix: Partial<Record<Role, string[]>> & Record<CoreRole, string[]>;
 }

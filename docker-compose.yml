@@ -1,7 +1,5 @@
 x-backend-base: &backend-base
   build: ./backend
-  env_file:
-    - ./backend/.env.example
 
 services:
   db:
@@ -24,10 +22,12 @@ services:
   migrate:
     <<: *backend-base
     environment:
+      APP_ENV: ${APP_ENV:-production}
       DATABASE_URL: postgresql+psycopg://postgres:${SLOTSYNC_DB_PASSWORD:?Missing DB password}@db:5432/slotsync
       SLOTSYNC_API_DB_PASSWORD: ${SLOTSYNC_API_DB_PASSWORD:?Missing random API password}
       SLOTSYNC_WORKER_DB_PASSWORD: ${SLOTSYNC_WORKER_DB_PASSWORD:?Missing random worker password}
-    command: ["uv", "run", "--frozen", "--no-dev", "python", "-m", "scripts.bootstrap_database"]
+      JWT_SECRET_KEY: ${SLOTSYNC_JWT_SECRET:?Missing random JWT secret}
+    command: ["python", "-m", "scripts.bootstrap_database"]
     depends_on:
       db:
         condition: service_healthy
@@ -36,9 +36,15 @@ services:
     <<: *backend-base
     restart: unless-stopped
     environment:
+      APP_ENV: ${APP_ENV:-production}
+      APP_TIMEZONE: Asia/Ho_Chi_Minh
       DATABASE_URL: postgresql+psycopg://slotsync_api:${SLOTSYNC_API_DB_PASSWORD:?Missing random API password}@db:5432/slotsync
       DATABASE_REQUIRE_RLS: "true"
       JWT_SECRET_KEY: ${SLOTSYNC_JWT_SECRET:?Missing random JWT secret}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      AI_ENABLED: ${AI_ENABLED:-true}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash-lite}
     ports:
       - "8000:8000"
     depends_on:
@@ -55,25 +61,42 @@ services:
   worker:
     <<: *backend-base
     restart: unless-stopped
+    stop_grace_period: 30s
     environment:
+      APP_ENV: ${APP_ENV:-production}
+      APP_TIMEZONE: Asia/Ho_Chi_Minh
       DATABASE_URL: postgresql+psycopg://slotsync_worker:${SLOTSYNC_WORKER_DB_PASSWORD:?Missing random worker password}@db:5432/slotsync
       WORKER_DATABASE_URL: postgresql+psycopg://slotsync_worker:${SLOTSYNC_WORKER_DB_PASSWORD:?Missing random worker password}@db:5432/slotsync
       DATABASE_REQUIRE_RLS: "true"
-    command: ["uv", "run", "--frozen", "--no-dev", "python", "-m", "app.worker"]
+      JWT_SECRET_KEY: ${SLOTSYNC_JWT_SECRET:?Missing random JWT secret}
+    command: ["python", "-m", "app.worker"]
     depends_on:
       db:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f 'app\\.worker' >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   frontend:
     build: ./frontend
     restart: unless-stopped
+    environment:
+      INTERNAL_API_URL: ${INTERNAL_API_URL:-http://backend:8000}
+      NEXT_PUBLIC_API_BASE: ""
     ports:
       - "3000:3000"
     depends_on:
       backend:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
 volumes:
   pgdata:

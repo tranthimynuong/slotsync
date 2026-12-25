@@ -6,12 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import bind_rls_context
-from app.core.deps import (
-    ROLE_PERMISSIONS,
-    RequestMeta,
-    apply_rls_context,
-    invalidate_user_auth_cache,
-)
+from app.core.deps import ROLE_PERMISSIONS, RequestMeta, apply_rls_context
 from app.core.errors import (
     BusinessRuleError,
     ConflictError,
@@ -20,6 +15,7 @@ from app.core.errors import (
 )
 from app.core.security import (
     create_access_token,
+    dummy_verify_password,
     generate_refresh_token,
     hash_password,
     sha256_hex,
@@ -78,16 +74,26 @@ class AuthViewModel:
 
     def login(self, payload: LoginRequest, meta: RequestMeta) -> TokenResponse:
         now = now_utc()
-        bind_rls_context(self.db, auth_email=payload.email.strip().lower(), auth_hash="",
-                         current_user_id="", current_role="", token_version="", current_employee_id="")
-        user = self.id_repo.get_user_by_email(payload.email)
+        bind_rls_context(
+            self.db,
+            auth_email=payload.email.strip().lower(),
+            auth_hash="",
+            current_user_id="",
+            current_role="",
+            token_version="",
+            current_employee_id="",
+        )
+        user = self.id_repo.get_user_by_email(payload.email, for_update=True)
         if user is None:
+            dummy_verify_password(payload.password)
             raise UnauthorizedError("Email hoặc mật khẩu không chính xác.")
 
         if not user.is_active or user.locked_at is not None:
+            dummy_verify_password(payload.password)
             raise UnauthorizedError("Tài khoản đã bị khóa hoặc vô hiệu hóa.")
 
         if user.locked_until is not None and user.locked_until > now:
+            dummy_verify_password(payload.password)
             raise UnauthorizedError("Tài khoản tạm thời bị khóa do đăng nhập sai nhiều lần.")
 
         if not verify_password(payload.password, user.password_hash):
@@ -135,7 +141,6 @@ class AuthViewModel:
         )
         self.id_repo.create_session(session)
         self.db.commit()
-        invalidate_user_auth_cache(user.id)
 
         access = create_access_token(
             user_id=user.id,
@@ -150,20 +155,56 @@ class AuthViewModel:
 
     def refresh(self, payload: RefreshRequest, meta: RequestMeta) -> TokenResponse:
         now = now_utc()
-        bind_rls_context(self.db, auth_hash=sha256_hex(payload.refresh_token), auth_email="",
-                         current_user_id="", current_role="", token_version="", current_employee_id="")
-        session = self.id_repo.get_session_by_hash(sha256_hex(payload.refresh_token))
-        if session is None or session.revoked_at is not None or session.expires_at <= now:
+        token_hash = sha256_hex(payload.refresh_token)
+        bind_rls_context(
+            self.db,
+            auth_hash=token_hash,
+            auth_email="",
+            current_user_id="",
+            current_role="",
+            token_version="",
+            current_employee_id="",
+        )
+        session = self.id_repo.get_session_by_hash(token_hash, for_update=True)
+        if session is None:
             raise UnauthorizedError("Refresh token không hợp lệ hoặc đã hết hạn.")
 
-        user = self.id_repo.get_user_by_id(session.user_id)
+        # Reuse detection: presenting a previously revoked refresh token indicates possible theft
+        if session.revoked_at is not None:
+            compromised_user = self.id_repo.get_user_by_id(session.user_id, for_update=True)
+            if compromised_user is not None:
+                apply_rls_context(self.db, compromised_user)
+                compromised_user.token_version += 1
+                self.id_repo.revoke_all_user_sessions(compromised_user.id, now)
+                self.ops_repo.add_audit_log(
+                    AuditLog(
+                        actor_user_id=compromised_user.id,
+                        audit_scope=AuditScope.AUTH_ADMIN,
+                        action="AUTH_REFRESH_TOKEN_REUSE",
+                        entity_type="user",
+                        entity_id=compromised_user.id,
+                        description="Phát hiện tái sử dụng refresh token đã thu hồi; thu hồi toàn bộ phiên.",
+                        request_id=meta.request_id,
+                        ip_address=meta.ip_address,
+                        user_agent=meta.user_agent,
+                    )
+                )
+                self.db.commit()
+            raise UnauthorizedError(
+                "Phát hiện tái sử dụng refresh token. Toàn bộ phiên đăng nhập đã bị thu hồi."
+            )
+
+        if session.expires_at <= now:
+            raise UnauthorizedError("Refresh token không hợp lệ hoặc đã hết hạn.")
+
+        user = self.id_repo.get_user_by_id(session.user_id, for_update=True)
         if user is None or not user.is_active or user.locked_at is not None:
             raise UnauthorizedError("Tài khoản không còn hợp lệ.")
         if session.token_version != user.token_version:
             raise UnauthorizedError("Phiên đăng nhập đã bị thu hồi.")
         apply_rls_context(self.db, user)
 
-        # Rotate refresh token
+        # Rotate refresh token atomically under FOR UPDATE lock
         session.revoked_at = now
         new_refresh = generate_refresh_token()
         self.id_repo.create_session(
@@ -191,15 +232,14 @@ class AuthViewModel:
 
     def logout(self, user: User) -> None:
         now = now_utc()
-        db_user = self.id_repo.get_user_by_id(user.id)
+        db_user = self.id_repo.get_user_by_id(user.id, for_update=True)
         if db_user is not None:
             db_user.token_version += 1
         self.id_repo.revoke_all_user_sessions(user.id, now)
         self.db.commit()
-        invalidate_user_auth_cache(user.id)
 
     def change_password(self, user: User, payload: PasswordChangeRequest, meta: RequestMeta) -> None:
-        db_user = self.id_repo.get_user_by_id(user.id)
+        db_user = self.id_repo.get_user_by_id(user.id, for_update=True)
         if db_user is None:
             raise UnauthorizedError("Tài khoản không tồn tại.")
         if not verify_password(payload.current_password, db_user.password_hash):
@@ -222,11 +262,17 @@ class AuthViewModel:
             )
         )
         self.db.commit()
-        invalidate_user_auth_cache(db_user.id)
 
     # ---- Admin User Management (FR14 & RBAC 5-role rules) ----
-    def list_users(self, *, role: UserRole | None = None, is_active: bool | None = None) -> list[User]:
-        return self.id_repo.list_users(role=role, is_active=is_active)
+    def list_users(
+        self,
+        *,
+        role: UserRole | None = None,
+        is_active: bool | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[User]:
+        return self.id_repo.list_users(role=role, is_active=is_active, limit=limit, offset=offset)
 
     def create_user(self, actor: User, payload: AdminUserCreate, meta: RequestMeta) -> User:
         if self.id_repo.get_user_by_email(payload.email) is not None:
@@ -268,7 +314,7 @@ class AuthViewModel:
         payload: AdminUserUpdate,
         meta: RequestMeta,
     ) -> User:
-        target = self.id_repo.get_user_by_id(target_user_id)
+        target = self.id_repo.get_user_by_id(target_user_id, for_update=True)
         if target is None:
             raise NotFoundError("Không tìm thấy tài khoản.")
 
@@ -346,7 +392,6 @@ class AuthViewModel:
                     payload={"target_user_id": str(target.id), "actions": actions},
                 )
             self.db.commit()
-            invalidate_user_auth_cache(target.id)
         except IntegrityError as exc:
             self.db.rollback()
             self.ops_repo.notify_admins(

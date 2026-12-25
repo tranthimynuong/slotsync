@@ -12,9 +12,9 @@ from sqlalchemy import (
     Numeric,
     SmallInteger,
     Text,
-    func,
+    text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -31,10 +31,10 @@ class EmploymentTerm(Base, UUIDMixin, TimestampMixin):
     effective_from: Mapped[date] = mapped_column(Date, nullable=False)
     effective_to: Mapped[date | None] = mapped_column(Date, nullable=True)
     standard_daily_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=480)
-    shift_break_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
-    max_regular_shift_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=660)
+    shift_break_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    max_regular_shift_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=480)
     weekly_rest_weekday: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=7)
-    is_paid_break: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_paid_break: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     dependents_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
     tax_residency: Mapped[str] = mapped_column(Text, nullable=False, default="RESIDENT")
     social_insurance_eligible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -89,67 +89,9 @@ class AttendanceEvent(Base, UUIDMixin, CreatedAtMixin):
     )
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     raw_payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
-    risk_score: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    risk_level: Mapped[str] = mapped_column(Text, nullable=False, default="LOW")
-    fraud_flags: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, default=list)
-    device_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
-    coord_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
-    gate_id: Mapped[UUID | None] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.attendance_gates.id", ondelete="SET NULL"), nullable=True
-    )
     created_by: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
     )
-
-
-class AttendanceGeofence(Base, UUIDMixin, CreatedAtMixin):
-    __tablename__ = "attendance_geofences"
-
-    name: Mapped[str] = mapped_column(Text, nullable=False)
-    latitude: Mapped[float] = mapped_column(nullable=False)
-    longitude: Mapped[float] = mapped_column(nullable=False)
-    radius_m: Mapped[int] = mapped_column(Integer, nullable=False)
-    boundary: Mapped[list[list[float]] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
-    max_accuracy_m: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
-    edge_tolerance_m: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
-    allowed_cidrs: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, default=list)
-    network_mode: Mapped[str] = mapped_column(Text, nullable=False, default="SIGNAL")
-    require_gate_qr: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    qr_window_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
-    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    created_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id"))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
-
-
-class AttendanceGate(Base, UUIDMixin, CreatedAtMixin):
-    __tablename__ = "attendance_gates"
-
-    geofence_id: Mapped[UUID] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.attendance_geofences.id", ondelete="CASCADE"), nullable=False
-    )
-    gate_code: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
-    name: Mapped[str] = mapped_column(Text, nullable=False)
-    secret_key: Mapped[str] = mapped_column(Text, nullable=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    created_by: Mapped[UUID | None] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True
-    )
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
-
-
-class DataPrivacyConsent(Base, UUIDMixin, CreatedAtMixin):
-    __tablename__ = "data_privacy_consents"
-
-    user_id: Mapped[UUID] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="CASCADE"), nullable=False
-    )
-    purpose: Mapped[str] = mapped_column(Text, nullable=False)
-    is_sensitive_data: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    policy_version: Mapped[str] = mapped_column(Text, nullable=False)
-    status: Mapped[str] = mapped_column(Text, nullable=False)  # GRANTED | WITHDRAWN
-    consent_text_snapshot: Mapped[str] = mapped_column(Text, nullable=False)
-    ip_address: Mapped[str | None] = mapped_column(Text, nullable=True)
-    user_agent: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class TimesheetPeriod(Base, UUIDMixin, TimestampMixin):
@@ -340,10 +282,18 @@ class PayrollPolicy(Base, UUIDMixin, TimestampMixin):
     bhyt_employer_rate: Mapped[Decimal] = mapped_column(Numeric(5, 4), nullable=False, default=Decimal("0.0300"))
     bhtn_employer_rate: Mapped[Decimal] = mapped_column(Numeric(5, 4), nullable=False, default=Decimal("0.0100"))
     insurance_salary_cap: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("46800000.00"))
+    regional_minimum_wage: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("5310000.00"))
+    bhtn_salary_cap: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("106200000.00"))
     personal_tax_deduction: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("15500000.00"))
     dependent_tax_deduction: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("6200000.00"))
     rounding_unit: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("1.00"))
-    tax_brackets: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
+    tax_brackets: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB,
+        nullable=False,
+        server_default=text(
+            """'[{"up_to":10000000,"rate":0.05},{"up_to":30000000,"rate":0.10},{"up_to":60000000,"rate":0.20},{"up_to":100000000,"rate":0.30},{"up_to":null,"rate":0.35}]'::jsonb"""
+        ),
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_by: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True

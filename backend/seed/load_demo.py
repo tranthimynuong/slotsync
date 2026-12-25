@@ -5,7 +5,7 @@ Set SLOTSYNC_DEMO_PASSWORD to override the baseline demo password for NEW users.
 No baseline seed is called: it changes existing team/module ownership.
 
 Counts belong to this demo namespace, in addition to existing business data:
-207 users (2 ADMIN, 2 MANAGER, 4 HR, 4 SHIFT_LEAD, 15 TEAM_LEAD,
+203 users (2 ADMIN, 2 MANAGER, 4 HR, 15 TEAM_LEAD,
 180 EMPLOYEE), 35 modules, 6 positions, 120 leaves, 180 OT registrations,
 35 incidents and 35 transfer proposals. Leader means TEAM_LEAD.
 
@@ -122,7 +122,7 @@ SOURCE = "slotsync-factory-v1"
 BUSINESS_NOTE = "Kế hoạch vận hành và bố trí nhân sự nhà máy năm 2026–2027"
 ROLE_PREFIXES = {
     UserRole.ADMIN: "qt", UserRole.MANAGER: "ql", UserRole.HR: "ns",
-    UserRole.SHIFT_LEAD: "ca", UserRole.TEAM_LEAD: "to", UserRole.EMPLOYEE: "nv",
+    UserRole.TEAM_LEAD: "to", UserRole.EMPLOYEE: "nv",
 }
 LEAVE_REASONS = (
     "Nghỉ để khám sức khỏe theo lịch hẹn tại bệnh viện.",
@@ -176,7 +176,7 @@ END = date(2027, 1, 3)
 DRAFT_WEEK = date(2027, 1, 4)
 ROLE_COUNTS = {
     UserRole.ADMIN: 2, UserRole.MANAGER: 2, UserRole.HR: 4,
-    UserRole.SHIFT_LEAD: 4, UserRole.TEAM_LEAD: 15, UserRole.EMPLOYEE: 180,
+    UserRole.TEAM_LEAD: 15, UserRole.EMPLOYEE: 180,
 }
 POSITION_NAMES = (
     "Vận hành máy", "Kỹ thuật bảo trì", "Kiểm tra chất lượng",
@@ -400,7 +400,7 @@ class DemoLoader:
                 module = self.entity(
                     Module, i, code=f"MOD-{i + 1:02d}",
                     name=module_name(i), is_active=i < 33,
-                    shift_lead_user_id=self.users[UserRole.SHIFT_LEAD][i // 9].id,
+                    shift_lead_user_id=self.users[UserRole.MANAGER][i % len(self.users[UserRole.MANAGER])].id,
                 )
             else:
                 self.migrate_labels(Module, module, {"code": f"MOD-{i + 1:02d}", "name": module_name(i)})
@@ -686,7 +686,7 @@ class DemoLoader:
             # Open cases are operational records; no false claim of a resolved
             # incident or approved transfer without actually revising the schedule.
             incidents.append({"id": demo_id("incident", i), "employee_id": assigned.id,
-                              "shift_id": shift.id, "reported_by": self.users[UserRole.SHIFT_LEAD][m // 9].id,
+                              "shift_id": shift.id, "reported_by": self.users[UserRole.MANAGER][0].id,
                               "unavailable_from": shift.start_at + timedelta(hours=10),
                               "status": IncidentStatus.OPEN,
                               "resolution_note": INCIDENT_NOTES[i % len(INCIDENT_NOTES)]})
@@ -796,8 +796,8 @@ class DemoLoader:
                                 "check_in_event_id": event_ids[0], "check_out_event_id": event_ids[1],
                                 "check_in_at": start, "check_out_at": end,
                                 "scheduled_start_at": start, "scheduled_end_at": end,
-                                "confirmed_by_lead_id": self.modules[self.module_number(segments[0].module_id)].shift_lead_user_id,
-                                "confirmed_by_lead_role": "SHIFT_LEAD", "confirmed_by_lead_at": self.now,
+                                "confirmed_by_lead_id": self.users[UserRole.TEAM_LEAD][0].id,
+                                "confirmed_by_lead_role": "TEAM_LEAD", "confirmed_by_lead_at": self.now,
                                 "confirmed_by_manager_id": manager, "confirmed_by_manager_at": self.now,
                                 **asdict(rec)})
                 totals[employee_id].update({field: getattr(rec, field) for field in MINUTE_FIELDS})

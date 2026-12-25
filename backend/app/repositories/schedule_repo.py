@@ -1,7 +1,8 @@
+from collections import defaultdict
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session, contains_eager, selectinload
 
 from app.models.enums import OptimizationStatus, ScheduleReadiness, ScheduleStatus, SolverOutcome
@@ -89,6 +90,37 @@ class ScheduleRepository:
             ver._shortage_count = int(s_cnt or 0)
             results.append(ver)
         return results
+
+    def get_team_counts_for_versions(
+        self,
+        version_ids: list[UUID],
+        team_ids: set[UUID],
+    ) -> dict[UUID, tuple[int, int]]:
+        """Batch-compute team-scoped (assignment_count, shortage_count) for TEAM_LEAD without N+1."""
+        if not version_ids or not team_ids:
+            return {}
+        rows = self.db.execute(
+            select(Assignment.version_id, Assignment.shift_id).where(
+                Assignment.version_id.in_(version_ids),
+                or_(Assignment.home_team_id.in_(team_ids), Assignment.assigned_team_id.in_(team_ids)),
+            )
+        ).all()
+        assign_counts: dict[UUID, int] = defaultdict(int)
+        visible_shifts: dict[UUID, set[UUID]] = defaultdict(set)
+        for vid, sid in rows:
+            assign_counts[vid] += 1
+            visible_shifts[vid].add(sid)
+        if not assign_counts:
+            return {}
+        shortage_counts: dict[UUID, int] = defaultdict(int)
+        for vid, sid in self.db.execute(
+            select(ScheduleShortage.version_id, ScheduleShortage.shift_id).where(
+                ScheduleShortage.version_id.in_(list(visible_shifts.keys()))
+            )
+        ).all():
+            if sid in visible_shifts[vid]:
+                shortage_counts[vid] += 1
+        return {vid: (cnt, shortage_counts.get(vid, 0)) for vid, cnt in assign_counts.items()}
 
     def get_schedule_version(self, version_id: UUID, *, for_update: bool = False) -> ScheduleVersion | None:
         stmt = (

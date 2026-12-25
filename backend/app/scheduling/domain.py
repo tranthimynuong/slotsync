@@ -55,9 +55,16 @@ class ShiftSpec:
     start_at: datetime
     end_at: datetime
     module_id: UUID | None = None
-    split_minutes: int = 360
-    duration_minutes: int = 720
+    split_minutes: int = 240
+    duration_minutes: int = 480
     expected_team_id: UUID | None = None
+
+    def __post_init__(self) -> None:
+        actual_mins = int((self.end_at - self.start_at).total_seconds() // 60)
+        if actual_mins > 0 and self.duration_minutes != actual_mins:
+            object.__setattr__(self, "duration_minutes", actual_mins)
+            if self.split_minutes == 240 or self.split_minutes >= actual_mins:
+                object.__setattr__(self, "split_minutes", actual_mins // 2)
 
 
 @dataclass(frozen=True)

@@ -27,14 +27,13 @@ router = APIRouter(tags=["Preferences & Leave"])
 
 EmployeeDep = Annotated[User, Depends(require_roles(UserRole.EMPLOYEE))]
 ManagerDep = Annotated[User, Depends(require_roles(UserRole.MANAGER))]
-SwapDeciderDep = Annotated[User, Depends(require_roles(UserRole.MANAGER, UserRole.SHIFT_LEAD))]
+SwapDeciderDep = Annotated[User, Depends(require_roles(UserRole.MANAGER))]
 SwapReaderDep = Annotated[
     User,
     Depends(
         require_roles(
             UserRole.EMPLOYEE,
             UserRole.MANAGER,
-            UserRole.SHIFT_LEAD,
             UserRole.TEAM_LEAD,
             UserRole.HR,
         )
@@ -46,7 +45,6 @@ EmpOrManagerDep = Annotated[
         require_roles(
             UserRole.EMPLOYEE,
             UserRole.MANAGER,
-            UserRole.SHIFT_LEAD,
             UserRole.TEAM_LEAD,
         )
     ),
@@ -78,8 +76,12 @@ def list_leave_requests(
     actor: EmpOrManagerDep,
     db: DbDep,
     status_filter: Annotated[LeaveStatus | None, Query(alias="status")] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[LeaveRequestOut]:
-    return RequestViewModel(db).list_leave_details(actor, status=status_filter)
+    return RequestViewModel(db).list_leave_details(
+        actor, status=status_filter, limit=limit, offset=offset
+    )
 
 
 @router.post("/leave-requests", status_code=status.HTTP_201_CREATED)
@@ -124,8 +126,12 @@ def list_shift_swaps(
     actor: SwapReaderDep,
     db: DbDep,
     status_filter: Annotated[SwapStatus | None, Query(alias="status")] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[ShiftSwapOut]:
-    return SwapViewModel(db).list_swaps(actor, status_filter=status_filter)
+    return SwapViewModel(db).list_swaps(
+        actor, status_filter=status_filter, limit=limit, offset=offset
+    )
 
 
 @router.get("/shift-swaps/eligible-peers")

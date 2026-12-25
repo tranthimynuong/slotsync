@@ -1,9 +1,11 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+PayrollRunKind = Literal["REGULAR", "ADJUSTMENT"]
 
 
 class CompensationTermCreate(BaseModel):
@@ -64,6 +66,8 @@ class PayrollPolicyOut(BaseModel):
     bhyt_employee_rate: Decimal
     bhtn_employee_rate: Decimal
     insurance_salary_cap: Decimal
+    regional_minimum_wage: Decimal
+    bhtn_salary_cap: Decimal
     personal_tax_deduction: Decimal
     dependent_tax_deduction: Decimal
     rounding_unit: Decimal
@@ -111,7 +115,7 @@ class PayrollRunOut(BaseModel):
     id: UUID
     payroll_period_id: UUID
     run_no: int
-    run_kind: str
+    run_kind: PayrollRunKind
     reference_run_id: UUID | None
     status: str
     total_gross: Decimal

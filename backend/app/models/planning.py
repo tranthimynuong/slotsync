@@ -10,7 +10,7 @@ from app.models.base import SCHEMA_NAME, Base, CreatedAtMixin, TimestampMixin, U
 
 class Module(Base, UUIDMixin, CreatedAtMixin):
     __tablename__ = "modules"
-    code: Mapped[str] = mapped_column(Text, nullable=False)
+    code: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     shift_lead_user_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA_NAME}.users.id", ondelete="SET NULL"), nullable=True

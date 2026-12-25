@@ -297,13 +297,19 @@ class CPSATSolver:
                 if any(not isinstance(t, int) for t in y_exprs):
                     model.Add(sum(y_exprs) <= rules.ot_yearly_limit_minutes)
 
-        # BR05: Protect unaffected source shifts in REPLAN mode
+        # BR05: Protect unaffected source shifts in REPLAN mode (all 4 BR02 conditions)
         if snapshot.mode == OptimizationMode.REPLAN and snapshot.base_assignments:
             base_valid_cov: dict[tuple[UUID, UUID, int], int] = defaultdict(int)
             for a in snapshot.base_assignments:
-                if a.employee_id in emp_idx:
+                if a.employee_id in emp_idx and a.shift_id in shift_map:
                     emp = employees[emp_idx[a.employee_id]]
-                    if not has_approved_leave_conflict(emp, a.start_at, a.end_at):
+                    req_caps = snapshot.position_required_caps.get(a.position_id, frozenset())
+                    if (
+                        is_employee_employed(emp, a.start_at, a.end_at)
+                        and is_module_allowed(emp, shift_map[a.shift_id])
+                        and is_employee_capable(emp, req_caps, a.start_at, a.end_at)
+                        and not has_approved_leave_conflict(emp, a.start_at, a.end_at)
+                    ):
                         base_valid_cov[(a.shift_id, a.position_id, a.segment_no)] += 1
             for d in demands:
                 for p in (1, 2):
@@ -341,14 +347,14 @@ class CPSATSolver:
             for p in (1, 2)
             if s.expected_team_id is not None and emp.team_id != s.expected_team_id
         )
-        # Workload balance vs work_plan minutes
+        # Workload balance vs work_plan minutes (upper bound >= wp_mins avoids INFEASIBLE when on leave)
         balance_vars = []
         for e_i, emp in enumerate(employees):
             wp_mins = sum(
                 overlap_minutes(w_s, w_e, week_start_utc, week_end_utc)
                 for w_s, w_e in emp.work_plan_intervals
             )
-            diff_var = model.NewIntVar(0, rules.max_hours_week * 60, f"bal_{e_i}")
+            diff_var = model.NewIntVar(0, max(rules.max_hours_week * 60, wp_mins), f"bal_{e_i}")
             model.Add(emp_assigned_mins_expr[e_i] - wp_mins <= diff_var)
             model.Add(wp_mins - emp_assigned_mins_expr[e_i] <= diff_var)
             balance_vars.append(diff_var)
@@ -449,6 +455,11 @@ class CPSATSolver:
                 has_solution = True
                 best_values = {k: int(solver.Value(v)) for k, v in x.items()}
                 best_u = {k: int(solver.Value(v)) for k, v in u.items()}
+                model.ClearHints()
+                for k, v in x.items():
+                    model.AddHint(v, best_values[k])
+                for k, v in u.items():
+                    model.AddHint(v, best_u[k])
                 if status == cp_model.OPTIMAL:
                     opt_val = int(round(solver.ObjectiveValue()))
                     model.Add(expr <= opt_val)

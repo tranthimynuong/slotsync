@@ -1,11 +1,15 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 from uuid import UUID
 
 from app.core.time import overlap_minutes, week_bounds_utc
 from app.models.enums import PreferenceType
-from app.scheduling.domain import AssignmentSpec, SchedulingSnapshot, ShiftSpec
+from app.scheduling.domain import AssignmentSpec, RuleViolation, SchedulingSnapshot, ShiftSpec
 from app.scheduling.validator import RuleValidator, compute_ot_slices
+
+
+def _violation_key(v: RuleViolation) -> tuple[str, str, tuple[tuple[str, str], ...]]:
+    return (v.code, v.message, tuple(sorted((k, str(val)) for k, val in v.details.items())))
 
 
 def evaluate_candidates(
@@ -21,8 +25,9 @@ def evaluate_candidates(
 ) -> list[dict]:
     """Pure-domain candidate scorer & explainability engine shared by Draft Editor and Shift Swap.
 
-    When ``include_ineligible=False`` (NFR03 employee privacy), ineligible employees and their
-    violation details (which may reveal colleague approved leave) are omitted.
+    When ``include_ineligible=False`` (NFR03 employee privacy), ineligible employees, their
+    violation details (which may reveal colleague approved leave), and colleague shift
+    preferences are omitted from the output.
     """
     required = next(
         (d.required_count for d in snapshot.demands if d.shift_id == shift.id and d.position_id == position_id),
@@ -42,8 +47,16 @@ def evaluate_candidates(
 
     week_start_utc, week_end_utc = week_bounds_utc(snapshot.week_start)
     weekly_mins_by_emp: dict[UUID, int] = defaultdict(int)
+    for emp in snapshot.employees:
+        for b_s, b_e in emp.boundary_assignments:
+            weekly_mins_by_emp[emp.id] += overlap_minutes(b_s, b_e, week_start_utc, week_end_utc)
     for a in kept_specs:
         weekly_mins_by_emp[a.employee_id] += overlap_minutes(a.start_at, a.end_at, week_start_utc, week_end_utc)
+
+    # Compute baseline violations once so diffing catches ALL newly introduced violations,
+    # even violations whose details do not contain employee_id (e.g., BR05, BR06).
+    baseline_report = validator.validate(snapshot, kept_specs)
+    baseline_counts = Counter(_violation_key(v) for v in baseline_report.violations)
 
     max_week_mins = max(1, snapshot.rules.max_hours_week * 60)
     seg_start = requested_segments[0][1]
@@ -74,11 +87,19 @@ def evaluate_candidates(
             for p, s, e in requested_segments
         ]
         report = validator.validate(snapshot, [*kept_specs, *trials])
-        emp_violations = [
-            {"code": v.code, "message": v.message}
-            for v in report.violations
-            if str(emp.id) == str(v.details.get("employee_id", ""))
-        ]
+        trial_counts = Counter(_violation_key(v) for v in report.violations)
+        added_counts = trial_counts - baseline_counts
+
+        emp_violations: list[dict[str, str]] = []
+        seen_keys: set[tuple[str, str, tuple[tuple[str, str], ...]]] = set()
+        for v in report.violations:
+            vkey = _violation_key(v)
+            is_new = added_counts.get(vkey, 0) > 0
+            is_for_emp = str(emp.id) == str(v.details.get("employee_id", ""))
+            if (is_new or is_for_emp) and vkey not in seen_keys:
+                seen_keys.add(vkey)
+                emp_violations.append({"code": v.code, "message": v.message})
+
         eligible = len(emp_violations) == 0
         if not eligible and not include_ineligible:
             continue
@@ -99,16 +120,17 @@ def evaluate_candidates(
                 score += 30
                 reasons.append("Không phát sinh OT")
             else:
-                # Penalize OT proportionally (up to 30 pts)
                 ot_pts = max(0, 30 - int(round(ot_mins / 24)))
                 score += ot_pts
                 reasons.append(f"Phát sinh +{ot_mins / 60:.1f}h OT")
             if preferred:
                 score += 15
-                reasons.append("Có nguyện vọng ưu tiên")
+                if include_ineligible:
+                    reasons.append("Có nguyện vọng ưu tiên")
             elif avoid:
                 score -= 20
-                reasons.append("Có nguyện vọng tránh ca")
+                if include_ineligible:
+                    reasons.append("Có nguyện vọng tránh ca")
             remaining_ratio = max(0.0, min(1.0, (max_week_mins - weekly_mins) / max_week_mins))
             score += int(round(25 * remaining_ratio))
             remaining_h = max(0.0, (max_week_mins - weekly_mins) / 60)
@@ -123,8 +145,8 @@ def evaluate_candidates(
                 "overtime_minutes": ot_mins,
                 "weekly_minutes": weekly_mins,
                 "same_team": same_team,
-                "preferred": preferred,
-                "avoid": avoid,
+                "preferred": preferred if include_ineligible else False,
+                "avoid": avoid if include_ineligible else False,
                 "reasons": reasons,
                 "violations": emp_violations if include_ineligible else [],
             }

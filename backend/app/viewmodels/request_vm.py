@@ -31,6 +31,7 @@ from app.repositories.ops_repo import OperationsRepository
 from app.repositories.request_repo import RequestRepository
 from app.repositories.schedule_repo import ScheduleRepository
 from app.repositories.shift_repo import ShiftRepository
+from app.scheduling.fingerprint import compute_data_fingerprint
 from app.schemas.requests import (
     AffectedShiftOut,
     AffectedWeekOut,
@@ -106,18 +107,36 @@ class RequestViewModel:
         return results
 
     # ---- Leave Requests (FR04, BR09, BR10, T05-T08) ----
-    def list_leave_requests(self, actor: User, status: LeaveStatus | None = None) -> list[LeaveRequest]:
+    def list_leave_requests(
+        self,
+        actor: User,
+        status: LeaveStatus | None = None,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[LeaveRequest]:
         if actor.role == UserRole.EMPLOYEE:
             emp = self._require_employee_for_user(actor)
-            return self.req_repo.list_leave_requests(employee_id=emp.id, status=status)
+            return self.req_repo.list_leave_requests(
+                employee_id=emp.id, status=status, limit=limit, offset=offset
+            )
         if actor.role == UserRole.TEAM_LEAD:
             team_ids = [t.id for t in self.hr_repo.get_teams_by_lead(actor.id)]
             emp_ids = [e.id for e in self.hr_repo.list_employees(team_ids=team_ids)]
-            return self.req_repo.list_leave_requests(employee_ids=emp_ids, status=status)
-        return self.req_repo.list_leave_requests(status=status)
+            return self.req_repo.list_leave_requests(
+                employee_ids=emp_ids, status=status, limit=limit, offset=offset
+            )
+        return self.req_repo.list_leave_requests(status=status, limit=limit, offset=offset)
 
-    def list_leave_details(self, actor: User, status: LeaveStatus | None = None) -> list[LeaveRequestOut]:
-        leaves = self.list_leave_requests(actor, status)
+    def list_leave_details(
+        self,
+        actor: User,
+        status: LeaveStatus | None = None,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[LeaveRequestOut]:
+        leaves = self.list_leave_requests(actor, status, limit=limit, offset=offset)
         if not leaves:
             return []
         published = self.sched_repo.list_published_assignments_in_window(
@@ -150,6 +169,18 @@ class RequestViewModel:
         meta: RequestMeta,
     ) -> LeaveRequest:
         emp = self._require_employee_for_user(actor)
+        request_hash = compute_data_fingerprint(payload.model_dump(mode="json"))
+        previous = self.ops_repo.find_idempotency(
+            actor.id, "leave-requests", meta.idempotency_key, request_hash
+        )
+        if previous is not None:
+            leave_id = (previous.response_body or {}).get("leave_id")
+            if leave_id:
+                found = self.req_repo.get_leave_request(UUID(str(leave_id)))
+                if found is not None:
+                    return found
+            raise ConflictError("Đơn nghỉ phép trước đó không còn tồn tại.")
+
         if payload.end_at <= payload.start_at:
             raise BusinessRuleError("BR01", "Thời điểm kết thúc nghỉ phải sau thời điểm bắt đầu.")
 
@@ -227,6 +258,14 @@ class RequestViewModel:
                 user_agent=meta.user_agent,
             )
         )
+        self.ops_repo.save_idempotency(
+            actor.id,
+            "leave-requests",
+            meta.idempotency_key,
+            request_hash,
+            201,
+            {"leave_id": str(leave.id)},
+        )
         self.db.commit()
         if replan_weeks:
             from app.core.database import worker_session_factory
@@ -244,7 +283,7 @@ class RequestViewModel:
 
     def cancel_leave_request(self, actor: User, leave_id: UUID, meta: RequestMeta) -> LeaveRequest:
         emp = self._require_employee_for_user(actor)
-        leave = self.req_repo.get_leave_request(leave_id)
+        leave = self.req_repo.get_leave_request(leave_id, for_update=True)
         if leave is None:
             raise NotFoundError("Không tìm thấy đơn nghỉ phép.")
         if leave.employee_id != emp.id:
@@ -281,7 +320,7 @@ class RequestViewModel:
         if payload.decision not in (LeaveStatus.APPROVED, LeaveStatus.REJECTED):
             raise BusinessRuleError("BR10", "Quyết định chỉ chấp nhận APPROVED hoặc REJECTED.")
 
-        leave = self.req_repo.get_leave_request(leave_id)
+        leave = self.req_repo.get_leave_request(leave_id, for_update=True)
         if leave is None:
             raise NotFoundError("Không tìm thấy đơn nghỉ phép.")
         if leave.status != LeaveStatus.PENDING:

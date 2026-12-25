@@ -5,7 +5,17 @@ VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 
 
 def rotation_team_code(day: date, anchor: date, cycle_days: int, phase_rules: dict, shift_kind: str) -> str:
-    """Resolve the same 42-day team rotation for Work Plan and the solver."""
+    """Resolve team rotation for both 3x8h (ROT_4T_3S_8H) and legacy 2x12h (CYCLE_42D_4TEAMS)."""
+    if "pattern" in phase_rules and "team_offsets" in phase_rules:
+        pattern = phase_rules["pattern"]
+        team_offsets = phase_rules["team_offsets"]
+        cycle_len = len(pattern) or cycle_days
+        target = {"DAY": "M", "NIGHT": "N"}.get(shift_kind, shift_kind)
+        diff = (day - anchor).days
+        for team_code, offset in sorted(team_offsets.items()):
+            if pattern[(diff + int(offset)) % cycle_len] == target:
+                return team_code
+        return ""
     cycle_day = (day - anchor).days % cycle_days
     block_key = "block_1" if cycle_day < cycle_days // 2 else "block_2"
     parity = "EVEN" if cycle_day % 2 == 0 else "ODD"
@@ -116,7 +126,7 @@ def weekly_cutoff_schedule(week_start: date, extra_config: dict | None = None) -
     Default timeline (all in Asia/Ho_Chi_Minh):
     - Employee request deadline (preferences, OT registrations, planned leave):
       Thursday 23:59 (exclusive cutoff = Friday 00:00 of W-1).
-    - Leader (SHIFT_LEAD / TEAM_LEAD) processing window: Friday 00:00 -> 12:00.
+    - Leader (MANAGER / TEAM_LEAD) processing window: Friday 00:00 -> 12:00.
     - Manager review window: Friday 12:00 -> 16:00.
     - Weekly schedule publish target: Friday 17:00.
     """
