@@ -68,6 +68,7 @@ from app.scheduling.fingerprint import (
     serialize_snapshot,
 )
 from app.scheduling.greedy_solver import GreedySolver
+from app.scheduling.recommender import evaluate_candidates
 from app.scheduling.validator import RuleValidator, compute_ot_slices
 from app.schemas.scheduling import (
     AssignmentPatchRequest,
@@ -672,48 +673,15 @@ class ScheduleViewModel:
         requested = [(p, s, e) for p, s, e in segment_pairs if start_at <= s and e <= end_at]
         if not requested or requested[0][1] != start_at or requested[-1][2] != end_at:
             raise BusinessRuleError("BR01", "Khoảng thời gian phải khớp một hoặc hai đoạn ca.")
-        required = next((d.required_count for d in snapshot.demands if d.shift_id == shift_id and d.position_id == position_id), 0)
-        occupied = {(a.slot_no, a.segment_no) for a in kept_specs if a.shift_id == shift_id and a.position_id == position_id}
-        slot = next((n for n in range(1, required + 1) if all((n,p) not in occupied for p,_,_ in requested)), None)
-        if slot is None:
-            return []
-        candidates: list[dict] = []
-
-        for emp in snapshot.employees:
-            ot_mins, _ = compute_ot_slices(emp, start_at, end_at)
-            trials = [AssignmentSpec(
-                employee_id=emp.id,
-                shift_id=shift_id,
-                position_id=position_id,
-                slot_no=slot,
-                segment_no=p,
-                start_at=s,
-                end_at=e,
-                home_team_id=emp.team_id,
-                assigned_team_id=shift.expected_team_id or emp.team_id,
-                overtime_minutes=compute_ot_slices(emp,s,e)[0],
-                is_split=len(requested)==1,
-                is_locked=False,
-            ) for p,s,e in requested]
-            report = self.validator.validate(snapshot, [*kept_specs, *trials])
-            emp_violations = [
-                {"code": v.code, "message": v.message}
-                for v in report.violations
-                if str(emp.id) == str(v.details.get("employee_id", ""))
-            ]
-            pref = snapshot.preferences.get((emp.id, shift_id))
-            candidates.append(
-                {
-                    "employee_id": emp.id,
-                    "eligible": len(emp_violations) == 0,
-                    "overtime_minutes": ot_mins,
-                    "same_team": shift.expected_team_id is None or emp.team_id == shift.expected_team_id,
-                    "preferred": pref is not None and pref.value == "PREFER",
-                    "violations": emp_violations,
-                }
-            )
-        candidates.sort(key=lambda c: (not c["eligible"], c["overtime_minutes"], not c["same_team"], not c["preferred"]))
-        return candidates
+        return evaluate_candidates(
+            snapshot,
+            kept_specs,
+            shift,
+            position_id,
+            requested,
+            self.validator,
+            include_ineligible=True,
+        )
 
     def request_overtime_consents(
         self,

@@ -46,6 +46,7 @@ export default function ProfilePage() {
       setError("Mật khẩu xác nhận không khớp.");
       return;
     }
+    if (submitting) return;
     setSubmitting(true);
     try {
       await api.changePassword(currentPassword, newPassword);

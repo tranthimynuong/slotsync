@@ -13,6 +13,7 @@ export type Zone = {
   teamByEmployee: Map<string, string>;
   teamCounts: Map<string, number>;
   status: "ok" | "danger" | "neutral";
+  statusLabel: string;
 };
 
 type Props = {
@@ -28,8 +29,8 @@ const point = (x: number, y: number, z = 0) => [400 + (x - y) * 0.86, 74 + (x + 
 const polygon = (vertices: number[][]) => vertices.map(([x, y, z]) => point(x, y, z).join(",")).join(" ");
 const vars = (v: Record<string, string | number>) => v as CSSProperties;
 
-const TEAM_COLORS = ["#0759e8", "#16a34a", "#f59e0b", "#8b5cf6"];
-const LAMP = { ok: "#22c55e", danger: "#ef4444", neutral: "#94a3b8" } as const;
+const TEAM_COLORS = ["#1559da", "#0284c7", "#2563eb", "#475569"];
+const LAMP = { ok: "#16a34a", danger: "#dc2626", neutral: "#64748b" } as const;
 
 function Block({ x, y, w, d, h, z = 0, top = "#eef5ff", front = "#b6cbe5", side = "#8ca9ce" }: { x: number; y: number; w: number; d: number; h: number; z?: number; top?: string; front?: string; side?: string }) {
   return (
@@ -203,15 +204,15 @@ function CornerBrackets({ yo }: { yo: number }) {
 
 function ZonePin({ zone, index, active, onSelect }: { zone: Zone; index: number; active: boolean; onSelect: (id: string) => void }) {
   const yo = index * 211;
-  const [ax, ay] = point(12, 78 + yo, 6);
-  const px = ax - 79;
-  const py = ay - 15;
-  const color = zone.status === "ok" ? "#16a34a" : zone.status === "danger" ? "#dc2626" : "#94a3b8";
-  const statusText = zone.required ? (zone.status === "ok" ? "Đủ định biên" : `Thiếu ${zone.required - zone.assigned} người`) : "Chưa có lịch";
+  const [ax, ay] = point(130, 78 + yo, 6);
+  const px = ax;
+  const py = ay - 66;
+  const color = zone.status === "ok" ? "#16a34a" : zone.status === "danger" ? "#dc2626" : "#64748b";
+  const statusText = zone.statusLabel;
   const Icon = zone.position.code === "MAINTENANCE" ? Wrench : Cog;
   return (
-    <g className={styles.zone} role="button" tabIndex={0} aria-pressed={active} aria-label={`${zone.position.name}: ${statusText}`} onClick={() => onSelect(zone.position.id)} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(zone.position.id); } }}>
-      <title>{`${zone.position.name} · ${statusText}${zone.required ? ` · ${zone.assigned}/${zone.required}` : ""}`}</title>
+    <g className={styles.zone} role="button" tabIndex={0} aria-pressed={active} aria-label={`${zone.position.code} · ${zone.position.name}: ${zone.assigned}/${zone.required} nhân sự · ${statusText}`} onClick={() => onSelect(zone.position.id)} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(zone.position.id); } }}>
+      <title>{`${zone.position.code} · ${zone.position.name} · ${zone.assigned}/${zone.required} nhân sự · ${statusText}`}</title>
       <polygon className={styles.zoneFloor} points={polygon([[12, 14 + yo], [250, 14 + yo], [250, 142 + yo], [12, 142 + yo]])} fill="#2563eb" fillOpacity={active ? 0.14 : 0} stroke="transparent" />
       {active && <polygon className={styles.zoneBorder} points={polygon([[12, 14 + yo], [250, 14 + yo], [250, 142 + yo], [12, 142 + yo]])} fill="none" stroke="#1d72f5" strokeWidth="1.6" strokeOpacity=".7" strokeLinejoin="round" />}
       {active && <CornerBrackets yo={yo} />}
@@ -225,8 +226,8 @@ function ZonePin({ zone, index, active, onSelect }: { zone: Zone; index: number;
           <div className={`${styles.pin} ${active ? styles.pinActive : ""}`}>
             <span className={styles.pinIcon}><Icon size={13} strokeWidth={2.2} /></span>
             <span className={styles.pinBody}>
-              <span className={styles.pinTitle}>{zone.position.name}</span>
-              <span className={styles.pinSub}><i className={styles.pinDot} style={{ background: active && zone.status === "neutral" ? "#bfdbfe" : color }} />{zone.required ? `${zone.assigned}/${zone.required} nhân sự` : statusText}</span>
+              <span className={styles.pinTitle}>{zone.position.code} · {zone.position.name}</span>
+              <span className={styles.pinSub}><i className={styles.pinDot} style={{ background: color }} />{`${zone.assigned}/${zone.required} nhân sự`}</span>
             </span>
           </div>
           <div className={`${styles.pinCaret} ${active ? styles.pinCaretActive : ""}`} />
@@ -237,64 +238,74 @@ function ZonePin({ zone, index, active, onSelect }: { zone: Zone; index: number;
 }
 
 export function FactoryMap({ zones, teams, selected, onSelect, motion }: Props) {
-  const [beaconX, beaconY] = point(309, 34, 72);
+  // Two areas share one column; larger factories expand to two columns.
+  const columns = zones.length > 2 ? 2 : 1;
+  const rows = Math.max(1, Math.ceil(zones.length / columns));
+  const width = (columns - 1) * 400 + 368;
+  const depth = rows * 211 - 54;
+  const left = 400 - depth * 0.86 - 48;
+  const top = -32;
+  const canvasWidth = (width + depth) * 0.86 + 96;
+  const canvasHeight = 74 + (width + depth) * 0.43 + 56 - top;
+  const layout = zones.map((zone, index) => {
+    const x = Math.floor(index / rows) * 400;
+    const y = (index % rows) * 211;
+    return { zone, x, y, transform: `translate(${x * 0.86 - y * 0.86} ${(x + y) * 0.43})` };
+  });
+  // Paint the farthest machinery first so adjacent rows retain their depth.
+  const scenes = [...layout].sort((a, b) => a.x + a.y - b.x - b.y);
+
   return (
-    <svg className={`${styles.map} ${motion ? "" : styles.paused}`} viewBox="0 0 800 455" role="group" aria-label="Sơ đồ 3D khu vực sản xuất và tổ được phân công">
+    <svg className={`${styles.map} ${motion ? "" : styles.paused}`} viewBox={`${left} ${top} ${canvasWidth} ${canvasHeight}`} role="group" aria-label="Sơ đồ 3D khu vực sản xuất và tổ được phân công">
       <defs>
         <linearGradient id="floorGrad" x1="0" y1="0" x2="1" y2="1"><stop stopColor="#f8fbff" /><stop offset="1" stopColor="#cddcee" /></linearGradient>
         <filter id="groundShadow" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="14" stdDeviation="13" floodColor="#2f5a96" floodOpacity=".2" /></filter>
         <filter id="pinGlow" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="0" stdDeviation="3.5" floodColor="#1d72f5" floodOpacity=".55" /></filter>
+        <clipPath id="factoryFloorClip"><polygon points={polygon([[0, 0], [width, 0], [width, depth], [0, depth]])} /></clipPath>
       </defs>
 
-      {/* Nền nhà máy có độ dày */}
       <g filter="url(#groundShadow)">
-        <polygon points={polygon([[0, 368, 0], [368, 368, 0], [368, 368, -14], [0, 368, -14]])} fill="#9db6d4" />
-        <polygon points={polygon([[368, 0, 0], [368, 368, 0], [368, 368, -14], [368, 0, -14]])} fill="#85a1c5" />
-        <polygon points={polygon([[0, 0], [368, 0], [368, 368], [0, 368]])} fill="url(#floorGrad)" stroke="#b4c9e2" />
+        <polygon points={polygon([[0, depth, 0], [width, depth, 0], [width, depth, -14], [0, depth, -14]])} fill="#9db6d4" />
+        <polygon points={polygon([[width, 0, 0], [width, depth, 0], [width, depth, -14], [width, 0, -14]])} fill="#85a1c5" />
+        <polygon points={polygon([[0, 0], [width, 0], [width, depth], [0, depth]])} fill="url(#floorGrad)" stroke="#b4c9e2" />
       </g>
-      {Array.from({ length: 7 }, (_, i) => (i + 1) * 46).map(v => (
-        <g key={v} stroke="#bfd0e6" strokeOpacity=".55" strokeWidth=".6">
-          <polyline points={polygon([[v, 0], [v, 368]])} fill="none" />
-          <polyline points={polygon([[0, v], [368, v]])} fill="none" />
+      <g stroke="#bfd0e6" strokeOpacity=".55" strokeWidth=".6" fill="none">
+        {Array.from({ length: Math.floor(width / 46) }, (_, i) => (i + 1) * 46).map(v => <polyline key={`x-${v}`} points={polygon([[v, 0], [v, depth]])} />)}
+        {Array.from({ length: Math.floor(depth / 46) }, (_, i) => (i + 1) * 46).map(v => <polyline key={`y-${v}`} points={polygon([[0, v], [width, v]])} />)}
+      </g>
+
+      {Array.from({ length: rows - 1 }, (_, row) => {
+        const yo = row * 211;
+        return (
+          <g key={row}>
+            <polygon points={polygon([[0, 157 + yo], [width, 157 + yo], [width, 210 + yo], [0, 210 + yo]])} fill="#7f98b8" />
+            {[157, 210].map(y => <polyline key={y} points={polygon([[0, y + yo], [width, y + yo]])} fill="none" stroke="#f2b632" strokeWidth="1.4" />)}
+            <polyline points={polygon([[0, 184 + yo], [width, 184 + yo]])} fill="none" stroke="#f5f9ff" strokeWidth="1.6" strokeDasharray="10 8" />
+            <path className={styles.routeFlow} d={`M ${point(8, 171 + yo).join(" ")} L ${point(width - 8, 171 + yo).join(" ")}`} stroke="#7cb7ff" strokeWidth="2.4" strokeLinecap="round" strokeDasharray="6 18" fill="none" />
+            <g clipPath="url(#factoryFloorClip)">
+              <Truck x={-60} y={160 + yo} len={width + 60} delay={-row * 4} dur={16} />
+              <Agv x={width + 30} y={190 + yo} len={-width - 60} delay={-3 - row * 2} dur={15} color="#1d65d6" dir={-1} />
+            </g>
+          </g>
+        );
+      })}
+
+      {scenes.map(({ zone, x, y, transform }) => (
+        <g key={zone.position.id} transform={transform}>
+          <ZoneScene zone={zone} index={0} teams={teams} />
+          <Block x={282} y={24} w={75} d={110} h={38} top="#f6faff" front="#c3d3e7" side="#9fb8d8" />
+          <Block x={289} y={34} w={60} d={42} h={2} z={38} top="#2c5fc4" front="#1d4aa0" side="#173d86" />
+          {[0, 1, 2].map(k => <polygon key={k} points={polygon([[290 + k * 23, 134], [307 + k * 23, 134], [307 + k * 23, 134, 18], [290 + k * 23, 134, 18]])} fill="#5f7ba0" stroke="#3f5a80" strokeWidth=".6" />)}
+          <Tree x={270} y={28} delay={-(x + y) / 211} />
+          <Tree x={270} y={124} delay={-(x + y) / 211 - 0.9} />
         </g>
       ))}
 
-      {/* Đường nội bộ */}
-      <polygon points={polygon([[0, 157], [368, 157], [368, 210], [0, 210]])} fill="#7f98b8" />
-      <polyline points={polygon([[0, 157], [368, 157]])} fill="none" stroke="#f2b632" strokeWidth="1.4" />
-      <polyline points={polygon([[0, 210], [368, 210]])} fill="none" stroke="#f2b632" strokeWidth="1.4" />
-      <polyline points={polygon([[0, 184], [368, 184]])} fill="none" stroke="#f5f9ff" strokeWidth="1.6" strokeDasharray="10 8" />
-      <path className={styles.routeFlow} d={`M ${point(8, 171).join(" ")} L ${point(360, 171).join(" ")}`} stroke="#7cb7ff" strokeWidth="2.4" strokeLinecap="round" strokeDasharray="6 18" fill="none" />
-      <path className={styles.routeFlowRev} d={`M ${point(8, 197).join(" ")} L ${point(360, 197).join(" ")}`} stroke="#6fd3c0" strokeWidth="2.4" strokeLinecap="round" strokeDasharray="6 18" fill="none" />
-
-      <ZoneScene zone={zones[0]} index={0} teams={teams} />
-
-      {/* Kho & khu điều hành phía sau */}
-      <Block x={282} y={12} w={75} d={123} h={54} top="#f6faff" front="#c3d3e7" side="#9fb8d8" />
-      <Block x={298} y={30} w={22} d={70} h={14} z={54} top="#bcd7fd" front="#9ebae1" side="#7699c9" />
-      {[0, 1, 2].map(k => <polygon key={k} points={polygon([[290 + k * 23, 135, 0], [307 + k * 23, 135, 0], [307 + k * 23, 135, 22], [290 + k * 23, 135, 22]])} fill="#5f7ba0" stroke="#3f5a80" strokeWidth=".6" />)}
-      <g className={styles.decorative}>
-        <circle className={styles.statusPulse} cx={beaconX} cy={beaconY} r="6" fill="#ef4444" opacity=".4" />
-        <circle className={styles.lampBlink} cx={beaconX} cy={beaconY} r="2.8" fill="#ef4444" stroke="#fff" strokeWidth=".7" />
-      </g>
-
-      {/* Phương tiện trên đường nội bộ */}
-      <Truck x={-60} y={160} len={380} delay={0} dur={16} />
-      <Agv x={-30} y={165} len={400} delay={-8} dur={16} color="#1d65d6" dir={1} />
-      <Agv x={400} y={188} len={-420} delay={-3} dur={15} color="#12a38f" dir={-1} />
-      <Agv x={400} y={190} len={-420} delay={-10.5} dur={15} color="#1d65d6" dir={-1} />
-
-      <ZoneScene zone={zones[1]} index={1} teams={teams} />
-
-      <Block x={282} y={235} w={75} d={105} h={32} top="#f6faff" front="#c6d6ea" side="#9fb8d8" />
-      <Block x={289} y={244} w={60} d={42} h={2} z={32} top="#2c5fc4" front="#1d4aa0" side="#173d86" />
-      {[0, 1, 2].map(k => <polygon key={k} points={polygon([[290 + k * 23, 340, 0], [307 + k * 23, 340, 0], [307 + k * 23, 340, 18], [290 + k * 23, 340, 18]])} fill="#5f7ba0" stroke="#3f5a80" strokeWidth=".6" />)}
-
-      {[0, 1, 2, 3].map(i => <Tree key={i} x={275} y={20 + i * 96} delay={-i * 0.9} />)}
-
-      {/* Lớp tương tác: ghim vị trí không gian kiểu FlowDock */}
-      {zones.slice(0, 2).map((zone, index) => (
-        <ZonePin key={zone.position.id} zone={zone} index={index} active={selected === zone.position.id} onSelect={onSelect} />
+      {/* Keep all badges above the scene and in the API's keyboard order. */}
+      {layout.map(({ zone, transform }) => (
+        <g key={zone.position.id} transform={transform}>
+          <ZonePin zone={zone} index={0} active={selected === zone.position.id} onSelect={onSelect} />
+        </g>
       ))}
     </svg>
   );

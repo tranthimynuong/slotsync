@@ -1,15 +1,11 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Check, CheckCircle2, Clock, Copy, Lock, Plus, QrCode, RefreshCw, RotateCcw, Send, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Check, CheckCircle2, Clock, Download, Lock, Plus, RefreshCw, RotateCcw, Send, ShieldAlert, X } from "lucide-react";
 import {
   api,
   type AttendanceAdjustment,
   type AttendanceEntry,
-  type AttendanceGate,
-  type AttendanceGeofence,
-  type GateQrToken,
-  type GeofenceNetworkMode,
   type TimesheetLine,
   type TimesheetPeriod,
   type TimesheetPeriodHistory,
@@ -19,6 +15,7 @@ import { useAuth } from "@/lib/auth";
 import { hasPermission } from "@/lib/rbac";
 import type { Employee, Team } from "@/lib/types";
 import { fmtDateTime, fmtMinutes } from "@/lib/time";
+import { downloadCsv } from "@/lib/exportUtils";
 import { Badge, EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/ui";
 
 const PERIOD_STATUS_LABEL: Record<TimesheetPeriod["status"], string> = {
@@ -33,8 +30,7 @@ export default function ManagerAttendancePage() {
   const isHR = hasPermission(user, "attendance.manage");
   const canConfirm = hasPermission(user, "attendance.confirm");
   const canReadTotals = isHR || user?.role === "manager";
-  const canViewGateKiosk = isHR || user?.role === "manager" || user?.role === "shift_lead";
-  const canSubmitReview = canConfirm || isHR;
+  const canSubmitReview = canConfirm;
 
   const [periods, setPeriods] = useState<TimesheetPeriod[]>([]);
   const [selectedId, setSelectedId] = useState("");
@@ -47,11 +43,12 @@ export default function ManagerAttendancePage() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [teamFilter, setTeamFilter] = useState("");
   const [empFilter, setEmpFilter] = useState("");
-  const [anomalyFilter, setAnomalyFilter] = useState<"ALL" | "ANOMALY" | "PENDING_OT" | "UNRESOLVED">("ALL");
+  const [anomalyFilter, setAnomalyFilter] = useState<"ALL" | "ANOMALY" | "PENDING_OT" | "UNRESOLVED" | "FRAUD_RISK">("ALL");
   const [drillEmpId, setDrillEmpId] = useState("");
   const [returnReasonInput, setReturnReasonInput] = useState("");
   const [adjNotes, setAdjNotes] = useState<Record<string, string>>({});
   const [entryNotes, setEntryNotes] = useState<Record<string, string>>({});
+  const [calendarSelection, setCalendarSelection] = useState("");
 
   const [newMonth, setNewMonth] = useState(() => {
     const d = new Date();
@@ -61,67 +58,26 @@ export default function ManagerAttendancePage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [geofence, setGeofence] = useState<AttendanceGeofence | null>(null);
-  const [site, setSite] = useState({
-    name: "",
-    latitude: "",
-    longitude: "",
-    radius_m: "150",
-    max_accuracy_m: "60",
-    edge_tolerance_m: "20",
-    network_mode: "SIGNAL" as GeofenceNetworkMode,
-    allowed_cidrs: "",
-    require_gate_qr: false,
-    qr_window_seconds: "30",
-  });
-  const [captureAccuracy, setCaptureAccuracy] = useState<number | null>(null);
-  const [gates, setGates] = useState<AttendanceGate[]>([]);
-  const [newGateCode, setNewGateCode] = useState("");
-  const [newGateName, setNewGateName] = useState("");
-  const [activeKioskGateId, setActiveKioskGateId] = useState<string | null>(null);
-  const [kioskQr, setKioskQr] = useState<GateQrToken | null>(null);
-  const [kioskRemainingSec, setKioskRemainingSec] = useState<number>(0);
-
-  // 1. Load static catalog ONCE (periods, employees, teams, geofence, gates) — never re-fetched on period switch
+  // Load periods, employees and teams once; period switches only reload detail.
   const loadCatalog = useCallback(async () => {
     setCatalogLoading(true);
     setError(null);
     try {
-      const [ps, emps, ts, geo, gateRows] = await Promise.all([
+      const [ps, emps, ts] = await Promise.all([
         api.listTimesheetPeriods(),
         api.employeeDirectory(),
         api.teams(),
-        isHR ? api.attendanceGeofence() : Promise.resolve(null),
-        canViewGateKiosk ? api.listAttendanceGates().catch(() => []) : Promise.resolve([]),
       ]);
       setPeriods(ps);
       setEmployees(emps.items);
       setTeams(ts.items);
-      setGates(gateRows);
-      if (isHR) {
-        setGeofence(geo);
-        if (geo) {
-          setSite({
-            name: geo.name,
-            latitude: geo.latitude !== undefined ? String(geo.latitude) : "",
-            longitude: geo.longitude !== undefined ? String(geo.longitude) : "",
-            radius_m: geo.radius_m !== undefined ? String(geo.radius_m) : "150",
-            max_accuracy_m: String(geo.max_accuracy_m),
-            edge_tolerance_m: String(geo.edge_tolerance_m ?? 20),
-            network_mode: geo.network_mode ?? "SIGNAL",
-            allowed_cidrs: (geo.allowed_cidrs ?? []).join(", "),
-            require_gate_qr: Boolean(geo.require_gate_qr),
-            qr_window_seconds: String(geo.qr_window_seconds ?? 30),
-          });
-        }
-      }
       setSelectedId((prev) => (prev && ps.some((p) => p.id === prev) ? prev : ps[0]?.id ?? ""));
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setCatalogLoading(false);
     }
-  }, [isHR, canViewGateKiosk]);
+  }, []);
 
   // 2. Load ONLY selected period detail when switching period or after period mutations
   const loadPeriodDetail = useCallback(
@@ -181,6 +137,39 @@ export default function ManagerAttendancePage() {
   };
 
   const selectedPeriod = periods.find((p) => p.id === selectedId) ?? null;
+  const attendanceOverview = useMemo(() => {
+    if (!selectedPeriod) return null;
+    const monthKey = selectedPeriod.period_month.slice(0, 7);
+    const [year, month] = monthKey.split("-").map(Number);
+    if (!year || !month || month > 12) return null;
+    const periodEntries = entries.filter((entry) => entry.period_id === selectedPeriod.id && entry.work_date.startsWith(monthKey));
+    const periodAdjustments = adjustments.filter((adjustment) => adjustment.period_id === selectedPeriod.id);
+    const rejectedIds = new Set(periodAdjustments.filter((adjustment) => adjustment.status === "REJECTED" && adjustment.entry_id).map((adjustment) => adjustment.entry_id));
+    const approvedIds = new Set(periodAdjustments.filter((adjustment) => adjustment.status === "APPROVED" && adjustment.entry_id).map((adjustment) => adjustment.entry_id));
+    const isRisk = (entry: AttendanceEntry) => entry.risk_level === "MEDIUM" || entry.risk_level === "HIGH" || Boolean(entry.fraud_flags?.length) || Boolean(entry.anomaly_code?.includes("OUTSIDE"));
+    const days = Array.from({ length: new Date(year, month, 0).getDate() }, (_, index) => {
+      const date = `${monthKey}-${String(index + 1).padStart(2, "0")}`;
+      const dailyEntries = periodEntries.filter((entry) => entry.work_date.slice(0, 10) === date);
+      let ok = 0;
+      let exception = 0;
+      let failed = 0;
+      for (const entry of dailyEntries) {
+        if (rejectedIds.has(entry.id) || entry.anomaly_code?.includes("MISSING_CHECK") || entry.anomaly_code?.includes("ERROR")) failed++;
+        else if (entry.anomaly_code || entry.late_minutes > 0 || entry.early_leave_minutes > 0 || isRisk(entry)) exception++;
+        else if (entry.check_in_at && entry.check_out_at) ok++;
+        else failed++;
+      }
+      return { date, day: index + 1, total: dailyEntries.length, ok, exception, failed };
+    });
+    const distribution = [
+      { label: "Đi muộn / Về sớm", count: periodEntries.filter((entry) => entry.late_minutes > 0 || entry.early_leave_minutes > 0).length, color: "var(--heat)" },
+      { label: "Thiếu check-out", count: periodEntries.filter((entry) => entry.anomaly_code?.includes("MISSING_CHECK_OUT") || Boolean(entry.check_in_at && !entry.check_out_at)).length, color: "var(--danger)" },
+      { label: "Rủi ro gian lận / Ngoài vùng", count: periodEntries.filter(isRisk).length, color: "var(--heat)" },
+      { label: "Đã xác nhận", count: periodEntries.filter((entry) => entry.confirmed_by_lead_id || entry.confirmed_by_manager_id || entry.anomaly_resolved || approvedIds.has(entry.id)).length, color: "var(--primary)" },
+    ];
+    return { monthKey, days, offset: (new Date(year, month - 1, 1).getDay() + 6) % 7, total: periodEntries.length, distribution };
+  }, [selectedPeriod, entries, adjustments]);
+  const selectedCalendarDay = attendanceOverview?.days.find((day) => day.date === calendarSelection);
 
   const filteredLines = useMemo(() => {
     return lines.filter((ln) => {
@@ -202,128 +191,13 @@ export default function ManagerAttendancePage() {
       if (anomalyFilter === "ANOMALY" && !e.anomaly_code) return false;
       if (anomalyFilter === "UNRESOLVED" && (!e.anomaly_code || e.anomaly_resolved)) return false;
       if (anomalyFilter === "PENDING_OT" && (e.pending_ot_minutes === 0 || e.ot_approved)) return false;
+      if (anomalyFilter === "FRAUD_RISK" && e.risk_level !== "MEDIUM" && e.risk_level !== "HIGH") return false;
       return true;
     });
   }, [entries, empMap, teamFilter, drillEmpId, empFilter, anomalyFilter]);
 
-  const saveGeofence = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      const cidrs = site.allowed_cidrs
-        .split(/[,\n]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const row = await api.configureAttendanceGeofence({
-        name: site.name.trim(),
-        latitude: Number(site.latitude),
-        longitude: Number(site.longitude),
-        radius_m: Number(site.radius_m),
-        max_accuracy_m: Number(site.max_accuracy_m),
-        edge_tolerance_m: Number(site.edge_tolerance_m),
-        network_mode: site.network_mode,
-        allowed_cidrs: cidrs,
-        require_gate_qr: site.require_gate_qr,
-        qr_window_seconds: Number(site.qr_window_seconds),
-      });
-      setGeofence(row);
-      toast("Đã cập nhật khuôn viên & chính sách chống gian lận chấm công.", "success");
-    } catch (err) {
-      toast((err as Error).message, "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const useCurrentLocation = () => {
-    if (!navigator.geolocation) {
-      toast("Trình duyệt không hỗ trợ định vị.", "error");
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const acc = Math.round(position.coords.accuracy);
-        setCaptureAccuracy(acc);
-        setSite((prev) => ({
-          ...prev,
-          latitude: String(position.coords.latitude),
-          longitude: String(position.coords.longitude),
-        }));
-        if (acc > 30) {
-          toast(`Cảnh báo: Sai số GPS hiện tại là ${acc} m (có thể do máy tính định vị qua IP/Wi-Fi). Nên kiểm tra lại tọa độ trên bản đồ.`, "info");
-        }
-      },
-      () => toast("Không lấy được vị trí. Hãy bật GPS hoặc nhập tọa độ thủ công.", "error"),
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
-    );
-  };
-
-  useEffect(() => {
-    if (!activeKioskGateId) {
-      setKioskQr(null);
-      setKioskRemainingSec(0);
-      return;
-    }
-    let cancelled = false;
-    let refreshTimer: number | undefined;
-    const fetchQr = async () => {
-      try {
-        const token = await api.getAttendanceGateQr(activeKioskGateId);
-        if (cancelled) return;
-        setKioskQr(token);
-        const msLeft = Math.max(1000, new Date(token.expires_at).getTime() - Date.now() + 250);
-        setKioskRemainingSec(Math.ceil(msLeft / 1000));
-        refreshTimer = window.setTimeout(fetchQr, msLeft);
-      } catch (err) {
-        if (!cancelled) toast((err as Error).message, "error");
-      }
-    };
-    void fetchQr();
-    const tick = window.setInterval(() => {
-      setKioskRemainingSec((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => {
-      cancelled = true;
-      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
-      window.clearInterval(tick);
-    };
-  }, [activeKioskGateId, toast]);
-
-  const createGate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newGateCode.trim() || !newGateName.trim()) return;
-    setBusy(true);
-    try {
-      const created = await api.createAttendanceGate({
-        gate_code: newGateCode.trim().toUpperCase(),
-        name: newGateName.trim(),
-      });
-      setGates((prev) => [...prev.filter((g) => g.id !== created.id), created]);
-      setNewGateCode("");
-      setNewGateName("");
-      toast(`Đã tạo cổng chấm công ${created.gate_code}.`, "success");
-    } catch (err) {
-      toast((err as Error).message, "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const deactivateGate = async (gateId: string) => {
-    setBusy(true);
-    try {
-      await api.deactivateAttendanceGate(gateId);
-      setGates((prev) => prev.filter((g) => g.id !== gateId));
-      if (activeKioskGateId === gateId) setActiveKioskGateId(null);
-      toast("Đã tắt cổng chấm công.", "info");
-    } catch (err) {
-      toast((err as Error).message, "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const createPeriod = async () => {
+    if (busy) return;
     setBusy(true);
     try {
       const p = await api.createTimesheetPeriod(`${newMonth}-01`);
@@ -337,8 +211,32 @@ export default function ManagerAttendancePage() {
     }
   };
 
+  const bulkConfirmFiltered = async (approveOt: boolean) => {
+    const targets = filteredEntries.filter(
+      (e) => !e.anomaly_resolved || (approveOt && e.pending_ot_minutes > 0 && !e.ot_approved),
+    );
+    if (targets.length === 0) return;
+    if (busy) return;
+    setBusy(true);
+    try {
+      for (const e of targets) {
+        await api.confirmAttendanceEntry(e.id, {
+          note: entryNotes[e.id]?.trim() || "Xác nhận hàng loạt theo bộ lọc",
+          approve_ot: approveOt && e.pending_ot_minutes > 0 && !e.ot_approved,
+        });
+      }
+      toast(`Đã xác nhận ${targets.length} dòng chấm công.`, "success");
+      if (selectedId) await loadPeriodDetail(selectedId);
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const reconcile = async () => {
     if (!selectedPeriod) return;
+    if (busy) return;
     setBusy(true);
     try {
       await api.reconcileTimesheetPeriod(selectedPeriod.id);
@@ -353,8 +251,10 @@ export default function ManagerAttendancePage() {
     }
   };
 
+
   const submitReview = async () => {
     if (!selectedPeriod) return;
+    if (busy) return;
     setBusy(true);
     try {
       const updated = await api.submitTimesheetReview(selectedPeriod.id, selectedPeriod.revision);
@@ -368,12 +268,14 @@ export default function ManagerAttendancePage() {
     }
   };
 
+
   const returnPeriod = async () => {
     if (!selectedPeriod) return;
     if (!returnReasonInput.trim()) {
       toast("Vui lòng nhập lý do trả lại kỳ bảng công.", "error");
       return;
     }
+    if (busy) return;
     setBusy(true);
     try {
       const updated = await api.returnTimesheetPeriod(selectedPeriod.id, selectedPeriod.revision, returnReasonInput.trim());
@@ -388,8 +290,10 @@ export default function ManagerAttendancePage() {
     }
   };
 
+
   const approvePeriod = async () => {
     if (!selectedPeriod) return;
+    if (busy) return;
     setBusy(true);
     try {
       const updated = await api.approveTimesheetPeriod(selectedPeriod.id, selectedPeriod.revision);
@@ -403,8 +307,10 @@ export default function ManagerAttendancePage() {
     }
   };
 
+
   const lockPeriod = async () => {
     if (!selectedPeriod) return;
+    if (busy) return;
     setBusy(true);
     try {
       const updated = await api.lockTimesheetPeriod(selectedPeriod.id, selectedPeriod.revision);
@@ -418,7 +324,9 @@ export default function ManagerAttendancePage() {
     }
   };
 
+
   const confirmEntry = async (entryId: string, approveOt = false) => {
+    if (busy) return;
     setBusy(true);
     try {
       const note = entryNotes[entryId]?.trim();
@@ -432,12 +340,14 @@ export default function ManagerAttendancePage() {
     }
   };
 
+
   const decideAdj = async (adjId: string, approved: boolean) => {
     const note = adjNotes[adjId]?.trim();
     if (!approved && !note) {
       toast("Vui lòng nhập lý do khi từ chối giải trình.", "error");
       return;
     }
+    if (busy) return;
     setBusy(true);
     try {
       await api.decideAttendanceAdjustment(adjId, approved, note || undefined);
@@ -449,6 +359,7 @@ export default function ManagerAttendancePage() {
       setBusy(false);
     }
   };
+
 
   return (
     <>
@@ -476,213 +387,47 @@ export default function ManagerAttendancePage() {
           <button type="button" className="btn btn--secondary btn--sm" onClick={() => selectedId && void loadPeriodDetail(selectedId)}>
             <RefreshCw size={14} /> Làm mới kỳ
           </button>
+          {selectedPeriod && filteredEntries.length > 0 && (
+            <button
+              type="button"
+              className="btn btn--secondary btn--sm"
+              onClick={() =>
+                downloadCsv(
+                  `bang-cong-${selectedPeriod.period_month.slice(0, 7)}.csv`,
+                  [
+                    "Nhân viên",
+                    "Ngày công",
+                    "Giờ vào thực tế",
+                    "Giờ ra thực tế",
+                    "Phút thực làm",
+                    "Phút thường",
+                    "Phút đêm",
+                    "OT chờ duyệt (phút)",
+                    "Ngoại lệ",
+                    "Rủi ro GPS",
+                    "Cờ gian lận",
+                  ],
+                  filteredEntries.map((e) => [
+                    empName(e.employee_id),
+                    e.work_date,
+                    e.check_in_at ? fmtDateTime(e.check_in_at) : "",
+                    e.check_out_at ? fmtDateTime(e.check_out_at) : "",
+                    e.actual_worked_minutes,
+                    e.regular_minutes,
+                    e.night_minutes,
+                    e.pending_ot_minutes,
+                    e.anomaly_code ?? "",
+                    e.risk_level ?? "LOW",
+                    (e.fraud_flags ?? []).join(" | "),
+                  ]),
+                )
+              }
+            >
+              <Download size={14} /> Xuất CSV
+            </button>
+          )}
         </div>
       </div>
-
-      {isHR && (
-        <section className="panel" aria-label="Cấu hình khuôn viên chấm công">
-          <div className="panel-head">
-            <div>
-              <h2 className="panel-title">Khuôn viên chấm công</h2>
-              <p className="panel-sub">
-                {geofence ? `Đang áp dụng: ${geofence.name}` : "Chưa cấu hình. Nhân viên chưa thể check-in."}{" "}
-                {geofence?.boundary ? "Đang kiểm tra vị trí theo đường bao khuôn viên." : "Nhập tâm khuôn viên và bán kính theo mét."}
-              </p>
-            </div>
-          </div>
-          <form className="panel-body geofence-form" onSubmit={saveGeofence}>
-            <label>
-              Tên xưởng
-              <input className="input" required value={site.name} onChange={(e) => setSite({ ...site, name: e.target.value })} />
-            </label>
-            {!geofence?.boundary && (
-              <>
-                <label>
-                  Vĩ độ
-                  <input className="input" type="number" step="any" min="-90" max="90" required value={site.latitude} onChange={(e) => setSite({ ...site, latitude: e.target.value })} />
-                </label>
-                <label>
-                  Kinh độ
-                  <input className="input" type="number" step="any" min="-180" max="180" required value={site.longitude} onChange={(e) => setSite({ ...site, longitude: e.target.value })} />
-                </label>
-                <label>
-                  Bán kính (m)
-                  <input className="input" type="number" min="30" max="2000" required value={site.radius_m} onChange={(e) => setSite({ ...site, radius_m: e.target.value })} />
-                </label>
-              </>
-            )}
-            <label>
-              Sai số GPS tối đa (m)
-              <input className="input" type="number" min="10" max="500" required value={site.max_accuracy_m} onChange={(e) => setSite({ ...site, max_accuracy_m: e.target.value })} />
-            </label>
-            <label>
-              Dung sai biên trong xưởng (m)
-              <input className="input" type="number" min="0" max="100" required value={site.edge_tolerance_m} onChange={(e) => setSite({ ...site, edge_tolerance_m: e.target.value })} />
-            </label>
-            <label>
-              Kiểm tra Wi-Fi xưởng (IP)
-              <select
-                className="select"
-                value={site.network_mode}
-                onChange={(e) => setSite({ ...site, network_mode: e.target.value as GeofenceNetworkMode })}
-              >
-                <option value="OFF">Tắt</option>
-                <option value="SIGNAL">Cảnh báo rủi ro (SIGNAL)</option>
-                <option value="STRICT">Bắt buộc đúng IP xưởng (STRICT)</option>
-              </select>
-            </label>
-            <label style={{ gridColumn: "1 / -1" }}>
-              Dải IP / CIDR Wi-Fi xưởng (phân tách dấu phẩy, VD: 203.162.4.190/32, 10.0.0.0/8)
-              <input
-                className="input"
-                placeholder="Để trống nếu chưa giới hạn IP"
-                value={site.allowed_cidrs}
-                onChange={(e) => setSite({ ...site, allowed_cidrs: e.target.value })}
-              />
-            </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <input
-                type="checkbox"
-                checked={site.require_gate_qr}
-                onChange={(e) => setSite({ ...site, require_gate_qr: e.target.checked })}
-              />
-              Bắt buộc quét QR động tại cổng
-            </label>
-            <label>
-              Chu kỳ đổi QR (giây)
-              <input
-                className="input"
-                type="number"
-                min="15"
-                max="120"
-                required
-                value={site.qr_window_seconds}
-                onChange={(e) => setSite({ ...site, qr_window_seconds: e.target.value })}
-              />
-            </label>
-            {!geofence?.boundary && (
-              <button type="button" className="btn btn--secondary" onClick={useCurrentLocation}>
-                Lấy vị trí hiện tại
-              </button>
-            )}
-            <button type="submit" className="btn btn--primary" disabled={busy}>
-              Lưu khuôn viên
-            </button>
-            {captureAccuracy !== null && (
-              <p style={{ gridColumn: "1 / -1", fontSize: 12.5, color: captureAccuracy > 30 ? "var(--warn, #b45309)" : "var(--ink-muted)" }}>
-                Sai số tọa độ vừa lấy: <strong>{captureAccuracy} m</strong>
-                {captureAccuracy > 30 && " — Sai số lớn (> 30 m), khuyến nghị đối chiếu tọa độ trên bản đồ trước khi lưu."}
-              </p>
-            )}
-          </form>
-        </section>
-      )}
-
-      {canViewGateKiosk && (
-        <section className="panel" aria-label="Cổng chấm công và QR động" style={{ marginBottom: 14 }}>
-          <div className="panel-head">
-            <div>
-              <h2 className="panel-title">Cổng chấm công & Kiosk QR động</h2>
-              <p className="panel-sub">
-                Mã QR động đổi liên tục theo chu kỳ HMAC-SHA256 để chống giả lập GPS từ xa.
-              </p>
-            </div>
-          </div>
-          <div className="panel-body" style={{ display: "grid", gap: 12 }}>
-            {isHR && (
-              <form onSubmit={createGate} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                <input
-                  className="input"
-                  style={{ width: 160 }}
-                  placeholder="Mã cổng (VD: GATE-A)"
-                  value={newGateCode}
-                  onChange={(e) => setNewGateCode(e.target.value)}
-                  required
-                />
-                <input
-                  className="input"
-                  style={{ flex: "1 1 220px" }}
-                  placeholder="Tên cổng (VD: Cổng chính xưởng 1)"
-                  value={newGateName}
-                  onChange={(e) => setNewGateName(e.target.value)}
-                  required
-                />
-                <button type="submit" className="btn btn--secondary btn--sm" disabled={busy || !geofence}>
-                  <Plus size={14} /> Thêm cổng QR
-                </button>
-              </form>
-            )}
-            {gates.length === 0 ? (
-              <p style={{ fontSize: 13, color: "var(--ink-muted)" }}>Chưa có cổng chấm công QR nào đang hoạt động.</p>
-            ) : (
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                {gates.map((g) => (
-                  <div
-                    key={g.id}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 8,
-                      padding: "6px 10px",
-                      border: "1px solid var(--line)",
-                      borderRadius: 8,
-                    }}
-                  >
-                    <strong>{g.gate_code}</strong>
-                    <span style={{ fontSize: 13, color: "var(--ink-muted)" }}>{g.name}</span>
-                    <button
-                      type="button"
-                      className={activeKioskGateId === g.id ? "btn btn--primary btn--sm" : "btn btn--secondary btn--sm"}
-                      onClick={() => setActiveKioskGateId(activeKioskGateId === g.id ? null : g.id)}
-                    >
-                      <QrCode size={14} /> {activeKioskGateId === g.id ? "Ẩn Kiosk" : "Hiện QR động"}
-                    </button>
-                    {isHR && (
-                      <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={() => deactivateGate(g.id)} title="Tắt cổng">
-                        <Trash2 size={14} />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-            {kioskQr && (
-              <div
-                style={{
-                  padding: 14,
-                  border: "1px dashed var(--line)",
-                  borderRadius: 10,
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  flexWrap: "wrap",
-                  gap: 12,
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>
-                    Kiosk cổng <strong>{kioskQr.gate_code}</strong> ({kioskQr.gate_name}) · Đổi mã sau{" "}
-                    <strong className="tabular">{kioskRemainingSec}s</strong>
-                  </div>
-                  <div style={{ fontFamily: "var(--font-mono)", fontSize: 16, fontWeight: 600, marginTop: 4 }}>
-                    {kioskQr.qr_token}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn--secondary btn--sm"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(kioskQr.qr_token);
-                    toast("Đã sao chép mã QR động.", "success");
-                  }}
-                >
-                  <Copy size={14} /> Sao chép mã
-                </button>
-              </div>
-            )}
-          </div>
-        </section>
-      )}
 
       {selectedPeriod && (
         <section className="panel" style={{ marginBottom: 14 }}>
@@ -765,6 +510,15 @@ export default function ManagerAttendancePage() {
                 >
                   <Clock size={14} /> OT chờ xác nhận: <strong>{readiness.pending_ot_entries_count} ca ({fmtMinutes(readiness.pending_ot_minutes)})</strong>
                 </button>
+                {(readiness.unconfirmed_high_risk_count ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={() => setAnomalyFilter("FRAUD_RISK")}
+                  >
+                    <ShieldAlert size={14} /> Rủi ro GPS HIGH: <strong>{readiness.unconfirmed_high_risk_count}</strong>
+                  </button>
+                )}
                 <Badge tone={readiness.pending_adjustments_count > 0 ? "warn" : "neutral"}>
                   Giải trình chờ duyệt: {readiness.pending_adjustments_count}
                 </Badge>
@@ -825,6 +579,7 @@ export default function ManagerAttendancePage() {
           <option value="UNRESOLVED">Còn ngoại lệ chưa xử lý</option>
           <option value="PENDING_OT">Có OT chờ xác nhận</option>
           <option value="ANOMALY">Có ngoại lệ</option>
+          <option value="FRAUD_RISK">Cảnh báo rủi ro GPS (MEDIUM/HIGH)</option>
         </select>
         {drillEmpId && (
           <button type="button" className="btn btn--secondary btn--sm" onClick={() => setDrillEmpId("")}>
@@ -839,6 +594,69 @@ export default function ManagerAttendancePage() {
         <LoadingPanel rows={5} />
       ) : (
         <>
+          {selectedPeriod && attendanceOverview && !error && (
+            <section aria-labelledby="attendance-overview-title" style={{ marginBottom: 16 }}>
+              <h2 id="attendance-overview-title" className="panel-title" style={{ marginBottom: 12 }}>Lịch chấm công tháng & Phân bố ngoại lệ</h2>
+              <div className="attendance-overview-grid">
+                <div className="panel">
+                  <div className="panel-head" style={{ flexWrap: "wrap", gap: 8 }}>
+                    <div>
+                      <h3 className="panel-title">Tháng {attendanceOverview.monthKey.slice(5)} / {attendanceOverview.monthKey.slice(0, 4)}</h3>
+                      <p className="panel-sub">{attendanceOverview.total.toLocaleString("vi-VN")} dòng công trong kỳ · Chọn ngày để xem trạng thái</p>
+                    </div>
+                    <Badge tone="accent">{PERIOD_STATUS_LABEL[selectedPeriod.status]}</Badge>
+                  </div>
+                  <div className="panel-body">
+                    <div className="attendance-legend">
+                      {[{ label: "Đúng giờ", color: "var(--ok)" }, { label: "Ngoại lệ", color: "var(--heat)" }, { label: "Bị từ chối / Lỗi", color: "var(--danger)" }].map((item) => (
+                        <span key={item.label}><i style={{ background: item.color }} />{item.label}</span>
+                      ))}
+                    </div>
+                    <div className="attendance-month" aria-label={`Lịch chấm công ${attendanceOverview.monthKey}`}>
+                      {["T2", "T3", "T4", "T5", "T6", "T7", "CN"].map((day) => <span key={day} className="attendance-weekday">{day}</span>)}
+                      {Array.from({ length: attendanceOverview.offset }, (_, index) => <span key={`blank-${index}`} aria-hidden="true" />)}
+                      {attendanceOverview.days.map((day) => (
+                        <button
+                          type="button"
+                          key={day.date}
+                          className={`attendance-day${selectedCalendarDay?.date === day.date ? " attendance-day--selected" : ""}`}
+                          aria-pressed={selectedCalendarDay?.date === day.date}
+                          aria-label={`Ngày ${day.day}: ${day.total} dòng công, ${day.ok} đúng giờ, ${day.exception} ngoại lệ, ${day.failed} bị từ chối hoặc lỗi`}
+                          onClick={() => setCalendarSelection((previous) => previous === day.date ? "" : day.date)}
+                        >
+                          <strong className="tabular-nums">{day.day}</strong>
+                          <span className="attendance-day-count tabular-nums">{day.total > 0 ? `${day.total} lượt` : "—"}</span>
+                          <span className="attendance-day-dots" aria-hidden="true">
+                            {day.ok > 0 && <i style={{ background: "var(--ok)" }} />}
+                            {day.exception > 0 && <i style={{ background: "var(--heat)" }} />}
+                            {day.failed > 0 && <i style={{ background: "var(--danger)" }} />}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="attendance-day-summary" aria-live="polite">
+                      {selectedCalendarDay ? <><strong>Ngày {selectedCalendarDay.day}</strong><span>{selectedCalendarDay.ok} đúng giờ · {selectedCalendarDay.exception} ngoại lệ · {selectedCalendarDay.failed} bị từ chối / lỗi</span><button type="button" className="btn btn--secondary btn--sm" onClick={() => setCalendarSelection("")}>Bỏ chọn</button></> : <span>{attendanceOverview.total > 0 ? "Mỗi lượt tương ứng một dòng công theo ca." : "Chưa có dữ liệu chấm công trong tháng này."}</span>}
+                    </div>
+                  </div>
+                </div>
+                <div className="panel">
+                  <div className="panel-head"><div><h3 className="panel-title">Phân bố ngoại lệ trong kỳ</h3><p className="panel-sub">Toàn bộ dữ liệu của kỳ đang chọn</p></div></div>
+                  <div className="panel-body" style={{ display: "grid", gap: 24 }}>
+                    {attendanceOverview.distribution.map((item) => {
+                      const percentage = attendanceOverview.total > 0 ? item.count / attendanceOverview.total * 100 : 0;
+                      return (
+                        <div key={item.label}>
+                          <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginBottom: 9, fontSize: 13 }}><span>{item.label}</span><strong className="tabular-nums">{item.count.toLocaleString("vi-VN")} <span style={{ color: "var(--text-3)", fontWeight: 400 }}>· {percentage.toLocaleString("vi-VN", { maximumFractionDigits: 1 })}%</span></strong></div>
+                          <div role="progressbar" aria-label={item.label} aria-valuemin={0} aria-valuemax={attendanceOverview.total || 1} aria-valuenow={item.count} style={{ height: 8, borderRadius: 99, background: "var(--track)", overflow: "hidden" }}><div style={{ width: `${percentage}%`, height: "100%", borderRadius: 99, background: item.color }} /></div>
+                        </div>
+                      );
+                    })}
+                    <p className="panel-sub">Tỷ lệ trên {attendanceOverview.total.toLocaleString("vi-VN")} dòng công. Một dòng có thể thuộc nhiều nhóm; xác nhận không xóa dấu hiệu ngoại lệ.</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
           {canReadTotals && (
             <section className="panel" style={{ marginBottom: 16 }}>
               <div className="panel-head">
@@ -880,11 +698,21 @@ export default function ManagerAttendancePage() {
           )}
 
           <section className="panel" style={{ marginBottom: 16 }}>
-            <div className="panel-head">
+            <div className="panel-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
               <h2 className="panel-title">
                 Chi tiết công theo ca ({filteredEntries.length})
                 {drillEmpId ? ` · ${empName(drillEmpId)}` : ""}
               </h2>
+              {canConfirm && selectedPeriod?.status !== "LOCKED" && filteredEntries.some((e) => !e.anomaly_resolved || (e.pending_ot_minutes > 0 && !e.ot_approved)) && (
+                <button
+                  type="button"
+                  className="btn btn--primary btn--sm"
+                  disabled={busy}
+                  onClick={() => void bulkConfirmFiltered(user?.role === "manager")}
+                >
+                  <Check size={14} /> Xác nhận tất cả theo bộ lọc
+                </button>
+              )}
             </div>
             {filteredEntries.length === 0 ? (
               <div className="panel-body" style={{ color: "var(--text-3)", fontSize: 13 }}>
@@ -908,6 +736,15 @@ export default function ManagerAttendancePage() {
                       ) : (
                         <Badge tone="ok">Hợp lệ</Badge>
                       )}
+                      {e.risk_level && e.risk_level !== "LOW" && (
+                        <>
+                          {" "}
+                          <Badge tone={e.risk_level === "HIGH" ? "danger" : "warn"}>
+                            <ShieldAlert size={11} style={{ marginRight: 4 }} />
+                            GPS {e.risk_level} ({e.risk_score ?? 0}){e.fraud_flags && e.fraud_flags.length > 0 ? `: ${e.fraud_flags.join(", ")}` : ""}
+                          </Badge>
+                        </>
+                      )}
                       <div className="tabular" style={{ fontSize: 12, color: "var(--text-2)" }}>
                         Lịch: {e.scheduled_start_at && e.scheduled_end_at ? `${fmtDateTime(e.scheduled_start_at)} → ${fmtDateTime(e.scheduled_end_at)}` : "Ngoài lịch"} · Thực tế:{" "}
                         {e.check_in_at ? fmtDateTime(e.check_in_at) : "Thiếu"} → {e.check_out_at ? fmtDateTime(e.check_out_at) : "Thiếu"}
@@ -923,7 +760,11 @@ export default function ManagerAttendancePage() {
                         {e.resolution_note ? ` · Ghi chú: ${e.resolution_note}` : ""}
                       </div>
                     </div>
-                    {canConfirm && selectedPeriod?.status !== "LOCKED" && (!e.anomaly_resolved || (e.pending_ot_minutes > 0 && !e.ot_approved)) && (
+                    {canConfirm &&
+                      selectedPeriod?.status !== "LOCKED" &&
+                      (!e.anomaly_resolved ||
+                        (e.pending_ot_minutes > 0 && !e.ot_approved) ||
+                        (e.risk_level === "HIGH" && !e.confirmed_by_manager_id)) && (
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                         <input
                           className="input"
@@ -1025,6 +866,23 @@ export default function ManagerAttendancePage() {
           )}
         </>
       )}
+      <style jsx>{`
+        .tabular-nums { font-variant-numeric: tabular-nums; }
+        .attendance-overview-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+        .attendance-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; color: var(--text-2); font-size: 11px; }
+        .attendance-legend span { display: inline-flex; align-items: center; gap: 5px; }
+        .attendance-legend i, .attendance-day-dots i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex: none; }
+        .attendance-month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+        .attendance-weekday { text-align: center; font-size: 11px; color: var(--text-3); padding-bottom: 7px; }
+        .attendance-day { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 0; min-height: 76px; padding: 8px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface-muted); color: var(--text); cursor: pointer; text-align: left; font-size: 12px; }
+        .attendance-day:hover { background: var(--primary-tint); border-color: var(--primary); }
+        .attendance-day--selected { background: var(--primary-soft); border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+        .attendance-day-count { color: var(--text-3); font-size: 10px; overflow-wrap: anywhere; }
+        .attendance-day-dots { display: flex; gap: 4px; min-height: 6px; margin-top: auto; }
+        .attendance-day-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 46px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hairline); color: var(--text-2); font-size: 12px; }
+        @media (max-width: 1000px) { .attendance-overview-grid { grid-template-columns: minmax(0, 1fr); } }
+        @media (max-width: 480px) { .attendance-month { gap: 3px; } .attendance-day { min-height: 70px; padding: 5px 3px; } .attendance-day-dots { gap: 3px; } .attendance-day-dots i { width: 5px; height: 5px; } }
+      `}</style>
     </>
   );
 }

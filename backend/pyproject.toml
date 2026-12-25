@@ -1,6 +1,6 @@
 [project]
 name = "slotsync-backend"
-version = "5.1.0"
+version = "7.0.0"
 description = "SlotSync Workforce Scheduling Backend — MVVM FastAPI + OR-Tools CP-SAT + PostgreSQL 16+"
 requires-python = ">=3.11"
 dependencies = [
@@ -16,6 +16,8 @@ dependencies = [
     "pyjwt>=2.9.0",
     "ortools>=9.11.4210",
     "tzdata>=2024.2",
+    "google-genai>=1.0.0",
+    "python-dotenv>=1.0.1",
 ]
 
 [dependency-groups]
@@ -39,3 +41,4 @@ ignore = ["E501", "B008"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = ["integration: tests requiring a PostgreSQL database"]

@@ -1,6 +1,6 @@
 # SlotSync
 
-Ứng dụng web hỗ trợ lập lịch nhân sự theo module cho bộ phận sản xuất hoạt động liên tục. Hệ thống quản lý kế hoạch năm, tháng, tuần; đơn nghỉ, đăng ký tăng ca, điều phối nhân sự và các nghiệp vụ nhân sự liên quan.
+Ứng dụng web hỗ trợ lập lịch và tái lập lịch nhân sự 24/7 theo module cho bộ phận sản xuất vận hành liên tục (**SlotSync v6.0**). Hệ thống tích hợp tối ưu hóa ràng buộc bằng Google OR-Tools CP-SAT (kèm tầng cân bằng tải Fairness & Warm-start), kiểm tra quy tắc độc lập `RuleValidator` (`BR01–BR13`), lập kế hoạch phân cấp Năm/Tháng/Tuần, đổi ca ngang hàng (`Shift Swaps`), chấm công GPS Geofencing chống gian lận, tính lương/phiếu lương tháng, trợ lý AI Copilot và phân quyền RBAC 6 vai trò kết hợp PostgreSQL RLS.
 
 ## Tài liệu dự án
 

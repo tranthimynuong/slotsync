@@ -1,32 +1,43 @@
 # SlotSync Frontend
 
-Giao diện Next.js App Router + TypeScript cho hệ thống lập lịch và tái lập lịch ca 24/7 **SlotSync**.
+Giao diện **Next.js (App Router) + React + TypeScript** tổ chức theo mô hình MVVM cho hệ thống quản lý lịch làm việc 24/7, chấm công, đổi ca và bảng lương **SlotSync (v6.0)**.
 
-## Chạy cục bộ
+## Kết nối Live API
 
-```bash
+Toàn bộ giao diện kết nối trực tiếp tới Backend FastAPI (`/api/v1/*`, không có chế độ mock). Tạo tệp `.env.local` từ `frontend/.env.example`:
+
+```env
+NEXT_PUBLIC_API_BASE=http://127.0.0.1:8000
+```
+
+## Chạy cục bộ & Kiểm tra kiểu dữ liệu
+
+```powershell
 cd frontend
 npm install
 npm run dev
 ```
 
-Mở `http://localhost:3000`. Mặc định chạy ở chế độ `mock` (dữ liệu mẫu 30 nhân viên, 4 tổ, 2 vị trí, chạy hoàn toàn trong trình duyệt qua hợp đồng `/api/v1`).
+Mở `http://localhost:3000`. Kiểm tra TypeScript trước khi commit:
 
-Để kết nối FastAPI thật, tạo `.env.local` từ `.env.example`:
-
-```env
-NEXT_PUBLIC_API_MODE=live
-NEXT_PUBLIC_API_BASE=http://localhost:8000
+```powershell
+npm run typecheck
 ```
 
-## Tài khoản demo (mật khẩu: `slotsync`)
+## Phân khu giao diện theo 6 vai trò RBAC
 
-- **Quản lý**: `quanly@slotsync.vn`
-- **Nhân viên xin nghỉ ca đêm thứ Tư**: `khoa@slotsync.vn` (Trần Minh Khoa – NV015)
-- **Nhân viên nhận làm thêm 01:00–07:00**: `hung@slotsync.vn` (Lê Văn Hùng – NV024)
-- **Nhân viên nhận nửa ca 19:00–01:00**: `ha@slotsync.vn` (Đặng Thu Hà – NV018)
-- **Nhân viên thay trọn ca (Nhánh 1)**: `bao@slotsync.vn` (Phạm Quốc Bảo – NV017)
+- **Chung:** `/login`, `/profile`, `/privacy`
+- **Quản trị (`/admin`):** Quản lý tài khoản, phân quyền 6 vai trò, nhật ký kỹ thuật, thông báo.
+- **Điều phối & Vận hành (`/manager`):** Tổng quan xưởng & bản đồ khu vực (`FactoryMap`), kế hoạch năm/tháng/tuần (`/manager/schedule`, `/manager/scheduling`), chỉnh sửa bản nháp & gợi ý ứng viên (`/manager/drafts/[id]`), lịch sử phiên bản (`/manager/versions`), duyệt đơn nghỉ/OT/đổi ca (`/manager/leave`, `/manager/requests`), sự cố (`/manager/incidents`), nhân sự (`/manager/people`), chấm công & geofence (`/manager/attendance`), bảng lương (`/manager/payroll`).
+- **Nhân viên (`/employee`):** Lịch công bố cá nhân & chấm công GPS, gửi nguyện vọng (kèm AI phân tích tiếng Việt `/employee/preferences`), đơn nghỉ phép (`/employee/leave`), xác nhận OT (`/employee/overtime`), đổi ca 1-1 / nhượng ca mở (`/employee/swaps`), phiếu lương cá nhân (`/employee/payslips`).
+- **Tích hợp AI Copilot:** Nút trợ lý AI trên thanh điều hướng hỗ trợ hỏi đáp quy tắc ca và phân tích nguyện vọng tiếng Việt.
 
-## Kiểm thử nhanh 4 nhánh tình huống
+## Tài khoản demo (sau khi chạy `seed.load_baseline`)
 
-Dùng nút **Kịch bản: Nhánh X** trên thanh trên cùng để chuyển nhanh giữa 4 nhánh tình huống ca bảo trì đêm thứ Tư (19:00–07:00), đổi vai trò mà không cần nhập lại mật khẩu, hoặc bật mô phỏng lỗi mạng / hết hạn phiên.
+Mật khẩu mẫu (chỉ dùng cho môi trường dev/demo cục bộ): `SlotSync@2027`
+
+- **ADMIN:** `admin@slotsync.vn`
+- **MANAGER:** `manager@slotsync.vn` (hoặc `quanly@slotsync.vn` tùy kịch bản seed)
+- **TEAM_LEAD:** `team_lead@slotsync.vn`
+- **HR:** `hr@slotsync.vn`
+- **EMPLOYEE:** `employee@slotsync.vn`

@@ -31,7 +31,12 @@ from app.scheduling.payroll_engine import (
     TimesheetInput,
     calculate_payslip,
 )
-from app.schemas.payroll import CompensationTermCreate, EmployeeAccrualOut, PayrollPeriodCreate, PayrollRunAction
+from app.schemas.payroll import (
+    CompensationTermCreate,
+    EmployeeAccrualOut,
+    PayrollPeriodCreate,
+    PayrollRunAction,
+)
 
 
 class PayrollViewModel:
@@ -282,7 +287,7 @@ class PayrollViewModel:
             ).order_by(EmploymentTerm.effective_from.desc()))
 
             emp_adjs = post_lock_by_emp.get(ln.employee_id, [])
-            def _sum_delta(key: str, fallback: int = 0) -> int:
+            def _sum_delta(key: str, fallback: int = 0, emp_adjs=emp_adjs) -> int:
                 total = 0
                 for adj in emp_adjs:
                     bd = adj.delta_breakdown or {}

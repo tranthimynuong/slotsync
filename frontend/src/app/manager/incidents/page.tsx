@@ -79,6 +79,7 @@ export default function ManagerIncidentsPage() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitting(true);
     try {
       await api.createIncident({
@@ -103,6 +104,7 @@ export default function ManagerIncidentsPage() {
       toast("Vui lòng nhập ghi chú phương án xử lý sự cố.", "warning");
       return;
     }
+    if (submitting) return;
     setSubmitting(true);
     try {
       await api.resolveIncident(id, resolveNote.trim());

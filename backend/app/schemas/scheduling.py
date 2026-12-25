@@ -150,9 +150,13 @@ class CandidateViolationOut(BaseModel):
 class CandidateOut(BaseModel):
     employee_id: UUID
     eligible: bool
+    score: int = 0
     overtime_minutes: int
+    weekly_minutes: int = 0
     same_team: bool
     preferred: bool
+    avoid: bool = False
+    reasons: list[str] = []
     violations: list[CandidateViolationOut] = []
 
 
@@ -176,11 +180,11 @@ class ScheduleDiffOut(BaseModel):
 
 class RuleVersionCreate(BaseModel):
     min_rest_hours: int = Field(default=12, ge=0, le=24)
-    max_shifts_week: int = Field(default=4, ge=1, le=7)
+    max_shifts_week: int = Field(default=6, ge=1, le=7)
     max_hours_week: int = Field(default=48, ge=12, le=84)
-    ot_daily_limit_minutes: int = Field(default=360, ge=0, le=720)
-    ot_monthly_limit_minutes: int = Field(default=1440, ge=0, le=7200)
-    ot_yearly_limit_minutes: int = Field(default=7200, ge=0, le=36000)
+    ot_daily_limit_minutes: int = Field(default=240, ge=0, le=720)
+    ot_monthly_limit_minutes: int = Field(default=2400, ge=0, le=7200)
+    ot_yearly_limit_minutes: int = Field(default=12000, ge=0, le=36000)
     ot_response_ttl_hours: int = Field(default=24, ge=1, le=168)
     ot_min_lead_hours: int = Field(default=2, ge=0, le=24)
 

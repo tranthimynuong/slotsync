@@ -150,16 +150,26 @@ class CPSATSolver:
                         continue
 
                     # BR03 against boundary assignments from adjacent weeks
+                    eligible = True
                     for b_s, b_e in emp.boundary_assignments:
                         if overlap_minutes(seg_s, seg_e, b_s, b_e) > 0:
                             model.Add(var == 0)
+                            eligible = False
                             break
                         if seg_s >= b_e and (seg_s - b_e) < min_rest:
                             model.Add(var == 0)
+                            eligible = False
                             break
                         if b_s >= seg_e and (b_s - seg_e) < min_rest:
                             model.Add(var == 0)
+                            eligible = False
                             break
+                    if (
+                        eligible
+                        and snapshot.mode == OptimizationMode.REPLAN
+                        and (emp.id, d.shift_id, d.position_id, p) in base_set
+                    ):
+                        model.AddHint(var, 1)
 
         # Shortage variables u[(shift_id, pos_id, seg_no)]
         u: dict[tuple[UUID, UUID, int], cp_model.IntVar] = {}
@@ -344,6 +354,27 @@ class CPSATSolver:
             balance_vars.append(diff_var)
         balance_expr = sum(balance_vars)
 
+        # Workload fairness (min-max spread across employees available for at least 1 shift)
+        active_emp_indices = [
+            e_i
+            for e_i, emp in enumerate(employees)
+            if any(
+                is_employee_employed(emp, s.start_at, s.end_at)
+                and not has_approved_leave_conflict(emp, s.start_at, s.end_at)
+                for s in snapshot.shifts
+            )
+        ]
+        if len(active_emp_indices) >= 2:
+            max_cap = rules.max_hours_week * 60
+            min_assigned = model.NewIntVar(0, max_cap, "fair_min_mins")
+            max_assigned = model.NewIntVar(0, max_cap, "fair_max_mins")
+            for e_i in active_emp_indices:
+                model.Add(min_assigned <= emp_assigned_mins_expr[e_i])
+                model.Add(emp_assigned_mins_expr[e_i] <= max_assigned)
+            fairness_expr: cp_model.LinearExpr | int = max_assigned - min_assigned
+        else:
+            fairness_expr = 0
+
         # Preference penalty (minimize: PREFER=-1, NEUTRAL=0, AVOID=+1)
         pref_terms = []
         for e_i, emp in enumerate(employees):
@@ -359,12 +390,13 @@ class CPSATSolver:
 
         if snapshot.mode == OptimizationMode.INITIAL:
             tiers = [
-                ("shortage", shortage_expr, 0.30),
-                ("ot", ot_expr, 0.20),
-                ("ot_volunteer", unregistered_ot_expr, 0.15),
-                ("team_dev", team_dev_expr, 0.12),
-                ("balance", balance_expr, 0.13),
-                ("preference", pref_expr, 0.10),
+                ("shortage", shortage_expr, 0.28),
+                ("ot", ot_expr, 0.19),
+                ("ot_volunteer", unregistered_ot_expr, 0.14),
+                ("team_dev", team_dev_expr, 0.11),
+                ("balance", balance_expr, 0.12),
+                ("preference", pref_expr, 0.09),
+                ("fairness", fairness_expr, 0.07),
             ]
         else:
             # Change count vs base_assignments
@@ -380,14 +412,15 @@ class CPSATSolver:
             change_expr = sum(change_terms) if change_terms else 0
             split_expr = sum(split_indicator.values()) if split_indicator else 0
             tiers = [
-                ("shortage", shortage_expr, 0.28),
-                ("changes", change_expr, 0.18),
-                ("ot", ot_expr, 0.14),
+                ("shortage", shortage_expr, 0.26),
+                ("changes", change_expr, 0.17),
+                ("ot", ot_expr, 0.13),
                 ("ot_volunteer", unregistered_ot_expr, 0.10),
                 ("splits", split_expr, 0.09),
                 ("team_dev", team_dev_expr, 0.08),
                 ("balance", balance_expr, 0.07),
-                ("preference", pref_expr, 0.06),
+                ("preference", pref_expr, 0.05),
+                ("fairness", fairness_expr, 0.05),
             ]
 
         solver = cp_model.CpSolver()

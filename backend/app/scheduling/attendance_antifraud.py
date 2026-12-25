@@ -7,11 +7,11 @@ Covers:
 - Multi-sample GPS telemetry checks & composite fraud risk scoring (LOW / MEDIUM / HIGH)
 """
 
-from dataclasses import dataclass
 import hashlib
 import hmac
 import ipaddress
 import secrets
+from dataclasses import dataclass
 from typing import Literal
 
 from app.scheduling.geofence import haversine_distance_m
@@ -43,7 +43,7 @@ def generate_gate_secret() -> str:
 
 
 def _sign_gate_slot(gate_code: str, slot: int, secret_key: str) -> str:
-    message = f"{QR_TOKEN_VERSION}:{gate_code}:{slot}".encode("utf-8")
+    message = f"{QR_TOKEN_VERSION}:{gate_code}:{slot}".encode()
     digest = hmac.new(secret_key.encode("utf-8"), message, hashlib.sha256).hexdigest()
     return digest[:16]
 
@@ -123,7 +123,7 @@ def is_ip_in_cidrs(ip_str: str | None, cidrs: list[str]) -> bool:
 
 def hash_coordinates(latitude: float, longitude: float) -> str:
     """Privacy-preserving SHA-256 of coordinates rounded to 6 decimals (~0.11m)."""
-    canonical = f"{latitude:.6f},{longitude:.6f}".encode("utf-8")
+    canonical = f"{latitude:.6f},{longitude:.6f}".encode()
     return hashlib.sha256(canonical).hexdigest()
 
 
@@ -132,7 +132,7 @@ def hash_device_identifier(device_id: str | None, user_agent: str | None = None)
     if not cleaned:
         return None
     ua_part = (user_agent or "").strip()[:120]
-    raw = f"{cleaned}|{ua_part}".encode("utf-8")
+    raw = f"{cleaned}|{ua_part}".encode()
     return hashlib.sha256(raw).hexdigest()
 
 

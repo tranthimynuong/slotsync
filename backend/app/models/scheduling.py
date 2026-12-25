@@ -13,6 +13,8 @@ from sqlalchemy import (
     SmallInteger,
     Text,
     func,
+)
+from sqlalchemy import (
     inspect as sa_inspect,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -35,11 +37,11 @@ class RuleVersion(Base, UUIDMixin, CreatedAtMixin):
 
     version_no: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
     min_rest_hours: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=12)
-    max_shifts_week: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=4)
+    max_shifts_week: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=6)
     max_hours_week: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=48)
-    ot_daily_limit_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=360)
-    ot_monthly_limit_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=1440)
-    ot_yearly_limit_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=7200)
+    ot_daily_limit_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=240)
+    ot_monthly_limit_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=2400)
+    ot_yearly_limit_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=12000)
     ot_response_ttl_hours: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=24)
     ot_min_lead_hours: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=2)
     extra_config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)

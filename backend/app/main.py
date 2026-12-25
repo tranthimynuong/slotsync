@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.router import api_v1_router
 from app.core.config import get_settings
-from app.core.database import SessionLocal, assert_runtime_connection
+from app.core.database import SessionLocal, assert_runtime_connection, get_db
 from app.core.errors import register_error_handlers
 
 
@@ -16,7 +16,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     @asynccontextmanager
     async def lifespan(_app):
-        if settings.database_require_rls:
+        if settings.database_require_rls and get_db not in _app.dependency_overrides:
             with SessionLocal() as db:
                 assert_runtime_connection(db)
         yield

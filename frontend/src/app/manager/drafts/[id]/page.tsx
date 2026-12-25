@@ -1,5 +1,7 @@
 "use client";
 
+import { fmtSeconds } from "@/lib/format";
+
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -31,7 +33,7 @@ import type {
   Team,
   ValidateResult,
 } from "@/lib/types";
-import { fmtDateTime, fmtHourRange, fmtMinutes, fmtRange, weekLabel } from "@/lib/time";
+import { fmtDateTime, fmtHourRange, fmtMinutes, fmtRange, shiftKindOf, weekLabel } from "@/lib/time";
 import { Badge, Drawer, ErrorPanel, LoadingPanel, Segmented } from "@/components/ui";
 
 const CONSENT_BADGE: Record<string, { label: string; tone: "neutral" | "accent" | "ok" | "warn" | "danger" }> = {
@@ -63,6 +65,7 @@ export default function DraftDetailPage() {
   const [rejectedCandidates, setRejectedCandidates] = useState<{ employee_id: string; reasons: string[] }[]>([]);
 
   const [view, setView] = useState<"assignments" | "diff" | "validate">("assignments");
+  const [algorithm, setAlgorithm] = useState<"CP_SAT" | "GREEDY">("CP_SAT");
   const [onlyChangedOrShort, setOnlyChangedOrShort] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +82,7 @@ export default function DraftDetailPage() {
     ends_at: string;
   } | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [candidateTab, setCandidateTab] = useState<"eligible" | "ineligible">("eligible");
   const [loadingCandidates, setLoadingCandidates] = useState(false);
   const [assignError, setAssignError] = useState<string | null>(null);
 
@@ -117,20 +121,45 @@ export default function DraftDetailPage() {
   const posMap = useMemo(() => new Map(positions.map((p) => [p.id, p])), [positions]);
   const teamMap = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
   const shiftMap = useMemo(() => new Map(shifts.map((s) => [s.id, s])), [shifts]);
+  const weeklyHoursByEmployee = useMemo(() => {
+    const hours = new Map<string, number>();
+    for (const assignment of draft?.assignments ?? []) {
+      const duration = Math.max(0, (Date.parse(assignment.ends_at) - Date.parse(assignment.starts_at)) / 3600000);
+      if (!Number.isFinite(duration)) continue;
+      hours.set(assignment.employee_id, (hours.get(assignment.employee_id) ?? 0) + duration);
+    }
+    return hours;
+  }, [draft?.assignments]);
+  const sortedCandidates = useMemo(
+    () => [...candidates].sort((a, b) => {
+      if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+      const scoreDiff = (b.score ?? 0) - (a.score ?? 0);
+      if (scoreDiff !== 0) return scoreDiff;
+      if (a.overtime_minutes !== b.overtime_minutes) return a.overtime_minutes - b.overtime_minutes;
+      const aHours = a.weekly_minutes != null ? a.weekly_minutes / 60 : (weeklyHoursByEmployee.get(a.employee_id) ?? 0);
+      const bHours = b.weekly_minutes != null ? b.weekly_minutes / 60 : (weeklyHoursByEmployee.get(b.employee_id) ?? 0);
+      return aHours - bHours;
+    }),
+    [candidates, weeklyHoursByEmployee],
+  );
 
   const handleOptimize = async () => {
     if (!draft) return;
+    if (busy || optimizing) return;
     setOptimizing(true);
     setPublishBlock(null);
     try {
-      const res = await api.optimizeDraft(draft.id, draft.revision);
+      const res = await api.optimizeDraft(draft.id, draft.revision, algorithm);
       if (res.draft) {
         setDraft(res.draft);
         const v = await api.validateDraft(res.draft.id, res.draft.revision);
         setValidation(v);
       }
       setRejectedCandidates(res.rejected_candidates ?? []);
-      toast(`Tối ưu hoàn tất: ${res.solver_status} (${(res.elapsed_ms / 1000).toFixed(2)}s)`, "success");
+      toast(
+        `Tối ưu (${algorithm === "GREEDY" ? "Greedy" : "CP-SAT"}) hoàn tất: ${res.solver_status} (${fmtSeconds(res.elapsed_ms)})`,
+        "success",
+      );
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : (e as Error).message;
       setPublishBlock({ code: e instanceof ApiError ? e.code : "ERROR", message: msg });
@@ -140,8 +169,29 @@ export default function DraftDetailPage() {
     }
   };
 
+  const handleSubmitReview = async () => {
+    if (!draft) return;
+    if (busy || optimizing) return;
+    setBusy(true);
+    setPublishBlock(null);
+    try {
+      const updated = await api.submitDraftReview(draft.id, draft.revision);
+      setDraft(updated);
+      const v = await api.validateDraft(updated.id, updated.revision);
+      setValidation(v);
+      toast("Đã chuyển bản nháp sang trạng thái Chờ duyệt (REVIEW) để Quản lý rà soát và công bố.", "success");
+    } catch (e) {
+      const msg = e instanceof ApiError ? e.message : (e as Error).message;
+      setPublishBlock({ code: e instanceof ApiError ? e.code : "ERROR", message: msg });
+      toast(msg, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleValidate = async () => {
     if (!draft) return;
+    if (busy || optimizing) return;
     setBusy(true);
     try {
       const v = await api.validateDraft(draft.id, draft.revision);
@@ -157,6 +207,7 @@ export default function DraftDetailPage() {
 
   const handleSendConsents = async (assignmentIds: string[]) => {
     if (!draft || assignmentIds.length === 0) return;
+    if (busy || optimizing) return;
     setBusy(true);
     try {
       const res = await api.requestOvertimeConsents(draft.id, assignmentIds);
@@ -173,6 +224,7 @@ export default function DraftDetailPage() {
 
   const handlePublish = async () => {
     if (!draft) return;
+    if (busy || optimizing) return;
     setBusy(true);
     setPublishBlock(null);
     try {
@@ -198,6 +250,7 @@ export default function DraftDetailPage() {
 
   const handleRecreateFromCurrent = async () => {
     if (!draft) return;
+    if (busy || optimizing) return;
     setBusy(true);
     try {
       const fresh = await api.createDraft(draft.week_start, draft.leave_request_id);
@@ -213,6 +266,7 @@ export default function DraftDetailPage() {
   const openEditor = async (req: Requirement, shift: Shift, existing: Assignment | null, starts_at: string, ends_at: string) => {
     if (!draft) return;
     setEditTarget({ req, shift, existing, starts_at, ends_at });
+    setCandidateTab("eligible");
     setAssignError(null);
     setLoadingCandidates(true);
     try {
@@ -227,6 +281,7 @@ export default function DraftDetailPage() {
 
   const applyCandidate = async (employeeId: string) => {
     if (!draft || !editTarget) return;
+    if (busy || optimizing) return;
     setBusy(true);
     setAssignError(null);
     try {
@@ -264,6 +319,7 @@ export default function DraftDetailPage() {
 
   const removeAssignment = async (a: Assignment) => {
     if (!draft) return;
+    if (busy || optimizing) return;
     setBusy(true);
     try {
       const updated = await api.putAssignments(
@@ -318,6 +374,14 @@ export default function DraftDetailPage() {
             <span className="mono">{draft.id}</span>
             <span>·</span>
             <span>Revision {draft.revision}</span>
+            {draft.status && (
+              <>
+                <span>·</span>
+                <Badge tone={draft.status === "REVIEW" ? "accent" : "neutral"}>
+                  {draft.status === "REVIEW" ? "Chờ duyệt (REVIEW)" : "Bản nháp (DRAFT)"}
+                </Badge>
+              </>
+            )}
           </div>
           <h1 className="page-title">
             {draft.leave_request_id ? "Tái lập lịch thay thế" : "Lập lịch tuần"} · {weekLabel(draft.week_start)}
@@ -331,12 +395,33 @@ export default function DraftDetailPage() {
           <button type="button" className="btn btn--secondary btn--sm" disabled={busy || optimizing} onClick={load}>
             <RefreshCw size={14} /> Tải lại
           </button>
+          <select
+            className="select"
+            aria-label="Thuật toán tối ưu"
+            style={{ width: "auto", minWidth: 105, minHeight: 34, padding: "0 10px", fontSize: 13 }}
+            value={algorithm}
+            disabled={busy || optimizing}
+            onChange={(e) => setAlgorithm(e.target.value as "CP_SAT" | "GREEDY")}
+          >
+            <option value="CP_SAT">CP-SAT</option>
+            <option value="GREEDY">Greedy</option>
+          </select>
           <button type="button" className="btn btn--secondary btn--sm" disabled={busy || optimizing || draft.stale} onClick={handleOptimize}>
             <Sparkles size={14} /> {optimizing ? "Đang tính toán..." : draft.solver ? "Chạy tối ưu lại" : "Chạy tối ưu"}
           </button>
           <button type="button" className="btn btn--secondary btn--sm" disabled={busy || optimizing} onClick={handleValidate}>
             <ShieldCheck size={14} /> Kiểm tra bản nháp
           </button>
+          {hasPermission(user, "schedule.review") && draft.status === "DRAFT" && (
+            <button
+              type="button"
+              className="btn btn--dark btn--sm"
+              disabled={busy || optimizing || draft.stale}
+              onClick={handleSubmitReview}
+            >
+              <Send size={14} /> Gửi duyệt
+            </button>
+          )}
           {hasPermission(user, "schedule.publish") && (
             <button
               type="button"
@@ -448,7 +533,7 @@ export default function DraftDetailPage() {
             )}
           </div>
           <span className="metric-meta tabular">
-            {draft.solver ? `Thời gian chạy ${(draft.solver.elapsed_ms / 1000).toFixed(2)}s` : "Nhấn Chạy tối ưu để tìm phương án"}
+            {draft.solver ? `Thời gian chạy ${fmtSeconds(draft.solver.elapsed_ms)}` : "Nhấn Chạy tối ưu để tìm phương án"}
           </span>
         </div>
 
@@ -516,7 +601,7 @@ export default function DraftDetailPage() {
                   <div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                       <strong>
-                        {shift.shift_type === "night" ? "Ca đêm" : "Ca ngày"} · {pos?.name}
+                        {shiftKindOf(shift.starts_at, shift.shift_type).label} · {pos?.name}
                       </strong>
                       <span className="tabular" style={{ fontSize: 13, color: "var(--text-2)" }}>
                         {fmtRange(shift.starts_at, shift.ends_at)}
@@ -809,41 +894,86 @@ export default function DraftDetailPage() {
         )}
         {loadingCandidates ? (
           <LoadingPanel rows={4} />
-        ) : (
-          <div className="panel" style={{ boxShadow: "none", border: "1px solid var(--hairline-strong)" }}>
-            {candidates.map((c) => {
-              const emp = empMap.get(c.employee_id);
-              return (
-                <div key={c.employee_id} className="panel-row" style={{ padding: "12px 14px" }}>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                      <strong>{emp?.name ?? c.employee_id}</strong>
-                      <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-                        {emp?.code} · {teamMap.get(emp?.team_id ?? "")?.name}
-                      </span>
-                      {c.same_team && <Badge tone="ok">Cùng tổ</Badge>}
-                      {c.preferred && <Badge tone="accent">Có nguyện vọng</Badge>}
-                      {c.overtime_minutes > 0 && <Badge tone="warn">OT {fmtMinutes(c.overtime_minutes)}</Badge>}
-                    </div>
-                    {!c.eligible && (
-                      <div style={{ fontSize: 12, color: "var(--danger)", marginTop: 4 }}>
-                        {c.violations.map((v) => v.message).join(" · ")}
-                      </div>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    className={`btn btn--sm ${c.eligible ? "btn--primary" : "btn--secondary"}`}
-                    disabled={busy}
-                    onClick={() => applyCandidate(c.employee_id)}
-                  >
-                    {c.eligible ? "Chọn" : "Thử chọn"}
-                  </button>
+        ) : (() => {
+          const eligibleList = sortedCandidates.filter((c) => c.eligible);
+          const ineligibleList = sortedCandidates.filter((c) => !c.eligible);
+          const visibleList = candidateTab === "eligible" ? eligibleList : ineligibleList;
+          return (
+            <div style={{ display: "grid", gap: 12 }}>
+              <Segmented
+                value={candidateTab}
+                onChange={setCandidateTab}
+                options={[
+                  { value: "eligible", label: `Hợp lệ (${eligibleList.length})` },
+                  { value: "ineligible", label: `Bị loại (${ineligibleList.length})` },
+                ]}
+              />
+              {visibleList.length === 0 ? (
+                <div className="banner banner--neutral">
+                  {candidateTab === "eligible"
+                    ? "Không có nhân viên hợp lệ nào cho đoạn ca này. Xem tab Bị loại để biết nguyên nhân BRxx."
+                    : "Không có nhân viên nào bị loại cho đoạn ca này."}
                 </div>
-              );
-            })}
-          </div>
-        )}
+              ) : (
+                <div className="panel" style={{ boxShadow: "none", border: "1px solid var(--hairline-strong)" }}>
+                  {visibleList.map((c) => {
+                    const emp = empMap.get(c.employee_id);
+                    const weekH = c.weekly_minutes != null
+                      ? c.weekly_minutes / 60
+                      : (weeklyHoursByEmployee.get(c.employee_id) ?? 0);
+                    return (
+                      <div key={c.employee_id} className="panel-row" style={{ padding: "12px 14px", gap: 12 }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <strong>{emp?.name ?? c.employee_id}</strong>
+                            {c.eligible && typeof c.score === "number" && (
+                              <Badge tone={c.score >= 70 ? "ok" : c.score >= 45 ? "accent" : "warn"}>
+                                Điểm {c.score}/100
+                              </Badge>
+                            )}
+                            <span className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
+                              · {weekH.toLocaleString("vi-VN", { maximumFractionDigits: 1 })}h/tuần
+                            </span>
+                            <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
+                              {emp?.code} · {teamMap.get(emp?.team_id ?? "")?.name}
+                            </span>
+                            {c.same_team && <Badge tone="ok">Cùng tổ</Badge>}
+                            {c.preferred && <Badge tone="accent">Ưu tiên ca</Badge>}
+                            {c.avoid && <Badge tone="warn">Tránh ca</Badge>}
+                            {c.overtime_minutes > 0 && <Badge tone="warn">OT +{fmtMinutes(c.overtime_minutes)}</Badge>}
+                          </div>
+                          {c.eligible && c.reasons && c.reasons.length > 0 && (
+                            <div style={{ fontSize: 12, color: "var(--text-2)", marginTop: 4 }}>
+                              {c.reasons.join(" · ")}
+                            </div>
+                          )}
+                          {!c.eligible && (
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 6 }}>
+                              {c.violations.map((v, idx) => (
+                                <div key={`${v.code}-${idx}`} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--danger)" }}>
+                                  <Badge tone="danger">{v.code}</Badge>
+                                  <span>{v.message}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className={`btn btn--sm ${c.eligible ? "btn--primary" : "btn--secondary"}`}
+                          disabled={busy}
+                          onClick={() => applyCandidate(c.employee_id)}
+                        >
+                          {c.eligible ? "Chọn" : "Thử chọn"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </Drawer>
     </>
   );

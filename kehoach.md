@@ -1,8 +1,8 @@
 # SlotSync — Kế hoạch phát triển phần mềm và đặc tả yêu cầu
 
-**Phiên bản:** 6.0 — Hợp nhất mô hình lập lịch phân cấp (Năm $\rightarrow$ Tháng $\rightarrow$ Tuần theo Module), RBAC 6 vai trò (`ADMIN`, `MANAGER`, `SHIFT_LEAD`, `TEAM_LEAD`, `HR`, `EMPLOYEE`), mốc chốt tuần thống nhất (`23:59 Thứ Năm` giờ VN), Chấm công & Bảng lương tháng, và chính sách RLS theo vai trò trên PostgreSQL 16+
+**Phiên bản:** 7.0 — Tinh gọn kiến trúc theo mô hình **4 Tổ (A, B, C, D) / 3 Ca 8 tiếng / 24 giờ** (`M 06:00–14:00`, `A 14:00–22:00`, `N 22:00–06:00`, chu kỳ `2M–2A–2N–2O`), **5 Vị trí chuyên môn** (`Vận hành máy`, `Lắp ráp`, `Kiểm tra QC`, `Kỹ thuật bảo trì`, `Đóng gói`), lập lịch **2 tầng (Lịch Năm `年間シフト表` → Lịch Tuần)**, **5 vai trò cốt lõi** (`ADMIN`, `MANAGER`, `TEAM_LEAD`, `HR`, `EMPLOYEE`), Chấm công cơ bản & Bảng lương tháng, và chính sách RLS theo vai trò trên PostgreSQL 16+
 **Doanh nghiệp tham chiếu:** Intel Products Vietnam (mô hình giả lập phục vụ nghiên cứu & phát triển)
-**Phạm vi:** Một bộ phận sản xuất liên tục 24/7, dữ liệu nhân sự giả lập.
+**Phạm vi:** Một bộ phận sản xuất liên tục 24/7, 5 vị trí chuyên môn, 4 tổ xoay ca, dữ liệu nhân sự giả lập (~40–60 nhân viên).
 
 ---
 
@@ -46,12 +46,11 @@ Các điểm nghẽn của quy trình thủ công (giả định):
 
 | Vai trò hệ thống  | Đối tượng                                   | Nhu cầu chính                                                                      | Trách nhiệm & Phạm vi sở hữu trong hệ thống                                                                                        |
 | -------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `MANAGER` (Chính) | Quản lý bộ phận / Quản lý sản xuất        | Kiểm soát tổng thể, phê duyệt và công bố lịch chuẩn xác, minh bạch   | Phê duyệt & công bố lịch Năm/Tháng/Tuần (`ACTIVE`/`PUBLISHED`), duyệt đơn nghỉ kế hoạch, duyệt quy tắc nghiệp vụ (`rule_versions`), giám sát sự cố & điều chuyển |
-| `SHIFT_LEAD`       | Trưởng ca (quản lý nhóm ~10 module)        | Sở hữu trực tiếp các module được giao, lập kế hoạch tháng và điều phối tuần | Sở hữu danh sách `modules` được gán (`shift_lead_user_id`), lập & chỉnh sửa kế hoạch tháng (`DRAFT`/`REVIEW`), sinh lịch tuần, chạy tối ưu, đề xuất/gửi duyệt lịch tuần (`DRAFT -> REVIEW`), xét duyệt đăng ký OT và ghi nhận sự cố trong phạm vi module; không tự công bố lịch chính thức |
-| `TEAM_LEAD`        | Tổ trưởng (4 tổ A, B, C, D)                 | Theo dõi quân số tổ mình, xác nhận hiện diện và đề xuất người hỗ trợ | Xem lịch và quân số tổ được giao (`teams.lead_user_id`), xác nhận ngoại lệ chấm công trong tổ, tạo đề xuất điều chuyển (`transfer_proposals`); không sửa hoặc công bố lịch chính thức |
-| `HR`               | Nhân sự / C&B                                 | Dữ liệu nhân sự, chứng nhận, bảng công và bảng lương luôn chính xác   | Quản lý hồ sơ nhân viên, tổ, kỹ năng, chứng nhận, *work plan*, điều khoản hợp đồng/lương, chính sách lương, đối soát & khóa bảng công, tính và chốt bảng lương tháng |
-| `EMPLOYEE`         | Nhân viên sản xuất (Vận hành / Bảo trì) | Nắm rõ lịch cá nhân, chủ động đăng ký nguyện vọng/OT/nghỉ, xem công & phiếu lương | Gửi nguyện vọng ca, đăng ký OT tuần sau, tạo/hủy đơn nghỉ, xem lịch công bố cá nhân, chấp nhận/từ chối đề nghị OT, xem bảng công, gửi giải trình công và xem phiếu lương cá nhân |
-| `ADMIN`            | Quản trị hệ thống                           | Vận hành hệ thống ổn định, kiểm soát truy cập                              | Quản lý tài khoản, gán vai trò, khóa/mở tài khoản, đặt lại mật khẩu, xem nhật ký kỹ thuật; tuyệt đối không xem dữ liệu lương/khấu trừ |
+| `MANAGER` (Chính) | Quản lý bộ phận / Quản lý sản xuất        | Ban hành lịch năm, điều phối tổng thể và công bố lịch tuần minh bạch   | Ban hành Lịch phân ca năm (`年間シフト表` 4 Tổ × WW01–WW52), duyệt & công bố lịch tuần (`PUBLISHED`), duyệt đơn nghỉ/OT/điều chuyển, xử lý sự cố trong ca |
+| `TEAM_LEAD`        | Tổ trưởng (4 tổ A, B, C, D)                 | Theo dõi quân số tổ mình, xác nhận chấm công và đề xuất người hỗ trợ | Xem lịch và quân số tổ được giao (`teams.lead_user_id`), xác nhận ngoại lệ chấm công trong tổ, tạo đề xuất điều chuyển (`transfer_proposals`), báo sự cố trong ca; không tự sửa hoặc công bố lịch chính thức |
+| `HR`               | Nhân sự / C&B                                 | Dữ liệu nhân sự, chứng nhận, bảng công và bảng lương luôn chính xác   | Quản lý hồ sơ nhân viên, tổ, kỹ năng, chứng nhận, điều khoản hợp đồng/lương, đối soát & khóa bảng công cơ bản, tính và chốt bảng lương tháng |
+| `EMPLOYEE`         | Nhân viên sản xuất (5 vị trí KV-01..KV-05) | Nắm rõ lịch cá nhân, đăng ký nguyện vọng/OT/nghỉ, xem phiếu lương | Xem lịch công bố cá nhân, gửi nguyện vọng ca, đăng ký tăng ca OT, tạo/hủy đơn nghỉ, xem phiếu lương cá nhân (Thu nhập / Khấu trừ) |
+| `ADMIN`            | Quản trị hệ thống                           | Vận hành hệ thống ổn định, kiểm soát truy cập                              | Quản lý tài khoản, gán vai trò (5 role), khóa/mở tài khoản, đặt lại mật khẩu, xem ma trận phân quyền & nhật ký kỹ thuật; tuyệt đối không xem dữ liệu lương/khấu trừ |
 
 *Lưu ý phân tách khái niệm:* **Vận hành máy** và **Kỹ thuật bảo trì** là hai vị trí chuyên môn (`positions`), không phải vai trò phân quyền (`roles`). Các bên liên quan gián tiếp gồm Lãnh đạo bộ phận, Bộ phận An toàn/Tuân thủ và Hội đồng nghiệm thu đồ án.
 
@@ -224,6 +223,13 @@ Toàn bộ các quy tắc dưới đây đã được chuẩn hóa toán học �
     3. **Khung kiểm tra của Quản lý (`MANAGER`):** `12:00 – 16:00 Thứ Sáu` tuần `W-1` (rà soát diff, kết quả `RuleValidator` và xác nhận OT từ nhân viên).
     4. **Mốc công bố lịch tuần (`PUBLISHED`):** `17:00 Thứ Sáu` tuần `W-1`.
   * Thay đổi nguyện vọng trước hạn làm bộ dữ liệu tối ưu của tuần mất hiệu lực (`STALE`).
+* **BR13 — Đổi ca ngang hàng (Shift Swap) & Gợi ý ứng viên giải thích được (Candidate Recommender):**
+  * Hỗ trợ hai chế độ đổi/nhượng ca trên lịch `PUBLISHED`: **Đổi trực tiếp 1-1 (`DIRECT`)** và **Đăng nhượng ca mở (`OPEN`)**.
+  * **Cắt giờ an toàn (`BR09`):** Chỉ cho phép tạo, nhận và duyệt yêu cầu đổi ca khi thời điểm bắt đầu ca còn tối thiểu **2 giờ** (`shift.start_at - now() >= 2h`).
+  * **OT tự nguyện (`BR07` & `BR04`):** Cho phép đồng nghiệp nhận ca phát sinh OT trong trần `BR04`; hệ thống tính và hiển thị rõ `+X giờ OT` trước khi đồng nghiệp xác nhận nhận ca (xem như đồng ý OT tự nguyện).
+  * **Phê duyệt nguyên tử (`BR08` & `NFR04`):** Sau khi đồng nghiệp xác nhận (`PENDING_APPROVAL`), `MANAGER` (hoặc `SHIFT_LEAD` trong phạm vi module) duyệt sẽ thực thi trong **1 giao dịch ACID**: khóa tuần (`lock_week`), chạy lại `RuleValidator` 100%, sinh phiên bản `PUBLISHED` mới (`version_no + 1`, đánh dấu bản cũ `SUPERSEDED`), cập nhật `overtime_ledger`, ghi `audit_logs` và gửi thông báo.
+  * **Bảo mật riêng tư (`NFR03`) cho Candidate Recommender:** Dùng chung 1 engine thuần miền (`app/scheduling/recommender.py`) chấm điểm (`0..100`) và giải thích mã quy tắc (`BR02`/`BR03`/`BR04`). Ở màn hình `MANAGER`/`SHIFT_LEAD` (`/manager/drafts/[id]`) hiển thị cả 2 tab **Hợp lệ** và **Bị loại (kèm mã BRxx)**; ở cổng `EMPLOYEE` (`/employee/swaps`) chỉ hiển thị danh sách đồng nghiệp **Hợp lệ** (ẩn danh sách bị loại và lý do nghỉ của đồng nghiệp).
+  * **Bảo vệ dữ liệu:** Bảng `slotsync.shift_swap_requests` bật `FORCE ROW LEVEL SECURITY` với chính sách phân tách theo 6 vai trò và ràng buộc unique partial index chống tạo trùng yêu cầu đang mở trên cùng phân công.
 * **Thứ tự ưu tiên nguồn dữ liệu khi hợp nhất mô hình (Precedence Rules):**
   * Luồng chính duy nhất của SlotSync là **Lịch vận hành Năm theo Module (`annual_operating_plans`) $\rightarrow$ Kế hoạch Tháng theo Module (`monthly_workforce_plans`) $\rightarrow$ Lịch phân công Tuần có tên nhân viên (`schedule_versions`)**.
   * **Chu kỳ 42 ngày (`rotation_configs`)** chỉ đóng vai trò **quy tắc hỗ trợ** để sinh *work plan* gốc (`work_plans`, làm căn cứ tính phút OT ngoài kế hoạch ở `BR07`) và xác định tổ trực ưu tiên (`expected_team_id` ở `BR05`). Khi có xung đột giữa chu kỳ 42 ngày với Kế hoạch Năm/Tháng hoặc chỉnh sửa thủ công (`is_manual = TRUE`), **Kế hoạch Tháng đã công bố (`ACTIVE`) luôn là nguồn ưu tiên cao nhất** cho ngày làm việc và định biên ca; lịch tuần `PUBLISHED` là nguồn bất biến cho phân công nhân viên; và bảng công `LOCKED` là nguồn duy nhất cho bảng lương.
@@ -360,20 +366,24 @@ slotsync/
 
 Sử dụng phương pháp tối ưu tuần tự theo thứ tự ưu tiên trong tổng ngân sách **10 giây**. Mỗi tầng được cấp một phần ngân sách thời gian; nếu đạt `OPTIMAL`, khóa giá trị mục tiêu của tầng đó (cho phép sai số $0\%$) rồi giải tiếp tầng dưới; nếu chạm giới hạn thời gian (`FEASIBLE`), giữ nghiệm tốt nhất hiện có và trả kết quả.
 
-* **Chế độ Lập lịch mới (5 tầng ưu tiên):**
+* **Chế độ Lập lịch mới (7 tầng ưu tiên):**
   1. **Tối thiểu hóa tổng phút-người thiếu hụt:** $\min \sum_{s,r,p} 360 \cdot u_{s,r,p}$.
   2. **Tối thiểu hóa tổng số phút OT phát sinh:** $\min \sum_{e,s,r,p} O_{e,s,p} \cdot x_{e,s,r,p}$.
-  3. **Tối thiểu hóa độ lệch tổ/chu kỳ:** $\min \sum_{e,s,r,p} \mathbb{I}(s \notin \text{TeamCycle}(e)) \cdot x_{e,s,r,p}$.
-  4. **Cân bằng khối lượng giờ làm so với *work plan*:** $\min \sum_{e \in E} \left| \text{AssignedMinutes}(e) - \text{WorkPlanMinutes}(e) \right|$.
-  5. **Tối đa hóa số nguyện vọng được đáp ứng:** $\max \sum_{e,s,r,p} \text{PrefScore}(e, s) \cdot x_{e,s,r,p}$.
-* **Chế độ Tái lập lịch (7 tầng ưu tiên):**
+  3. **Ưu tiên nhân sự đã đăng ký OT tự nguyện** (tối thiểu hóa OT chưa đăng ký).
+  4. **Tối thiểu hóa độ lệch tổ/chu kỳ:** $\min \sum_{e,s,r,p} \mathbb{I}(s \notin \text{TeamCycle}(e)) \cdot x_{e,s,r,p}$.
+  5. **Cân bằng khối lượng giờ làm so với *work plan*:** $\min \sum_{e \in E} \left| \text{AssignedMinutes}(e) - \text{WorkPlanMinutes}(e) \right|$.
+  6. **Tối đa hóa số nguyện vọng được đáp ứng:** $\max \sum_{e,s,r,p} \text{PrefScore}(e, s) \cdot x_{e,s,r,p}$.
+  7. **Cân bằng công bằng tải (Workload Fairness):** $\min (\max_{e \in E_{\text{active}}} \text{AssignedMinutes}(e) - \min_{e \in E_{\text{active}}} \text{AssignedMinutes}(e))$.
+* **Chế độ Tái lập lịch (9 tầng ưu tiên + Warm-start hints `AddHint` giữ phân công hợp lệ từ lịch gốc):**
   1. **Tối thiểu hóa tổng phút-người thiếu hụt:** $\min \sum_{s,r,p} 360 \cdot u_{s,r,p}$.
   2. **Tối thiểu hóa số phân công thay đổi so với lịch đang công bố:** $\min \sum_{e,s,r,p} |x_{e,s,r,p} - x^{\text{old}}_{e,s,r,p}|$.
   3. **Tối thiểu hóa tổng số phút OT phát sinh.**
-  4. **Tối thiểu hóa số ca phải chia đôi (Split-shifts):** $\min \sum_{s,r} y_{s,r}$.
-  5. **Tối thiểu hóa độ lệch tổ/chu kỳ.**
-  6. **Cân bằng khối lượng giờ làm so với *work plan*.**
-  7. **Tối đa hóa số nguyện vọng được đáp ứng.**
+  4. **Ưu tiên nhân sự đã đăng ký OT tự nguyện.**
+  5. **Tối thiểu hóa số ca phải chia đôi (Split-shifts):** $\min \sum_{s,r} y_{s,r}$.
+  6. **Tối thiểu hóa độ lệch tổ/chu kỳ.**
+  7. **Cân bằng khối lượng giờ làm so với *work plan*.**
+  8. **Tối đa hóa số nguyện vọng được đáp ứng.**
+  9. **Cân bằng công bằng tải (Workload Fairness):** thu hẹp biên độ chênh lệch giờ làm giữa các nhân viên khả dụng.
 
 ### 3.2.4. Thuật toán đối chứng Greedy
 
@@ -382,7 +392,7 @@ Sử dụng phương pháp tối ưu tuần tự theo thứ tự ưu tiên trong
 
 ## 3.3. Thiết kế cơ sở dữ liệu (PostgreSQL 16+ — Schema `slotsync`, RBAC 6 vai trò)
 
-> **Lưu ý chuẩn hóa v5.1:** Thiết kế CSDL hiện hành dùng RBAC 6 vai trò (`ADMIN`, `MANAGER`, `SHIFT_LEAD`, `TEAM_LEAD`, `HR`, `EMPLOYEE`) với toàn bộ nghiệp vụ lập lịch, tái lập lịch, chia ca, OT, nghỉ phép nhiều tuần và hàng đợi PostgreSQL (`SKIP LOCKED`). Script DDL triển khai thực tế nằm tại `supabase/migrations/20261128000100_slotsync_v5.sql`.
+> **Lưu ý chuẩn hóa v6.0:** Thiết kế CSDL hiện hành dùng RBAC 6 vai trò (`ADMIN`, `MANAGER`, `SHIFT_LEAD`, `TEAM_LEAD`, `HR`, `EMPLOYEE`) với 55 bảng trên schema `slotsync` (100% bật RLS), phủ đủ lập lịch, tái lập lịch, đổi ca (`shift_swap_requests`), chấm công/geofence chống gian lận GPS, bảng lương/phiếu lương và hàng đợi PostgreSQL (`SKIP LOCKED`). Toàn bộ 16 tệp DDL migration chuẩn nằm tại `backend/migrations/sql/`.
 
 ### 3.3.1. Nhóm định danh, RBAC 5 vai trò & Phiên đăng nhập
 
@@ -476,6 +486,10 @@ Mọi phản hồi lỗi tuân theo cấu trúc chuẩn: `{"error": {"code": "ER
 | **OT & Incidents**   | `GET /overtime-requests`, `POST /overtime-requests/{id}/respond`                          | Xem danh sách OT và phản hồi `ACCEPTED` / `REJECTED`                          | `EMPLOYEE` (của mình), `MANAGER`/`HR` (đọc)         |
 |                            | `GET /incidents`, `POST /incidents`, `PATCH /incidents/{id}/resolve`                    | Ghi nhận sự cố nghỉ giữa ca và cập nhật hướng xử lý                       | `MANAGER`                                                   |
 |                            | `GET /transfer-proposals`, `POST /transfer-proposals`, `PATCH /transfer-proposals/{id}` | Đề xuất nhân sự hỗ trợ tổ và phê duyệt đề xuất                          | `TEAM_LEAD` (tạo), `MANAGER` (duyệt)                    |
+| **Shift Swaps**      | `GET/POST /shift-swaps`, `GET /shift-swaps/eligible-peers`, `GET /shift-swaps/{id}/preview`, `POST /shift-swaps/{id}/respond`, `POST /shift-swaps/{id}/cancel`, `POST /shift-swaps/{id}/decision` | Đổi ca 1-1 (`DIRECT`) & nhượng ca mở (`OPEN`) theo `BR13`, gợi ý đồng nghiệp hợp lệ (`recommender.py`) và phê duyệt nguyên tử | `EMPLOYEE` (tạo/hủy/phản hồi), `MANAGER`/`SHIFT_LEAD` (duyệt theo phạm vi) |
+| **Attendance & GPS** | `GET/POST /attendance/periods`, `/entries`, `/events`, `/adjustments`, `/gates`, `GET/PUT /attendance/geofence`, `POST /attendance/me/punch`, `/me/gps-consent`, `/me/location-check` | Chấm công ca, hàng rào địa lý GPS, chống gian lận vị trí, đối soát & khóa bảng công (29 endpoints) | `EMPLOYEE` (tự chấm công), `MANAGER`/`SHIFT_LEAD`/`TEAM_LEAD` (xác nhận), `HR` (quản trị & khóa) |
+| **Payroll**          | `GET/POST /payroll/periods`, `/calculate`, `/runs/{id}/finalize`, `/mark-paid`, `GET /payroll/payslips`, `GET /payroll/me/accrual` | Tính lương từ bảng công `LOCKED`, chốt kỳ lương và xem phiếu lương cá nhân (11 endpoints) | `HR` (toàn quyền), `EMPLOYEE` (phiếu lương cá nhân) |
+| **AI Copilot**       | `POST /ai/copilot`, `POST /ai/parse-preference`                                               | Trợ lý hỏi đáp nghiệp vụ xếp ca và phân tích nguyện vọng tiếng Việt sang JSON (Gemini + fallback rule) | Tất cả vai trò đã đăng nhập |
 | **System & Audit**   | `GET /rule-versions`, `POST /rule-versions`                                               | Xem và ban hành phiên bản quy tắc nghiệp vụ mới                               | `MANAGER` (ghi), `HR` (đọc)                             |
 |                            | `GET /notifications`, `PATCH /notifications/{id}/read`                                    | Xem thông báo và đánh dấu đã đọc                                            | Chủ sở hữu thông báo                                     |
 |                            | `GET /dashboard`, `GET /audit-logs`                                                       | Thống kê Dashboard và truy vấn nhật ký kiểm toán                              | Phân lọc tự động theo RBAC                               |
@@ -589,6 +603,21 @@ Luồng nguồn dữ liệu chính duy nhất: **Lịch vận hành Năm theo Mo
 4. **Kiểm chứng bắt buộc:** đủ công được đủ lương tháng; nghỉ không lương/đi muộn; phép có lương; đổi lương giữa tháng; ca 19:00–07:00 qua ngày lễ/đầu tháng; OT ngày thường/nghỉ tuần/lễ, OT đêm; nghỉ giữa ca; thiếu/đúp chấm; người nghỉ việc giữa tháng; người phụ thuộc, trần bảo hiểm; sửa công sau khóa; chạy lại cùng dữ liệu ra cùng kết quả; Manager/Team Lead/Admin không truy cập lương trái quyền; `tsc --noEmit` và kiểm thử Backend đạt.
 
 **Căn cứ nghiên cứu (tra cứu 02/12/2026):** [Bộ luật Lao động 2019, văn bản hợp nhất 18/VBHN-VPQH](https://vanban.chinhphu.vn/?docid=217002&pageid=27160) (Điều 94, 96, 98, 104–113); [Nghị định 145/2020/NĐ-CP](https://vanban.chinhphu.vn/?docid=201967&pageid=27160) (Điều 55–57); [BHXH Việt Nam về tỷ lệ đóng](https://baohiemxahoi.gov.vn/tintuc/Pages/chinh-sach-ho-tro-nguoi-lao-dong-tu-quy-bhtn.aspx?CateID=0&ItemID=24900); [Luật Việc làm 2025 về BHTN](https://baohiemxahoi.gov.vn/tintuc/Pages/hoat-dong-bhxh-viet-nam.aspx?CateID=0&ItemID=25520&OtItem=date); [Luật Thuế TNCN 109/2025/QH15](https://congbao.chinhphu.vn/van-ban/luat-so-109-2025-qh15-468671.htm); [mức giảm trừ gia cảnh 2026](https://xaydungchinhsach.chinhphu.vn/quy-dinh-giam-tru-gia-canh-trong-thue-thu-nhap-ca-nhan-119260327071750084.htm). Trước khi vận hành trả lương thật, HR/C&B cần xác nhận quy chế nội bộ và chính sách hiệu lực tại kỳ tính.
+
+### 3.7.5. Tuân thủ pháp luật Việt Nam về Bảo vệ dữ liệu cá nhân, An ninh mạng & Giao dịch điện tử
+
+Rà soát theo khung **Luật Bảo vệ dữ liệu cá nhân số 91/2025/QH15** (hiệu lực 01/01/2026), **Nghị định 356/2025/NĐ-CP** (thay thế NĐ 13/2023 đã hết hiệu lực), **Luật An ninh mạng số 116/2025/QH15** (hiệu lực 01/07/2026), **Nghị định 333/2026/NĐ-CP** và **Luật Giao dịch điện tử số 20/2023/QH15**:
+
+* **Minh bạch & phân loại dữ liệu cá nhân nhạy cảm:** cung cấp trang công khai `/privacy` (gắn liên kết tại màn hình đăng nhập và màn hình chấm công), phân biệt rõ dữ liệu cơ bản (hồ sơ ca, kỹ năng) với **dữ liệu cá nhân nhạy cảm** theo Điều 4 NĐ 356/2025/NĐ-CP gồm: dữ liệu vị trí chấm công GPS (không lưu tọa độ thô, chỉ lưu `coord_hash`), thông tin lương/tài khoản ngân hàng và thông tin xác thực điện tử (mật khẩu băm Argon2).
+* **Sự đồng ý kiểm chứng được & quyền rút lại đồng ý:** trước khi sử dụng chấm công GPS, nhân viên được thông báo rõ đây là dữ liệu cá nhân nhạy cảm (khoản 4 Điều 6 NĐ 356/2025), tự nguyện đánh dấu ô **không tích sẵn** (khoản 3 Điều 6 NĐ 356/2025, Điều 9 Luật 91/2025). Hệ thống lưu bằng chứng đồng ý bất biến tại bảng `slotsync.data_privacy_consents` (bật RLS; lưu `user_id`, thời điểm, `policy_version`, `consent_text_snapshot`, `ip_address`) thông qua API `GET/POST /api/v1/attendance/me/gps-consent`. Nhân viên có thể **rút lại đồng ý** bất cứ lúc nào (Điều 10 Luật 91/2025); khi đã rút đồng ý, backend chặn chấm công GPS (`ERR_GPS_CONSENT_WITHDRAWN`) và nhân viên vẫn sử dụng được luồng giải trình chấm công.
+* **Thời hạn giải quyết quyền của chủ thể dữ liệu (Điều 4 Luật 91/2025 & Điều 5 NĐ 356/2025):** phản hồi/hướng dẫn trong **02 ngày làm việc**; xem/chỉnh sửa/cung cấp trong **10 ngày** (15 ngày nếu cần bên thứ ba); rút đồng ý/hạn chế/phản đối trong **15 ngày** (20 ngày nếu cần bên thứ ba); xóa dữ liệu trong **20 ngày** (30 ngày nếu cần bên thứ ba).
+* **Lưu trữ đám mây & ứng phó sự cố 72 giờ:**
+  * Lưu trữ dữ liệu **người lao động của chính tổ chức** trên điện toán đám mây thuộc trường hợp miễn lập hồ sơ chuyển dữ liệu xuyên biên giới theo khoản 6 Điều 20 Luật 91/2025/QH15 (nếu mở rộng xử lý dữ liệu khách hàng bên ngoài phải lập hồ sơ theo khoản 2 Điều 20).
+  * Quy trình ứng phó vi phạm bảo vệ dữ liệu: thông báo cơ quan chuyên trách (Bộ Công an) chậm nhất **72 giờ** kể từ khi phát hiện (khoản 1 Điều 23 Luật 91/2025, Mẫu 08 theo khoản 2 Điều 28 NĐ 356/2025); riêng sự cố liên quan **dữ liệu vị trí** phải thông báo đồng thời cho người lao động bị ảnh hưởng trong vòng **72 giờ** (điểm a khoản 1 Điều 29 NĐ 356/2025).
+  * Nhật ký hệ thống (`audit_logs`) duy trì tối thiểu **12 tháng** (tham chiếu Điều 20 khoản 3 NĐ 333/2026) và sẵn sàng phối hợp xử lý sự cố an ninh mạng (Điều 40–41 Luật 116/2025).
+* **Ranh giới giao dịch điện tử (Luật 20/2023/QH15 & NĐ 23/2025/NĐ-CP):** bản ghi `employment_terms` chỉ là tham số tính công/lương nội bộ, **không thay thế hợp đồng lao động điện tử có chữ ký số**; các bước xác nhận OT, giải trình công và khóa kỳ công đều lưu thông điệp dữ liệu + người duyệt + thời điểm làm chứng cứ đối soát.
+* **Không gắn mã theo dõi quảng cáo:** hệ thống không tích hợp Google Analytics, Facebook Pixel hay SDK quảng cáo bên thứ ba.
+
 
 
 ---

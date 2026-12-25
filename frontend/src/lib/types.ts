@@ -3,7 +3,7 @@
 
 export type Role = "admin" | "manager" | "shift_lead" | "team_lead" | "hr" | "employee";
 export type ShiftType = "day" | "night";
-export type LeaveStatus = "pending" | "approved" | "rejected";
+export type LeaveStatus = "pending" | "approved" | "rejected" | "cancelled";
 export type ConsentStatus = "not_required" | "not_requested" | "pending" | "approved" | "rejected";
 export type SolverStatus = "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "RUNNING";
 
@@ -159,6 +159,7 @@ export interface ScheduleVersion {
 export interface DraftSummary {
   id: string;
   week_start: string;
+  status?: "DRAFT" | "OPTIMIZING" | "REVIEW" | "PUBLISHED" | "SUPERSEDED" | "ARCHIVED";
   revision: number;
   base_version_id: string | null;
   leave_request_id: string | null;
@@ -172,6 +173,7 @@ export interface DraftSummary {
 export interface Draft {
   id: string;
   week_start: string;
+  status?: "DRAFT" | "OPTIMIZING" | "REVIEW" | "PUBLISHED" | "SUPERSEDED" | "ARCHIVED";
   revision: number;
   base_version_id: string | null;
   leave_request_id: string | null;
@@ -255,10 +257,66 @@ export interface Violation {
 export interface Candidate {
   employee_id: string;
   eligible: boolean;
+  score?: number;
   overtime_minutes: number;
+  weekly_minutes?: number;
   same_team: boolean;
   preferred: boolean;
+  avoid?: boolean;
+  reasons?: string[];
   violations: Violation[];
+}
+
+export type SwapMode = "DIRECT" | "OPEN";
+export type SwapStatus =
+  | "OPEN"
+  | "PENDING_PEER"
+  | "PENDING_APPROVAL"
+  | "APPROVED"
+  | "REJECTED"
+  | "CANCELLED"
+  | "EXPIRED";
+
+export interface SwapPeerCandidate {
+  employee_id: string;
+  employee_code: string;
+  employee_name: string;
+  team_name?: string | null;
+  score: number;
+  overtime_minutes: number;
+  weekly_minutes: number;
+  same_team: boolean;
+  reasons: string[];
+}
+
+export interface ShiftSwap {
+  id: string;
+  version_id: string;
+  week_start: string;
+  requester_employee_id: string;
+  requester_employee_name?: string | null;
+  requester_assignment_id: string;
+  shift_id: string;
+  shift_start_at?: string | null;
+  shift_end_at?: string | null;
+  position_id: string;
+  position_name?: string | null;
+  segment_no?: number | null;
+  mode: SwapMode;
+  target_employee_id?: string | null;
+  target_employee_name?: string | null;
+  target_assignment_id?: string | null;
+  target_overtime_minutes: number;
+  requester_overtime_minutes: number;
+  reason?: string | null;
+  status: SwapStatus;
+  peer_responded_at?: string | null;
+  reviewer_id?: string | null;
+  reviewed_at?: string | null;
+  review_note?: string | null;
+  resulting_version_id?: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export type ValidationAction = "add_people" | "send_consent" | "reload" | "reoptimize" | "fix_assignment";
@@ -303,6 +361,7 @@ export interface PublishResult {
 export interface MyShift {
   shift: Shift;
   preferred: boolean;
+  preference_type?: "PREFER" | "AVOID" | null;
 }
 
 export interface MyAssignment {
@@ -368,6 +427,7 @@ export interface AdminSummary {
   inactive_users: number;
   admins: number;
   managers: number;
+  shift_leads: number;
   team_leads: number;
   hrs: number;
   employees: number;

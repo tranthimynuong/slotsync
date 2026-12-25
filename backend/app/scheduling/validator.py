@@ -16,9 +16,9 @@ from app.scheduling.domain import (
     EmployeeSpec,
     RuleViolation,
     SchedulingSnapshot,
+    ShiftSpec,
     ShortageSpec,
     ValidationReport,
-    ShiftSpec,
 )
 
 

@@ -1,15 +1,27 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertTriangle, ArrowRight, Check, Sparkles, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Search,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { hasPermission } from "@/lib/rbac";
-import type { Employee, LeaveRequest, Position } from "@/lib/types";
-import { fmtDateTime, fmtRange, weekLabel } from "@/lib/time";
-import { Badge, EmptyPanel, ErrorPanel, LoadingPanel, Segmented } from "@/components/ui";
+import type { Employee, LeaveRequest, Position, Team } from "@/lib/types";
+import { fmtDateTime, fmtHourRange, fmtRange, weekLabel, weekStartOf, ymdOf } from "@/lib/time";
+import { Badge, EmptyPanel, ErrorPanel, LoadingPanel } from "@/components/ui";
+
+const PAGE_SIZE = 10;
 
 const DRAFT_STATUS_LABELS: Record<string, { text: string; tone: "neutral" | "accent" | "ok" | "warn" | "danger" }> = {
   none: { text: "Chưa có bản nháp", tone: "neutral" },
@@ -20,6 +32,28 @@ const DRAFT_STATUS_LABELS: Record<string, { text: string; tone: "neutral" | "acc
   stale: { text: "Bản nháp đã cũ", tone: "danger" },
 };
 
+function isoWwOf(isoTs: string): string {
+  const ymd = ymdOf(isoTs);
+  const d = new Date(`${ymd}T00:00:00Z`);
+  const day = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const ww = Math.ceil(((d.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `WW${String(Math.min(52, Math.max(1, ww))).padStart(2, "0")}`;
+}
+
+function fmtShortDay(isoTs: string): string {
+  const ymd = ymdOf(isoTs);
+  return `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}`;
+}
+
+function statusMeta(status: LeaveRequest["status"]) {
+  if (status === "approved") return { label: "Đã duyệt", tone: "ok" as const };
+  if (status === "rejected") return { label: "Từ chối", tone: "danger" as const };
+  if (status === "cancelled") return { label: "Đã hủy", tone: "neutral" as const };
+  return { label: "Chờ duyệt", tone: "warn" as const };
+}
+
 function LeaveContent() {
   const router = useRouter();
   const params = useSearchParams();
@@ -28,9 +62,17 @@ function LeaveContent() {
   const canDraft = hasPermission(user, "schedule.draft");
 
   const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "approved" | "rejected">("pending");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [wwFilter, setWwFilter] = useState("");
+  const [posFilter, setPosFilter] = useState("");
+  const [teamFilter, setTeamFilter] = useState("");
+  const [impactFilter, setImpactFilter] = useState<"" | "affected" | "clean">("");
+  const [page, setPage] = useState(1);
+
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
   const [selectedId, setSelectedId] = useState<string>(params.get("id") || "");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -40,14 +82,16 @@ function LeaveContent() {
     setLoading(true);
     setError(null);
     try {
-      const [lv, em, ps] = await Promise.all([
+      const [lv, em, ps, tm] = await Promise.all([
         api.leaveRequests(statusFilter === "all" ? undefined : statusFilter),
         api.employees(),
         api.positions(),
+        api.teams(),
       ]);
       setLeaves(lv.items);
       setEmployees(em.items);
       setPositions(ps.items);
+      setTeams([...tm.items].sort((a, b) => a.code.localeCompare(b.code)));
       setSelectedId((prev) => {
         if (prev && lv.items.some((x) => x.id === prev)) return prev;
         return lv.items[0]?.id ?? "";
@@ -60,15 +104,64 @@ function LeaveContent() {
   }, [statusFilter]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
-  const selected = leaves.find((l) => l.id === selectedId) ?? null;
-  const empOf = (id: string) => employees.find((e) => e.id === id);
+  const empMap = useMemo(() => new Map(employees.map((e) => [e.id, e])), [employees]);
   const posName = (id: string) => positions.find((p) => p.id === id)?.name ?? id;
 
+  const wwOptions = useMemo(() => {
+    const set = new Set(leaves.map((l) => isoWwOf(l.starts_at)));
+    return [...set].sort();
+  }, [leaves]);
+
+  const filteredLeaves = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return leaves.filter((l) => {
+      const emp = empMap.get(l.employee_id);
+      if (q) {
+        const name = (emp?.name ?? "").toLowerCase();
+        const code = (emp?.code ?? "").toLowerCase();
+        if (!name.includes(q) && !code.includes(q)) return false;
+      }
+      if (wwFilter && isoWwOf(l.starts_at) !== wwFilter) return false;
+      if (posFilter) {
+        const hasPos =
+          emp?.qualifications.some((q) => q.position_id === posFilter) ||
+          l.affected.some((af) => af.position_id === posFilter);
+        if (!hasPos) return false;
+      }
+      if (teamFilter && emp?.team_id !== teamFilter) return false;
+      if (impactFilter === "affected" && l.affected.length === 0) return false;
+      if (impactFilter === "clean" && l.affected.length > 0) return false;
+      return true;
+    });
+  }, [leaves, empMap, searchQuery, wwFilter, posFilter, teamFilter, impactFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredLeaves.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedLeaves = useMemo(
+    () => filteredLeaves.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filteredLeaves, safePage],
+  );
+
+  useEffect(() => {
+    setPage(1);
+  }, [statusFilter, searchQuery, wwFilter, posFilter, teamFilter, impactFilter]);
+
+  useEffect(() => {
+    if (filteredLeaves.length === 0) {
+      setSelectedId("");
+    } else if (!filteredLeaves.some((l) => l.id === selectedId)) {
+      setSelectedId(filteredLeaves[0].id);
+    }
+  }, [filteredLeaves, selectedId]);
+
+  const selected = filteredLeaves.find((l) => l.id === selectedId) ?? null;
+  const selectedEmp = selected ? empMap.get(selected.employee_id) : undefined;
+
   const handleDecision = async (decision: "approve" | "reject") => {
-    if (!selected) return;
+    if (!selected || busy) return;
     setBusy(true);
     try {
       await api.decideLeave(selected.id, decision);
@@ -82,7 +175,7 @@ function LeaveContent() {
   };
 
   const handleCreateReplacement = async () => {
-    if (!selected) return;
+    if (!selected || busy) return;
     setBusy(true);
     try {
       const created: { id: string; revision: number }[] = [];
@@ -110,7 +203,7 @@ function LeaveContent() {
   };
 
   const handlePublishAllWeeks = async () => {
-    if (!selected) return;
+    if (!selected || busy) return;
     setBusy(true);
     try {
       const payload: { id: string; expected_revision: number }[] = [];
@@ -134,25 +227,81 @@ function LeaveContent() {
     selected.affected_weeks.length > 0 &&
     selected.affected_weeks.every((w) => w.draft_status === "ready");
 
+  const startIdx = filteredLeaves.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1;
+  const endIdx = Math.min(safePage * PAGE_SIZE, filteredLeaves.length);
+
   return (
     <>
-      <div className="page-head">
-        <div>
-          <div className="page-eyebrow">Phê duyệt & Tái lập lịch</div>
-          <h1 className="page-title">Yêu cầu nghỉ</h1>
-        </div>
-        <div className="page-actions">
-          <Segmented
+      {/* Filter Toolbar */}
+      <div className="lv-toolbar">
+        <strong className="lv-count tabular">
+          {filteredLeaves.length}{" "}
+          {statusFilter === "pending"
+            ? "đơn chờ duyệt"
+            : statusFilter === "approved"
+              ? "đơn đã duyệt"
+              : statusFilter === "rejected"
+                ? "đơn đã từ chối"
+                : "đơn nghỉ"}
+        </strong>
+
+        <div className="lv-filters">
+          <div className="lv-search">
+            <Search size={14} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "var(--text-4)", pointerEvents: "none" }} />
+            <input
+              type="text"
+              className="input"
+              style={{ minHeight: 34, height: 34, paddingLeft: 30, fontSize: 12.5 }}
+              placeholder="Tìm nhân viên…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              aria-label="Tìm nhân viên"
+            />
+          </div>
+
+          <select className="select lv-select" value={wwFilter} onChange={(e) => setWwFilter(e.target.value)} aria-label="Lọc theo tuần">
+            <option value="">Tất cả tuần (WW)</option>
+            {wwOptions.map((ww) => (
+              <option key={ww} value={ww}>{ww}</option>
+            ))}
+          </select>
+
+          <select className="select lv-select" value={posFilter} onChange={(e) => setPosFilter(e.target.value)} aria-label="Lọc theo vị trí">
+            <option value="">Tất cả vị trí</option>
+            {positions.map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+          </select>
+
+          <select className="select lv-select" value={teamFilter} onChange={(e) => setTeamFilter(e.target.value)} aria-label="Lọc theo tổ">
+            <option value="">Tất cả tổ</option>
+            {teams.map((t) => (
+              <option key={t.id} value={t.id}>{t.name}</option>
+            ))}
+          </select>
+
+          <select
+            className="select lv-select"
             value={statusFilter}
-            onChange={setStatusFilter}
-            dark
-            options={[
-              { value: "pending", label: "Chờ duyệt" },
-              { value: "approved", label: "Đã duyệt" },
-              { value: "rejected", label: "Từ chối" },
-              { value: "all", label: "Tất cả" },
-            ]}
-          />
+            onChange={(e) => setStatusFilter(e.target.value as "all" | "pending" | "approved" | "rejected")}
+            aria-label="Lọc theo trạng thái"
+          >
+            <option value="pending">Chờ duyệt</option>
+            <option value="approved">Đã duyệt</option>
+            <option value="rejected">Từ chối</option>
+            <option value="all">Tất cả trạng thái</option>
+          </select>
+
+          <select
+            className="select lv-select"
+            value={impactFilter}
+            onChange={(e) => setImpactFilter(e.target.value as "" | "affected" | "clean")}
+            aria-label="Lọc theo ảnh hưởng ca"
+          >
+            <option value="">Ảnh hưởng ca</option>
+            <option value="affected">Có ca bị ảnh hưởng</option>
+            <option value="clean">Không xung đột (0 ca)</option>
+          </select>
         </div>
       </div>
 
@@ -160,194 +309,347 @@ function LeaveContent() {
 
       {loading ? (
         <LoadingPanel rows={5} />
-      ) : leaves.length === 0 ? (
+      ) : filteredLeaves.length === 0 ? (
         <EmptyPanel
-          title="Không có đơn nghỉ nào"
-          description="Chưa có đơn nghỉ phù hợp với trạng thái đang lọc."
+          title="Không có đơn nghỉ nào phù hợp"
+          description="Thử thay đổi bộ lọc trạng thái, tuần hoặc tổ để xem các đơn khác."
         />
       ) : (
-        <div className="grid-split">
-          {/* Danh sách đơn */}
-          <section className="panel">
-            <div className="panel-head">
-              <h2 className="panel-title">Danh sách đơn ({leaves.length})</h2>
+        <div className="lv-layout">
+          {/* Left: Paginated Leave Table */}
+          <section className="panel" aria-label="Danh sách đơn nghỉ">
+            <div className="table-wrap">
+              <table className="table tabular lv-table">
+                <thead>
+                  <tr>
+                    <th>Nhân viên</th>
+                    <th>Mã NV</th>
+                    <th>Work Week</th>
+                    <th>Ngày nghỉ</th>
+                    <th>Giờ nghỉ</th>
+                    <th>Ảnh hưởng ca</th>
+                    <th>Trạng thái</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pagedLeaves.map((item) => {
+                    const emp = empMap.get(item.employee_id);
+                    const isSelected = item.id === selected?.id;
+                    const st = statusMeta(item.status);
+                    const impacted = item.affected.length;
+                    return (
+                      <tr
+                        key={item.id}
+                        onClick={() => setSelectedId(item.id)}
+                        className={isSelected ? "lv-row-active" : "lv-row"}
+                      >
+                        <td>
+                          <strong style={{ color: isSelected ? "var(--primary)" : "var(--text)" }}>
+                            {isSelected ? "› " : ""}
+                            {emp?.name ?? "Nhân viên"}
+                          </strong>
+                        </td>
+                        <td className="mono" style={{ color: "var(--text-2)" }}>{emp?.code ?? "—"}</td>
+                        <td style={{ fontWeight: 600 }}>{isoWwOf(item.starts_at)}</td>
+                        <td>{fmtShortDay(item.starts_at)}</td>
+                        <td style={{ color: "var(--text-2)" }}>{fmtHourRange(item.starts_at, item.ends_at)}</td>
+                        <td>
+                          <strong style={{ color: impacted > 0 ? "var(--heat)" : "var(--ok)" }}>
+                            {impacted} ca
+                          </strong>
+                        </td>
+                        <td>
+                          <Badge tone={st.tone}>{st.label}</Badge>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-            {leaves.map((l) => {
-              const emp = empOf(l.employee_id);
-              const active = l.id === selected?.id;
-              return (
-                <div
-                  key={l.id}
-                  className="panel-row panel-row--interactive"
-                  style={{ background: active ? "var(--accent-bg)" : undefined }}
-                  onClick={() => setSelectedId(l.id)}
+
+            <div className="lv-pagination">
+              <span className="tabular" style={{ fontSize: 12, color: "var(--text-3)" }}>
+                {startIdx}–{endIdx} / {filteredLeaves.length} đơn
+              </span>
+              <div className="lv-page-btns">
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  aria-label="Trang trước"
                 >
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                      <strong>{emp?.name ?? l.employee_id}</strong>
-                      <span className="mono" style={{ fontSize: 12, color: "var(--text-3)" }}>
-                        {emp?.code}
-                      </span>
-                      <Badge tone={l.status === "pending" ? "warn" : l.status === "approved" ? "ok" : "neutral"}>
-                        {l.status === "pending" ? "Chờ duyệt" : l.status === "approved" ? "Đã duyệt" : "Từ chối"}
-                      </Badge>
-                    </div>
-                    <div className="tabular" style={{ fontSize: 12.5, color: "var(--text-2)", marginTop: 3 }}>
-                      {fmtRange(l.starts_at, l.ends_at)}
-                    </div>
-                    {l.affected.length > 0 && (
-                      <div style={{ fontSize: 12, color: "var(--danger)", marginTop: 2, fontWeight: 550 }}>
-                        Ảnh hưởng {l.affected.length} ca đã công bố ({l.affected_weeks.length} tuần)
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+                  <ChevronLeft size={14} />
+                </button>
+                {Array.from({ length: totalPages }, (_, i) => i + 1)
+                  .slice(Math.max(0, safePage - 3), Math.min(totalPages, safePage + 2))
+                  .map((pNum) => (
+                    <button
+                      key={pNum}
+                      type="button"
+                      className={`btn btn--sm tabular ${pNum === safePage ? "btn--primary" : "btn--secondary"}`}
+                      onClick={() => setPage(pNum)}
+                    >
+                      {pNum}
+                    </button>
+                  ))}
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  aria-label="Trang sau"
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            </div>
           </section>
 
-          {/* Chi tiết đơn */}
+          {/* Right: Detail Inspector */}
           {selected && (
-            <section className="panel">
+            <aside className="panel lv-inspector" aria-label="Chi tiết yêu cầu nghỉ">
               <div className="panel-head">
-                <div>
-                  <h2 className="panel-title">{empOf(selected.employee_id)?.name}</h2>
-                  <p className="panel-sub">
-                    Gửi lúc {fmtDateTime(selected.created_at)}
-                    {selected.decided_at ? ` · Xử lý lúc ${fmtDateTime(selected.decided_at)}` : ""}
-                  </p>
-                </div>
-                <Badge tone={selected.status === "pending" ? "warn" : selected.status === "approved" ? "ok" : "neutral"}>
-                  {selected.status === "pending" ? "Chờ duyệt" : selected.status === "approved" ? "Đã duyệt" : "Từ chối"}
-                </Badge>
+                <h2 className="panel-title">Chi tiết yêu cầu</h2>
+                <Badge tone={statusMeta(selected.status).tone}>{statusMeta(selected.status).label}</Badge>
               </div>
-
-              <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                <div className="panel" style={{ boxShadow: "none", border: "1px solid var(--hairline-strong)", padding: 14 }}>
-                  <div style={{ fontSize: 12, color: "var(--text-3)", fontWeight: 600 }}>Khoảng nghỉ</div>
-                  <div className="tabular" style={{ fontWeight: 650, marginTop: 2 }}>
-                    {fmtRange(selected.starts_at, selected.ends_at)}
-                  </div>
-                  <div style={{ fontSize: 13, color: "var(--text-2)", marginTop: 6 }}>
-                    Lý do: {selected.reason || "Không ghi chú"}
-                  </div>
-                </div>
-
-                {/* Ca đã công bố bị ảnh hưởng */}
+              <div className="panel-body">
                 <div>
-                  <div style={{ fontSize: 12.5, fontWeight: 650, color: "var(--text-3)", marginBottom: 8 }}>
-                    Ca đã công bố bị ảnh hưởng ({selected.affected.length})
+                  <div style={{ fontSize: 17, fontWeight: 700, color: "var(--text)" }}>
+                    {selectedEmp?.name ?? "Nhân viên"}
                   </div>
-                  {selected.affected.length === 0 ? (
-                    <div className="banner banner--ok">
-                      Đơn nghỉ này không xung đột với ca nào đã công bố.
-                    </div>
-                  ) : (
-                    <div className="panel" style={{ boxShadow: "none", border: "1px solid var(--hairline-strong)" }}>
-                      {selected.affected.map((af) => (
-                        <div key={af.assignment_id} className="panel-row" style={{ padding: "11px 14px" }}>
-                          <div>
-                            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{posName(af.position_id)}</div>
-                            <div className="tabular" style={{ fontSize: 12.5, color: "var(--text-2)" }}>
-                              {fmtRange(af.starts_at, af.ends_at)}
-                            </div>
-                          </div>
-                          <Badge tone="neutral">Tuần {weekLabel(af.week_start)}</Badge>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  <div style={{ fontSize: 12, color: "var(--text-3)", marginTop: 2 }}>
+                    <span className="mono">{selectedEmp?.code ?? selected.employee_id.slice(0, 8)}</span>
+                    {" · "}
+                    {teams.find((t) => t.id === selectedEmp?.team_id)?.name ?? "Chưa rõ tổ"}
+                    {selectedEmp?.qualifications?.[0] ? ` · ${posName(selectedEmp.qualifications[0].position_id)}` : ""}
+                  </div>
                 </div>
 
-                {/* Các tuần liên quan (đặc biệt khi đơn ảnh hưởng nhiều tuần) */}
-                {selected.affected_weeks.length > 0 && (
+                <dl className="lv-meta">
                   <div>
-                    <div style={{ fontSize: 12.5, fontWeight: 650, color: "var(--text-3)", marginBottom: 8 }}>
-                      Trạng thái bản nháp theo từng tuần ({selected.affected_weeks.length} tuần)
+                    <dt>Khoảng nghỉ</dt>
+                    <dd className="tabular">{fmtRange(selected.starts_at, selected.ends_at)}</dd>
+                  </div>
+                  <div>
+                    <dt>Lý do</dt>
+                    <dd>{selected.reason || "Không có ghi chú lý do."}</dd>
+                  </div>
+                  <div>
+                    <dt>Gửi lúc</dt>
+                    <dd className="tabular">{fmtDateTime(selected.created_at)}</dd>
+                  </div>
+                </dl>
+
+                {/* Shift Conflict Box */}
+                {selected.affected.length === 0 ? (
+                  <div className="lv-conflict lv-conflict--ok">
+                    <CheckCircle2 size={18} style={{ color: "var(--ok)", flexShrink: 0 }} />
+                    <div>
+                      <strong>Không xung đột ca đã công bố</strong>
+                      <div style={{ fontSize: 12, color: "var(--text-2)" }}>0 ca bị ảnh hưởng</div>
                     </div>
-                    <div className="panel" style={{ boxShadow: "none", border: "1px solid var(--hairline-strong)" }}>
-                      {selected.affected_weeks.map((w) => {
-                        const meta = DRAFT_STATUS_LABELS[w.draft_status] ?? DRAFT_STATUS_LABELS.none;
-                        return (
-                          <div key={w.week_start} className="panel-row" style={{ padding: "11px 14px" }}>
-                            <div>
-                              <div className="tabular" style={{ fontWeight: 600, fontSize: 13.5 }}>
-                                Tuần {weekLabel(w.week_start)}
-                              </div>
-                              <div style={{ marginTop: 4 }}>
-                                <Badge tone={meta.tone}>{meta.text}</Badge>
-                              </div>
-                            </div>
-                            {canDraft && w.draft_id && (
-                              <Link href={`/manager/drafts/${w.draft_id}`} className="btn btn--secondary btn--sm">
-                                Mở bản nháp <ArrowRight size={14} />
-                              </Link>
-                            )}
+                  </div>
+                ) : (
+                  <div className="lv-conflict lv-conflict--warn">
+                    <AlertTriangle size={18} style={{ color: "var(--heat)", flexShrink: 0 }} />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <strong>Ảnh hưởng {selected.affected.length} ca đã công bố</strong>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+                        {selected.affected.map((af, idx) => (
+                          <div key={`${af.shift_id}-${idx}`} style={{ fontSize: 12, color: "var(--text-body)" }}>
+                            • {posName(af.position_id)} · <span className="tabular">{fmtRange(af.starts_at, af.ends_at)}</span>
                           </div>
-                        );
-                      })}
+                        ))}
+                      </div>
+                      {selected.affected_weeks.length > 0 && (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8, paddingTop: 8, borderTop: "1px dashed rgba(180,83,9,0.25)" }}>
+                          {selected.affected_weeks.map((w) => {
+                            const st = DRAFT_STATUS_LABELS[w.draft_status] ?? DRAFT_STATUS_LABELS.none;
+                            return (
+                              <div key={w.week_start} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 12 }}>
+                                <span className="tabular">{weekLabel(w.week_start)}</span>
+                                <Badge tone={st.tone}>{st.text}</Badge>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
 
-                {/* Hành động */}
-                {canDecideLeave && selected.status === "pending" && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: 6, borderTop: "1px solid var(--hairline)" }}>
+                {/* Decision Actions */}
+                {selected.status === "pending" && canDecideLeave && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 14 }}>
                     {selected.affected.length === 0 ? (
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                         <button type="button" className="btn btn--primary" disabled={busy} onClick={() => handleDecision("approve")}>
-                          <Check size={15} /> Duyệt trực tiếp
+                          <Check size={15} /> Duyệt
                         </button>
-                        <button type="button" className="btn btn--danger" disabled={busy} onClick={() => handleDecision("reject")}>
+                        <button type="button" className="btn btn--secondary" disabled={busy} onClick={() => handleDecision("reject")}>
                           <X size={15} /> Từ chối
                         </button>
                       </div>
                     ) : (
                       <>
-                        <div className="banner banner--warn">
-                          <div style={{ display: "flex", gap: 8 }}>
-                            <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-                            <span>
-                              {selected.affected_weeks.length > 1
-                                ? "Đơn ảnh hưởng nhiều tuần. Công bố sẽ xử lý đồng thời tất cả tuần liên quan trong cùng giao dịch."
-                                : "Đơn trùng ca đã công bố. Cần tạo phương án thay thế hợp lệ trước khi duyệt."}
-                            </span>
-                          </div>
-                        </div>
-                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                        {canDraft && (
                           <button type="button" className="btn btn--primary" disabled={busy} onClick={handleCreateReplacement}>
-                            <Sparkles size={15} />
-                            {selected.affected_weeks.length > 1
-                              ? "Tạo & tối ưu phương án cho các tuần"
-                              : selected.affected_weeks[0]?.draft_id && selected.affected_weeks[0]?.draft_status !== "stale"
-                                ? "Mở phương án thay thế"
-                                : "Tạo phương án thay thế"}
+                            <Sparkles size={15} /> Tạo bản nháp thay thế
                           </button>
-                          {allWeeksReady && (
-                            <button type="button" className="btn btn--dark" disabled={busy} onClick={handlePublishAllWeeks}>
-                              <Check size={15} /> Duyệt nghỉ và công bố
-                            </button>
-                          )}
-                          <button type="button" className="btn btn--danger" disabled={busy} onClick={() => handleDecision("reject")}>
-                            <X size={15} /> Từ chối đơn
+                        )}
+                        {allWeeksReady && (
+                          <button type="button" className="btn btn--primary" disabled={busy} onClick={handlePublishAllWeeks}>
+                            <Check size={15} /> Duyệt & Công bố tất cả tuần
                           </button>
-                        </div>
+                        )}
+                        <button type="button" className="btn btn--secondary" disabled={busy} onClick={() => handleDecision("reject")}>
+                          <X size={15} /> Từ chối đơn
+                        </button>
                       </>
                     )}
                   </div>
                 )}
+
+                <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--hairline)" }}>
+                  <Link
+                    href={`/manager/schedule?week=${weekStartOf(new Date(selected.starts_at))}`}
+                    style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600, color: "var(--primary)" }}
+                  >
+                    <Calendar size={14} /> Kiểm tra lịch tuần này <ChevronRight size={14} />
+                  </Link>
+                </div>
               </div>
-            </section>
+            </aside>
           )}
         </div>
       )}
+
+      <style jsx>{`
+        .lv-toolbar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 10px;
+          margin-bottom: 14px;
+        }
+        .lv-count {
+          font-size: 14px;
+          color: var(--text);
+          white-space: nowrap;
+        }
+        .lv-filters {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        .lv-search {
+          position: relative;
+          width: 180px;
+        }
+        .lv-select {
+          width: auto;
+          min-height: 34px;
+          height: 34px;
+          font-size: 12.5px;
+          padding: 4px 28px 4px 10px;
+        }
+        .lv-layout {
+          display: grid;
+          grid-template-columns: minmax(0, 1.6fr) minmax(300px, 0.9fr);
+          gap: 16px;
+          align-items: start;
+        }
+        .lv-table th {
+          background: var(--surface-muted);
+          color: var(--text-2);
+          font-size: 12px;
+        }
+        .lv-row {
+          cursor: pointer;
+        }
+        .lv-row:hover {
+          background: var(--hover);
+        }
+        .lv-row-active {
+          cursor: pointer;
+          background: var(--primary-tint);
+        }
+        .lv-pagination {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 10px 14px;
+          border-top: 1px solid var(--hairline);
+        }
+        .lv-page-btns {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+        }
+        .lv-inspector {
+          position: sticky;
+          top: 72px;
+        }
+        .lv-meta {
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          margin: 14px 0;
+          padding: 12px 0;
+          border-top: 1px solid var(--hairline);
+          border-bottom: 1px solid var(--hairline);
+        }
+        .lv-meta div {
+          display: grid;
+          grid-template-columns: 92px minmax(0, 1fr);
+          gap: 8px;
+          font-size: 13px;
+        }
+        .lv-meta dt {
+          color: var(--text-3);
+        }
+        .lv-meta dd {
+          color: var(--text);
+          font-weight: 500;
+        }
+        .lv-conflict {
+          display: flex;
+          align-items: flex-start;
+          gap: 10px;
+          padding: 12px;
+          border-radius: var(--r-chip);
+          font-size: 13px;
+        }
+        .lv-conflict--ok {
+          background: var(--ok-bg);
+          border: 1px solid rgba(21, 128, 61, 0.22);
+          color: var(--ok);
+        }
+        .lv-conflict--warn {
+          background: var(--heat-bg);
+          border: 1px solid rgba(180, 83, 9, 0.25);
+          color: var(--heat);
+        }
+        @media (max-width: 1024px) {
+          .lv-layout {
+            grid-template-columns: minmax(0, 1fr);
+          }
+          .lv-inspector {
+            position: static;
+          }
+        }
+      `}</style>
     </>
   );
 }
 
 export default function ManagerLeavePage() {
   return (
-    <Suspense fallback={<LoadingPanel rows={4} />}>
+    <Suspense fallback={<LoadingPanel rows={5} />}>
       <LeaveContent />
     </Suspense>
   );
