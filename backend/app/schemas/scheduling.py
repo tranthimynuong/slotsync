@@ -62,10 +62,6 @@ class AssignmentOut(ORMModel):
     is_locked: bool
 
 
-class MyAssignmentOut(AssignmentOut):
-    module_name: str | None = None
-
-
 class ShortageOut(ORMModel):
     id: UUID
     shift_id: UUID

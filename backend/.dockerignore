@@ -1,12 +1,6 @@
 .venv
-.env*
-!.env.example
+.env
 .pytest_cache
-.ruff_cache
 .uv-cache
 __pycache__
 *.pyc
-*.dump
-*.md
-tests
-.git

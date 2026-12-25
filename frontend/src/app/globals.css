@@ -44,10 +44,6 @@
 
   --danger:          #dc2626;
   --danger-bg:       #fef2f2;
-  --line:            var(--hairline-strong);
-  --text-1:          var(--text);
-  --ink-muted:       var(--text-3);
-  --danger-soft:     var(--danger-bg);
 
   /* ── Typography ── */
   --font: var(--font-sans, 'Be Vietnam Pro'), -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -1389,11 +1385,22 @@ button, a, select, input, textarea {
 .employee-hero__place { display: flex; align-items: center; gap: 7px; margin-top: 12px; font-size: 13px; }
 .employee-hero__action { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 44px; padding: 0 18px; border-radius: 12px; background: var(--primary); color: #fff; font-weight: 700; white-space: nowrap; box-shadow: 0 5px 14px rgba(7, 89, 232, .15); }
 .employee-hero__action:hover { background: #084bc2; }
+.employee-punch__heading { display: flex; align-items: flex-start; gap: 12px; }
+.employee-punch__heading h2 { font-size: 18px; }
+.employee-punch__heading p, .employee-punch__note, .employee-punch__last { color: var(--text-2); font-size: 13px; }
+.employee-punch__actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.employee-punch__actions .btn { min-height: 46px; }
+.employee-punch__last, .employee-punch__note { margin-top: 12px; }
+.geofence-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: flex-end; }
+.geofence-form label { display: grid; gap: 5px; font-size: 12px; font-weight: 600; }
 @media (max-width: 640px) {
   .app-content { padding: 20px 20px 24px; gap: 16px; }
   .app-topbar { padding-inline: 16px; }
   .employee-hero { align-items: stretch; flex-direction: column; gap: 18px; }
   .employee-hero__action { width: 100%; }
+  .employee-punch__actions { flex-direction: column; }
+  .employee-punch__actions .btn { width: 100%; }
+  .geofence-form { grid-template-columns: 1fr; }
   .page-actions { width: 100%; }
 }
 

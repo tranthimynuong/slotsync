@@ -13,8 +13,6 @@ from sqlalchemy import (
     SmallInteger,
     Text,
     func,
-)
-from sqlalchemy import (
     inspect as sa_inspect,
 )
 from sqlalchemy.dialects.postgresql import JSONB

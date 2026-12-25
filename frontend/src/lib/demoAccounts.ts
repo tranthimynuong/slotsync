@@ -1,11 +1,10 @@
-import type { CoreRole } from "./types";
+import type { Role } from "./types";
 
 export const DEMO_PASSWORD = "SlotSync@2027";
-export const DEMO_ACCOUNTS_ENABLED = process.env.NEXT_PUBLIC_ENABLE_DEMO_ACCOUNTS === "true";
 
 export interface DemoAccount {
   email: string;
-  role: CoreRole;
+  role: Role;
   code: string;
   shortLabel: string;
 }

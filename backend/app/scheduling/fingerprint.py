@@ -1,6 +1,6 @@
 import json
 from dataclasses import asdict
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from enum import Enum
 from typing import Any
 from uuid import UUID
@@ -11,19 +11,11 @@ from app.core.security import sha256_hex
 from app.scheduling.domain import SchedulingSnapshot
 
 
-def _to_utc_iso(value: datetime) -> str:
-    if value.tzinfo is not None:
-        return value.astimezone(UTC).isoformat()
-    return value.replace(tzinfo=UTC).isoformat()
-
-
 def _canonical(value: Any) -> Any:
-    """Convert snapshot values to stable, UTC-normalized, JSON-safe primitives."""
+    """Convert snapshot values to stable, JSON-safe primitives."""
     if isinstance(value, Enum):
         return value.value
-    if isinstance(value, datetime):
-        return _to_utc_iso(value)
-    if isinstance(value, (date, UUID)):
+    if isinstance(value, (datetime, date, UUID)):
         return str(value)
     if isinstance(value, dict):
         return {str(k): _canonical(v) for k, v in sorted(value.items(), key=lambda pair: str(pair[0]))}
@@ -55,10 +47,6 @@ def serialize_snapshot(snapshot: SchedulingSnapshot) -> dict[str, Any]:
         payload.get("approved_ot_registrations", []),
         key=lambda item: tuple(map(str, item)),
     )
-    payload["source_plan_revisions"] = sorted(
-        payload.get("source_plan_revisions", []),
-        key=lambda item: tuple(map(str, item)),
-    )
     return _canonical(payload)
 
 
@@ -78,7 +66,7 @@ def deserialize_snapshot(payload: dict[str, Any]) -> SchedulingSnapshot:
 
 def compute_data_fingerprint(payload: dict[str, Any]) -> str:
     """Deterministic SHA-256 over the 5 source domains for BR11 stale detection."""
-    canonical = json.dumps(_canonical(payload), sort_keys=True, default=str, separators=(",", ":"))
+    canonical = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
     return sha256_hex(canonical)
 
 
@@ -90,13 +78,13 @@ def compute_assignment_signature(
     end_at: datetime,
     position_id: UUID,
 ) -> str:
-    """BR07 & T14: OT consent binds strictly to (assignment_id, shift_id, start_at, end_at, position_id) in UTC."""
+    """BR07 & T14: OT consent binds strictly to (assignment_id, shift_id, start_at, end_at, position_id)."""
     raw = "|".join(
         [
             str(assignment_id),
             str(shift_id),
-            _to_utc_iso(start_at),
-            _to_utc_iso(end_at),
+            start_at.isoformat(),
+            end_at.isoformat(),
             str(position_id),
         ]
     )

@@ -1,34 +1,22 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ModuleCreate(BaseModel):
     code: str = Field(min_length=1, max_length=32)
     name: str = Field(min_length=1, max_length=120)
-    module_lead_user_id: UUID | None = Field(
-        default=None,
-        validation_alias=AliasChoices("module_lead_user_id", "shift_lead_user_id"),
-    )
+    shift_lead_user_id: UUID | None = None
 
 
 class ModuleAssignLead(BaseModel):
-    module_lead_user_id: UUID | None = Field(
-        default=None,
-        validation_alias=AliasChoices("module_lead_user_id", "shift_lead_user_id"),
-    )
+    shift_lead_user_id: UUID | None = None
 
 
-class ModuleOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+class ModuleOut(ModuleCreate):
+    model_config = ConfigDict(from_attributes=True)
     id: UUID
-    code: str
-    name: str
-    module_lead_user_id: UUID | None = Field(
-        default=None,
-        validation_alias=AliasChoices("shift_lead_user_id", "module_lead_user_id"),
-    )
     is_active: bool
 
 

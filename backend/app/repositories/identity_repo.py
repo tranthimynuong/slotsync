@@ -12,32 +12,19 @@ class IdentityRepository:
     def __init__(self, db: Session) -> None:
         self.db = db
 
-    def get_user_by_id(self, user_id: UUID, *, for_update: bool = False) -> User | None:
-        if for_update:
-            stmt = select(User).where(User.id == user_id).with_for_update()
-            return self.db.scalar(stmt)
+    def get_user_by_id(self, user_id: UUID) -> User | None:
         return self.db.get(User, user_id)
 
-    def get_user_by_email(self, email: str, *, for_update: bool = False) -> User | None:
+    def get_user_by_email(self, email: str) -> User | None:
         stmt = select(User).where(func.lower(User.email) == email.strip().lower())
-        if for_update:
-            stmt = stmt.with_for_update()
         return self.db.scalar(stmt)
 
-    def list_users(
-        self,
-        *,
-        role: UserRole | None = None,
-        is_active: bool | None = None,
-        limit: int = 200,
-        offset: int = 0,
-    ) -> list[User]:
+    def list_users(self, *, role: UserRole | None = None, is_active: bool | None = None) -> list[User]:
         stmt = select(User).order_by(User.created_at.desc())
         if role is not None:
             stmt = stmt.where(User.role == role)
         if is_active is not None:
             stmt = stmt.where(User.is_active == is_active)
-        stmt = stmt.limit(limit).offset(offset)
         return list(self.db.scalars(stmt).all())
 
     def create_user(self, user: User) -> User:
@@ -50,10 +37,8 @@ class IdentityRepository:
         self.db.flush()
         return session
 
-    def get_session_by_hash(self, token_hash: str, *, for_update: bool = False) -> UserSession | None:
+    def get_session_by_hash(self, token_hash: str) -> UserSession | None:
         stmt = select(UserSession).where(UserSession.refresh_token_hash == token_hash)
-        if for_update:
-            stmt = stmt.with_for_update()
         return self.db.scalar(stmt)
 
     def revoke_all_user_sessions(self, user_id: UUID, revoked_at: datetime) -> None:

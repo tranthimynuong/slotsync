@@ -8,10 +8,10 @@ Usage:
     cd backend && .venv/Scripts/python.exe -m seed.load_clean_v7
 """
 
-import calendar
 import hashlib
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 from sqlalchemy import select, text
 
@@ -44,7 +44,6 @@ from app.models.identity import User
 from app.models.operations import Incident, TransferProposal
 from app.models.payroll import (
     AttendanceEntry,
-    AttendanceEvent,
     CompensationTerm,
     EmploymentTerm,
     PayrollPeriod,
@@ -64,7 +63,6 @@ from app.scheduling.payroll_engine import CompensationSlice, PolicySpec, Timeshe
 DEMO_PASSWORD = "SlotSync@2027"
 ROTATION_8D = ("M", "M", "A", "A", "N", "N", "O", "O")
 CYCLE_ANCHOR = date(2026, 1, 5)
-FINGERPRINT_DEVICES = ("FP-GATE-01", "FP-GATE-02")
 
 POSITIONS_SPEC = [
     ("KV01_OP", "KV-01 · Vận hành máy", 3),
@@ -93,15 +91,14 @@ def shift_code_for(team_idx: int, d: date) -> str:
 
 def main() -> None:
     with maintenance_session_factory()() as db:
-        # 1. Clean operational data (keep alembic_version, rule_versions, payroll_policies)
+        # 1. Clean operational data (keep alembic_version, role_permissions, rule_versions, payroll_policies)
         tables_to_clear = [
             "payslip_lines", "payslips", "payroll_runs", "payroll_periods",
             "timesheet_period_history", "timesheet_lines", "attendance_adjustments",
             "attendance_entries", "attendance_events", "timesheet_periods",
-            "shift_swap_requests", "overtime_requests", "overtime_ledger",
-            "overtime_registrations", "transfer_proposals", "incidents",
-            "leave_requests", "preferences", "notifications", "audit_logs",
-            "idempotency_keys", "user_sessions",
+            "attendance_gates", "attendance_geofences",
+            "overtime_consents", "overtime_registrations", "transfer_proposals", "incidents",
+            "leave_requests", "shift_preferences", "notifications", "audit_logs",
             "schedule_shortages", "assignments", "optimization_runs",
             "schedule_versions", "publication_batches", "work_plans",
             "staffing_demands", "shift_instances",
@@ -361,17 +358,22 @@ def main() -> None:
         ))
         db.flush()
 
-        # 10. Seed Previous Month Timesheet (OPEN -> TimesheetLines -> LOCKED) + PAID Payroll & Current Month OPEN Timesheet
+        # 10. Seed Previous Month LOCKED Timesheet + PAID Payroll (48 Payslips) & Current Month OPEN Timesheet
         now_vn = datetime.now(VN_TZ)
         curr_month = date(now_vn.year, now_vn.month, 1)
         prev_month = date(now_vn.year - 1, 12, 1) if now_vn.month == 1 else date(now_vn.year, now_vn.month - 1, 1)
-        prev_month_days = calendar.monthrange(prev_month.year, prev_month.month)[1]
 
         prev_ts = TimesheetPeriod(
             period_month=prev_month,
-            status="OPEN",
+            status="LOCKED",
             revision=1,
             created_by=users[UserRole.HR].id,
+            submitted_by=users[UserRole.TEAM_LEAD].id,
+            submitted_at=now_vn - timedelta(days=5),
+            approved_by=users[UserRole.HR].id,
+            approved_at=now_vn - timedelta(days=4),
+            locked_by=users[UserRole.HR].id,
+            locked_at=now_vn - timedelta(days=3),
             note="Bảng công tháng trước (3 ca 8 tiếng) đã khóa để tính lương.",
         )
         curr_ts = TimesheetPeriod(
@@ -384,234 +386,167 @@ def main() -> None:
         db.add_all([prev_ts, curr_ts])
         db.flush()
 
-        # Seed current month fingerprint device events (FP-GATE-01/02) and attendance entries
+        # Seed current month attendance entries (24 on-time + 6 anomalies for TEAM_LEAD/HR review)
         for idx, sh in enumerate(seeded_shifts[:15]):
             emp = all_employees[idx % len(all_employees)]
             is_late = idx % 5 == 0
             has_pending_ot = idx % 6 == 0
-            device_code = FINGERPRINT_DEVICES[idx % len(FINGERPRINT_DEVICES)]
-            ci_at = sh.start_at + timedelta(minutes=15 if is_late else 0)
-            co_at = sh.end_at + timedelta(minutes=120 if has_pending_ot else 0)
-            ci_ev = AttendanceEvent(
-                employee_id=emp.id,
-                event_type="CHECK_IN",
-                occurred_at=ci_at,
-                source="DEVICE",
-                external_event_id=f"{device_code}-IN-{emp.emp_code}-{idx:03d}",
-                device_code=device_code,
-                shift_id=sh.id,
-                note=f"Quét vân tay vào ca tại {device_code}",
-                raw_payload={"device_code": device_code, "verify_mode": "FINGERPRINT"},
-                created_by=users[UserRole.HR].id,
-            )
-            co_ev = AttendanceEvent(
-                employee_id=emp.id,
-                event_type="CHECK_OUT",
-                occurred_at=co_at,
-                source="DEVICE",
-                external_event_id=f"{device_code}-OUT-{emp.emp_code}-{idx:03d}",
-                device_code=device_code,
-                shift_id=sh.id,
-                note=f"Quét vân tay tan ca tại {device_code}",
-                raw_payload={"device_code": device_code, "verify_mode": "FINGERPRINT"},
-                created_by=users[UserRole.HR].id,
-            )
-            db.add_all([ci_ev, co_ev])
-            db.flush()
             db.add(AttendanceEntry(
                 period_id=curr_ts.id,
                 employee_id=emp.id,
                 shift_id=sh.id,
                 work_date=sh.start_at.astimezone(VN_TZ).date(),
-                check_in_event_id=ci_ev.id,
-                check_out_event_id=co_ev.id,
-                check_in_at=ci_at,
-                check_out_at=co_at,
-                scheduled_start_at=sh.start_at,
-                scheduled_end_at=sh.end_at,
                 scheduled_minutes=480,
                 actual_worked_minutes=465 if is_late else (600 if has_pending_ot else 480),
                 regular_minutes=465 if is_late else 480,
                 night_minutes=480 if sh.start_at.astimezone(VN_TZ).hour >= 20 else 0,
                 late_minutes=15 if is_late else 0,
                 pending_ot_minutes=120 if has_pending_ot else 0,
-                anomaly_code="LATE_ARRIVAL" if is_late else ("UNAPPROVED_OT" if has_pending_ot else None),
+                anomaly_code="LATE_ENTRY" if is_late else ("UNAPPROVED_OT" if has_pending_ot else None),
                 anomaly_resolved=not (is_late or has_pending_ot),
             ))
 
-        # Ensure active PayrollPolicy exists
+        # Seed previous month TimesheetLine + PAID PayrollRun + 48 Payslips
         policy = db.scalar(select(PayrollPolicy).where(PayrollPolicy.is_active.is_(True)).limit(1))
-        if policy is None:
-            policy = PayrollPolicy(
-                code="VN_2026_V7",
-                name="Chính sách lương Việt Nam 2026 (NĐ 293/2025 & Luật Thuế TNCN 109/2025)",
-                effective_from=date(2026, 1, 1),
-                regional_minimum_wage=Decimal("5310000.00"),
-                bhtn_salary_cap=Decimal("106200000.00"),
-                is_active=True,
-                created_by=users[UserRole.HR].id,
+        if policy:
+            policy_spec = PolicySpec(
+                ot_weekday_rate=policy.ot_weekday_rate,
+                ot_weekend_rate=policy.ot_weekend_rate,
+                ot_holiday_rate=policy.ot_holiday_rate,
+                night_premium_rate=policy.night_premium_rate,
+                night_ot_extra_rate=policy.night_ot_extra_rate,
+                bhxh_employee_rate=policy.bhxh_employee_rate,
+                bhyt_employee_rate=policy.bhyt_employee_rate,
+                bhtn_employee_rate=policy.bhtn_employee_rate,
+                bhxh_employer_rate=policy.bhxh_employer_rate,
+                bhyt_employer_rate=policy.bhyt_employer_rate,
+                bhtn_employer_rate=policy.bhtn_employer_rate,
+                insurance_salary_cap=policy.insurance_salary_cap,
+                personal_tax_deduction=policy.personal_tax_deduction,
+                dependent_tax_deduction=policy.dependent_tax_deduction,
+                rounding_unit=policy.rounding_unit,
+                tax_brackets=policy.tax_brackets,
             )
-            db.add(policy)
+            pay_period = PayrollPeriod(
+                period_month=prev_month,
+                timesheet_period_id=prev_ts.id,
+                policy_id=policy.id,
+                status="PAID",
+                revision=1,
+                created_by=users[UserRole.HR].id,
+                finalized_by=users[UserRole.HR].id,
+                finalized_at=now_vn - timedelta(days=2),
+                paid_by=users[UserRole.HR].id,
+                paid_at=now_vn - timedelta(days=1),
+                payment_reference=f"PAY-{prev_month.strftime('%Y%m')}-001",
+            )
+            db.add(pay_period)
             db.flush()
 
-        # Insert previous month TimesheetLines while prev_ts is still OPEN
-        emp_ot_map: dict = {}
-        for idx, emp in enumerate(all_employees):
-            ot_wd = 240 if idx % 3 == 0 else 0
-            night_m = 2880
-            emp_ot_map[emp.id] = (ot_wd, night_m)
-            db.add(TimesheetLine(
-                period_id=prev_ts.id,
-                employee_id=emp.id,
-                standard_minutes=12480,
-                actual_worked_minutes=10560 + ot_wd,
-                regular_minutes=10560,
-                night_minutes=night_m,
-                ot_weekday_minutes=ot_wd,
-            ))
-        db.flush()
+            pay_run = PayrollRun(
+                payroll_period_id=pay_period.id,
+                run_no=1,
+                run_kind="REGULAR",
+                status="PAID",
+                created_by=users[UserRole.HR].id,
+                approved_by=users[UserRole.HR].id,
+                approved_at=now_vn - timedelta(days=2),
+            )
+            db.add(pay_run)
+            db.flush()
 
-        # Transition prev_ts -> LOCKED after TimesheetLines are persisted
-        prev_ts.status = "LOCKED"
-        prev_ts.submitted_by = users[UserRole.TEAM_LEAD].id
-        prev_ts.submitted_at = now_vn - timedelta(days=5)
-        prev_ts.approved_by = users[UserRole.HR].id
-        prev_ts.approved_at = now_vn - timedelta(days=4)
-        prev_ts.locked_by = users[UserRole.HR].id
-        prev_ts.locked_at = now_vn - timedelta(days=3)
-        db.flush()
-
-        policy_spec = PolicySpec(
-            ot_weekday_rate=policy.ot_weekday_rate,
-            ot_weekend_rate=policy.ot_weekend_rate,
-            ot_holiday_rate=policy.ot_holiday_rate,
-            night_premium_rate=policy.night_premium_rate,
-            night_ot_extra_rate=policy.night_ot_extra_rate,
-            bhxh_employee_rate=policy.bhxh_employee_rate,
-            bhyt_employee_rate=policy.bhyt_employee_rate,
-            bhtn_employee_rate=policy.bhtn_employee_rate,
-            bhxh_employer_rate=policy.bhxh_employer_rate,
-            bhyt_employer_rate=policy.bhyt_employer_rate,
-            bhtn_employer_rate=policy.bhtn_employer_rate,
-            insurance_salary_cap=policy.insurance_salary_cap,
-            regional_minimum_wage=policy.regional_minimum_wage,
-            bhtn_salary_cap=policy.bhtn_salary_cap,
-            personal_tax_deduction=policy.personal_tax_deduction,
-            dependent_tax_deduction=policy.dependent_tax_deduction,
-            rounding_unit=policy.rounding_unit,
-            tax_brackets=tuple(policy.tax_brackets),
-        )
-        pay_period = PayrollPeriod(
-            period_month=prev_month,
-            timesheet_period_id=prev_ts.id,
-            policy_id=policy.id,
-            status="PAID",
-            revision=1,
-            created_by=users[UserRole.HR].id,
-            finalized_by=users[UserRole.HR].id,
-            finalized_at=now_vn - timedelta(days=2),
-            paid_by=users[UserRole.HR].id,
-            paid_at=now_vn - timedelta(days=1),
-            payment_reference=f"PAY-{prev_month.strftime('%Y%m')}-001",
-        )
-        db.add(pay_period)
-        db.flush()
-
-        pay_run = PayrollRun(
-            payroll_period_id=pay_period.id,
-            run_no=1,
-            run_kind="REGULAR",
-            status="PAID",
-            created_by=users[UserRole.HR].id,
-            approved_by=users[UserRole.HR].id,
-            approved_at=now_vn - timedelta(days=2),
-        )
-        db.add(pay_run)
-        db.flush()
-
-        total_gross = Decimal("0")
-        total_net = Decimal("0")
-        total_emp_ins = Decimal("0")
-        for emp in all_employees:
-            ot_wd, night_m = emp_ot_map[emp.id]
-            calc = calculate_payslip(
-                timesheet=TimesheetInput(
+            total_gross = Decimal("0")
+            total_net = Decimal("0")
+            total_emp_ins = Decimal("0")
+            for idx, emp in enumerate(all_employees):
+                ot_wd = 240 if idx % 3 == 0 else 0
+                night_m = 2880
+                ts_line = TimesheetLine(
+                    period_id=prev_ts.id,
+                    employee_id=emp.id,
                     standard_minutes=12480,
+                    actual_worked_minutes=10560 + ot_wd,
                     regular_minutes=10560,
-                    paid_leave_minutes=0,
-                    unpaid_leave_minutes=0,
                     night_minutes=night_m,
                     ot_weekday_minutes=ot_wd,
-                    ot_weekend_minutes=0,
-                    ot_holiday_minutes=0,
-                    ot_night_weekday_minutes=0,
-                    ot_night_weekend_minutes=0,
-                    ot_night_holiday_minutes=0,
+                )
+                db.add(ts_line)
+                calc = calculate_payslip(
+                    TimesheetInput(
+                        standard_minutes=12480,
+                        regular_minutes=10560,
+                        paid_leave_minutes=0,
+                        night_minutes=night_m,
+                        ot_weekday_minutes=ot_wd,
+                        ot_weekend_minutes=0,
+                        ot_holiday_minutes=0,
+                        ot_night_weekday_minutes=0,
+                        ot_night_weekend_minutes=0,
+                        ot_night_holiday_minutes=0,
+                    ),
+                    [
+                        CompensationSlice(
+                            weight=Decimal("1"),
+                            base_monthly_salary=Decimal("12500000"),
+                            insurance_salary_base=Decimal("12500000"),
+                            shift_allowance=Decimal("1200000"),
+                            meal_allowance=Decimal("730000"),
+                            transport_allowance=Decimal("0"),
+                            other_taxable_allowance=Decimal("0"),
+                            other_nontaxable_allowance=Decimal("0"),
+                        )
+                    ],
+                    policy_spec,
                     dependents_count=0,
                     tax_residency="RESIDENT",
                     social_insurance_eligible=True,
                     health_insurance_eligible=True,
                     unemployment_insurance_eligible=True,
-                ),
-                comp_slices=[
-                    CompensationSlice(
-                        active_days=prev_month_days,
-                        total_month_days=prev_month_days,
-                        base_monthly_salary=Decimal("12500000"),
-                        insurance_salary_base=Decimal("12500000"),
-                        shift_allowance=Decimal("1200000"),
-                        meal_allowance=Decimal("730000"),
-                        transport_allowance=Decimal("0"),
-                        other_taxable_allowance=Decimal("0"),
-                        other_nontaxable_allowance=Decimal("0"),
-                    )
-                ],
-                policy=policy_spec,
-            )
-            ps = Payslip(
-                payroll_run_id=pay_run.id,
-                payroll_period_id=pay_period.id,
-                employee_id=emp.id,
-                status="PAID",
-                base_salary_amount=calc.base_salary_amount,
-                ot_amount=calc.ot_amount,
-                night_premium_amount=calc.night_premium_amount,
-                allowance_amount=calc.allowance_amount,
-                gross_income=calc.gross_income,
-                employee_insurance_total=calc.employee_insurance_total,
-                employer_insurance_total=calc.employer_insurance_total,
-                taxable_income=calc.taxable_income,
-                pit_amount=calc.pit_amount,
-                other_deductions=calc.other_deductions,
-                net_pay=calc.net_pay,
-                unrounded_net_pay=calc.unrounded_net_pay,
-            )
-            db.add(ps)
-            db.flush()
-            for ln in calc.lines:
-                db.add(PayslipLine(
-                    payslip_id=ps.id,
-                    line_order=ln.line_order,
-                    category=ln.category,
-                    code=ln.code,
-                    label=ln.label,
-                    quantity=ln.quantity,
-                    unit=ln.unit,
-                    rate=ln.rate,
-                    amount=ln.amount,
-                    unrounded_amount=ln.unrounded_amount,
-                    is_taxable=ln.is_taxable,
-                    formula_note=ln.formula_note,
-                ))
-            total_gross += calc.gross_income
-            total_net += calc.net_pay
-            total_emp_ins += calc.employer_insurance_total
-        pay_run.total_gross = total_gross
-        pay_run.total_net = total_net
-        pay_run.total_employer_insurance = total_emp_ins
+                )
+                ps = Payslip(
+                    payroll_run_id=pay_run.id,
+                    payroll_period_id=pay_period.id,
+                    employee_id=emp.id,
+                    status="PAID",
+                    base_salary_amount=calc.base_salary_amount,
+                    ot_amount=calc.ot_amount,
+                    night_premium_amount=calc.night_premium_amount,
+                    allowance_amount=calc.allowance_amount,
+                    gross_income=calc.gross_income,
+                    employee_insurance_total=calc.employee_insurance_total,
+                    employer_insurance_total=calc.employer_insurance_total,
+                    taxable_income=calc.taxable_income,
+                    pit_amount=calc.pit_amount,
+                    other_deductions=calc.other_deductions,
+                    net_pay=calc.net_pay,
+                    unrounded_net_pay=calc.unrounded_net_pay,
+                )
+                db.add(ps)
+                db.flush()
+                for ln in calc.lines:
+                    db.add(PayslipLine(
+                        payslip_id=ps.id,
+                        line_order=ln.line_order,
+                        category=ln.category,
+                        code=ln.code,
+                        label=ln.label,
+                        quantity=ln.quantity,
+                        unit=ln.unit,
+                        rate=ln.rate,
+                        amount=ln.amount,
+                        unrounded_amount=ln.unrounded_amount,
+                        is_taxable=ln.is_taxable,
+                        formula_note=ln.formula_note,
+                    ))
+                total_gross += calc.gross_income
+                total_net += calc.net_pay
+                total_emp_ins += calc.employer_insurance_total
+            pay_run.total_gross = total_gross
+            pay_run.total_net = total_net
+            pay_run.total_employer_insurance = total_emp_ins
 
         db.commit()
-        print("Seed v7 clean hoàn tất: 5 roles, 5 vị trí, 4 tổ, 48 nhân viên, 3 ca 8h (M/A/N), máy chấm công vân tay FP-GATE-01/02, lịch 2 tuần PUBLISHED, Bảng công & 48 Phiếu lương PAID.")
+        print("Seed v7 clean hoàn tất: 5 roles, 5 vị trí, 4 tổ, 48 nhân viên, 3 ca 8h (M/A/N), lịch 2 tuần PUBLISHED, Bảng công & 48 Phiếu lương PAID.")
 
 
 if __name__ == "__main__":

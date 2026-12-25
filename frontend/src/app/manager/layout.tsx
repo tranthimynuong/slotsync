@@ -6,23 +6,31 @@ import { usePathname, useRouter } from "next/navigation";
 import { ShieldAlert } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import {
-  ROLE_LABELS,
-  canAccessPath,
-  canEnterManagerWorkspace,
   defaultRouteForUser,
-  requiredPermissionsForPath,
+  hasAnyPermission,
+  hasPermission,
+  requiredPermissionForPath,
+  ROLE_LABELS,
 } from "@/lib/rbac";
 import { AppShell } from "@/components/AppShell";
-import { LoadingPanel } from "@/components/ui";
+
+const WORKSPACE_PERMISSIONS = [
+  "schedule.read",
+  "hr.read",
+  "leave.read",
+  "shifts.read",
+];
 
 export default function ManagerLayout({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
 
-  const canEnterWorkspace = canEnterManagerWorkspace(user);
-  const neededPerms = requiredPermissionsForPath(pathname);
-  const canViewRoute = canAccessPath(user, pathname);
+  const canEnterWorkspace = hasAnyPermission(user, WORKSPACE_PERMISSIONS);
+  const neededPerm = requiredPermissionForPath(pathname);
+  const canViewRoute = pathname.startsWith("/manager/requests")
+    ? hasAnyPermission(user, ["leave.read", "overtime.decide", "transfer.read"])
+    : !neededPerm || hasPermission(user, neededPerm);
 
   useEffect(() => {
     if (loading) return;
@@ -32,10 +40,8 @@ export default function ManagerLayout({ children }: { children: React.ReactNode 
 
   if (loading || !user || !canEnterWorkspace) {
     return (
-      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
-        <div style={{ width: "min(560px, 100%)" }}>
-          <LoadingPanel rows={4} />
-        </div>
+      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "var(--text-2)" }}>
+        Đang kiểm tra phiên đăng nhập...
       </div>
     );
   }
@@ -54,7 +60,7 @@ export default function ManagerLayout({ children }: { children: React.ReactNode 
                 width: 48,
                 height: 48,
                 borderRadius: 14,
-                background: "var(--danger-bg)",
+                background: "var(--danger-soft, #fee2e2)",
                 color: "var(--danger)",
                 display: "grid",
                 placeItems: "center",
@@ -65,7 +71,7 @@ export default function ManagerLayout({ children }: { children: React.ReactNode 
             <h1 style={{ fontSize: 19, fontWeight: 600 }}>Không có quyền truy cập chức năng này</h1>
             <p style={{ fontSize: 13.5, color: "var(--text-2)", lineHeight: 1.6 }}>
               Vai trò hiện tại (<strong>{ROLE_LABELS[user.role]}</strong>) không được cấp quyền{" "}
-              {neededPerms.length > 0 ? <code className="mono">{neededPerms.join(" / ")}</code> : "phù hợp"} cho trang này. Liên hệ Quản trị viên để kiểm tra vai trò tài khoản.
+              <code className="mono">{neededPerm}</code> cho trang này. Liên hệ Quản trị viên để kiểm tra vai trò tài khoản.
             </p>
             <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
               <Link href={fallbackHome} className="btn btn--primary btn--sm">

@@ -6,34 +6,24 @@ from uuid import UUID
 
 import jwt
 from argon2 import PasswordHasher
-from argon2.exceptions import Argon2Error, InvalidHashError, VerificationError, VerifyMismatchError
+from argon2.exceptions import VerifyMismatchError
 
 from app.core.config import get_settings
 from app.core.errors import UnauthorizedError
 
 _hasher = PasswordHasher(time_cost=2, memory_cost=65536, parallelism=2)
-_DUMMY_PASSWORD_HASH = _hasher.hash("slotsync-constant-time-dummy-password")
 
 
 def hash_password(plain_password: str) -> str:
     return _hasher.hash(plain_password)
 
 
-def dummy_verify_password(plain_password: str) -> None:
-    """Run constant-time Argon2 verify against a dummy hash to prevent user enumeration timing leaks."""
-    try:
-        _hasher.verify(_DUMMY_PASSWORD_HASH, plain_password)
-    except (VerifyMismatchError, InvalidHashError, VerificationError, Argon2Error):
-        pass
-
-
 def verify_password(plain_password: str, password_hash: str | None) -> bool:
     if not password_hash:
-        dummy_verify_password(plain_password)
         return False
     try:
         return _hasher.verify(password_hash, plain_password)
-    except (VerifyMismatchError, InvalidHashError, VerificationError, Argon2Error):
+    except VerifyMismatchError:
         return False
 
 

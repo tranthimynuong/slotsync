@@ -1,12 +1,12 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, Plus, RefreshCw } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { Employee, Shift } from "@/lib/types";
 import { fmtDateTime, fmtRange, fromLocalInput, toLocalInput, weekStartOf } from "@/lib/time";
-import { Badge, EmptyPanel, ErrorPanel, LoadingPanel, Segmented, WeekNavigator } from "@/components/ui";
+import { Badge, ErrorPanel, LoadingPanel, Segmented } from "@/components/ui";
 
 interface IncidentRow {
   id: string;
@@ -24,11 +24,9 @@ interface IncidentRow {
 export default function ManagerIncidentsPage() {
   const { toast } = useAuth();
   const [filter, setFilter] = useState<"ALL" | "OPEN" | "RESOLVED">("OPEN");
-  const [weekStart, setWeekStart] = useState(() => weekStartOf(new Date()));
   const [incidents, setIncidents] = useState<IncidentRow[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [shifts, setShifts] = useState<Shift[]>([]);
-  const [shiftLookup, setShiftLookup] = useState<Map<string, Shift>>(() => new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -44,68 +42,29 @@ export default function ManagerIncidentsPage() {
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [resolveNote, setResolveNote] = useState("");
 
-  const reqSeqRef = useRef(0);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
   const load = useCallback(async () => {
-    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const [incRows, emps, sh] = await Promise.all([
         api.incidents(filter === "ALL" ? undefined : filter),
         api.employees(),
-        api.shifts(weekStart),
+        api.shifts("2027-01-04").catch(() => api.shifts(weekStartOf(new Date()))),
       ]);
-      const extraWeeks = Array.from(
-        new Set(
-          incRows
-            .map((inc) => weekStartOf(new Date(inc.unavailable_from)))
-            .filter((ws) => ws && ws !== weekStart),
-        ),
-      );
-      const extraShifts = extraWeeks.length
-        ? await Promise.all(extraWeeks.map((ws) => api.shifts(ws).catch(() => ({ items: [] as Shift[] }))))
-        : [];
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
-
-      const nextLookup = new Map<string, Shift>();
-      for (const s of sh.items) nextLookup.set(s.id, s);
-      for (const res of extraShifts) {
-        for (const s of res.items) nextLookup.set(s.id, s);
-      }
-
       setIncidents(incRows);
       setEmployees(emps.items);
       setShifts(sh.items);
-      setShiftLookup(nextLookup);
-      setShiftId((prev) => (prev && sh.items.some((s) => s.id === prev) ? prev : sh.items[0]?.id ?? ""));
-      setEmployeeId((prev) => (prev && emps.items.some((e) => e.id === prev) ? prev : emps.items[0]?.id ?? ""));
+      if (!shiftId && sh.items[0]) setShiftId(sh.items[0].id);
+      if (!employeeId && emps.items[0]) setEmployeeId(emps.items[0].id);
     } catch (e) {
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setError((e as Error).message);
     } finally {
-      if (mountedRef.current && seq === reqSeqRef.current) {
-        setLoading(false);
-      }
+      setLoading(false);
     }
-  }, [filter, weekStart]);
+  }, [filter, shiftId, employeeId]);
 
   useEffect(() => {
-    let alive = true;
-    if (alive) {
-      void load();
-    }
-    return () => {
-      alive = false;
-      reqSeqRef.current += 1;
-    };
+    load();
   }, [load]);
 
   const empName = (id: string) => {
@@ -114,13 +73,13 @@ export default function ManagerIncidentsPage() {
   };
 
   const shiftLabel = (id: string) => {
-    const s = shiftLookup.get(id) ?? shifts.find((x) => x.id === id);
+    const s = shifts.find((x) => x.id === id);
     return s ? `${s.code} (${fmtRange(s.starts_at, s.ends_at)})` : id.slice(0, 8);
   };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting || !shiftId || !employeeId) return;
+    if (submitting) return;
     setSubmitting(true);
     try {
       await api.createIncident({
@@ -171,7 +130,6 @@ export default function ManagerIncidentsPage() {
           </p>
         </div>
         <div className="page-actions">
-          <WeekNavigator weekStart={weekStart} onChange={setWeekStart} />
           <Segmented
             value={filter}
             onChange={setFilter}
@@ -208,30 +166,22 @@ export default function ManagerIncidentsPage() {
           >
             <label className="field">
               <span className="field__label">Ca đang chạy</span>
-              <select className="select" value={shiftId} onChange={(e) => setShiftId(e.target.value)} required>
-                {shifts.length === 0 ? (
-                  <option value="">Không có ca trong tuần này</option>
-                ) : (
-                  shifts.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.code} ({fmtRange(s.starts_at, s.ends_at)})
-                    </option>
-                  ))
-                )}
+              <select className="input" value={shiftId} onChange={(e) => setShiftId(e.target.value)} required>
+                {shifts.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.code} ({fmtRange(s.starts_at, s.ends_at)})
+                  </option>
+                ))}
               </select>
             </label>
             <label className="field">
               <span className="field__label">Nhân sự phát sinh sự cố</span>
-              <select className="select" value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} required>
-                {employees.length === 0 ? (
-                  <option value="">Chưa có dữ liệu nhân sự</option>
-                ) : (
-                  employees.map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {e.code} · {e.name}
-                    </option>
-                  ))
-                )}
+              <select className="input" value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} required>
+                {employees.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.code} · {e.name}
+                  </option>
+                ))}
               </select>
             </label>
             <label className="field">
@@ -254,27 +204,26 @@ export default function ManagerIncidentsPage() {
                 placeholder="VD: Xin về sớm do lý do sức khỏe"
               />
             </label>
-            <button type="submit" className="btn btn--primary" disabled={submitting || !shiftId || !employeeId}>
-              {submitting ? "Đang lưu…" : "Lưu sự cố"}
+            <button type="submit" className="btn btn--primary" disabled={submitting}>
+              {submitting ? "Đang lưu..." : "Lưu sự cố"}
             </button>
           </form>
         </section>
       )}
 
-      {loading ? (
-        <LoadingPanel rows={4} />
-      ) : incidents.length === 0 ? (
-        <EmptyPanel
-          title="Không có sự cố nào phù hợp bộ lọc"
-          description="Khi có nhân sự mất khả dụng giữa ca hoặc nghỉ khẩn cấp sau khi ca bắt đầu, bản ghi sự cố sẽ xuất hiện tại đây."
-        />
-      ) : (
-        <section className="panel">
-          <div className="panel-head">
-            <h2 className="panel-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <AlertTriangle size={16} /> Danh sách sự cố ({incidents.length})
-            </h2>
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="panel-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <AlertTriangle size={16} /> Danh sách sự cố ({incidents.length})
+          </h2>
+        </div>
+        {loading ? (
+          <LoadingPanel rows={4} />
+        ) : incidents.length === 0 ? (
+          <div className="panel-body" style={{ textAlign: "center", padding: "36px 20px", color: "var(--text-2)" }}>
+            Không có sự cố nào phù hợp bộ lọc hiện tại.
           </div>
+        ) : (
           <div>
             {incidents.map((inc) => (
               <div key={inc.id} className="panel-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
@@ -305,7 +254,7 @@ export default function ManagerIncidentsPage() {
                         setResolveNote(inc.resolution_note || "");
                       }}
                     >
-                      <CheckCircle2 size={14} /> Cập nhật &amp; Đóng sự cố
+                      <CheckCircle2 size={14} /> Cập nhật & Đóng sự cố
                     </button>
                   )}
                 </div>
@@ -318,7 +267,7 @@ export default function ManagerIncidentsPage() {
                       style={{ flex: 1, minWidth: 240 }}
                       value={resolveNote}
                       onChange={(e) => setResolveNote(e.target.value)}
-                      placeholder="Nhập phương án điều phối ngoại tuyến đã xử lý…"
+                      placeholder="Nhập phương án điều phối ngoại tuyến đã xử lý..."
                     />
                     <button type="button" className="btn btn--primary btn--sm" disabled={submitting} onClick={() => handleResolve(inc.id)}>
                       Xác nhận RESOLVED
@@ -328,8 +277,8 @@ export default function ManagerIncidentsPage() {
               </div>
             ))}
           </div>
-        </section>
-      )}
+        )}
+      </section>
     </>
   );
 }

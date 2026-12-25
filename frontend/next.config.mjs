@@ -7,19 +7,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const nextConfig = {
   distDir: process.env.SLOTSYNC_NEXT_DIST_DIR ?? ".next",
   output: "standalone",
-  async headers() {
-    return [
-      {
-        source: "/:path*",
-        headers: [
-          { key: "X-Content-Type-Options", value: "nosniff" },
-          { key: "X-Frame-Options", value: "DENY" },
-          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
-          { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
-        ],
-      },
-    ];
+  async rewrites() {
+    return [{ source: "/api/v1/:path*", destination: `${process.env.INTERNAL_API_URL ?? "http://127.0.0.1:8000"}/api/v1/:path*` }];
   },
   reactStrictMode: true,
   devIndicators: false,

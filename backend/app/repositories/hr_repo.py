@@ -46,8 +46,6 @@ class HRRepository:
         status: EmployeeStatus | None = None,
         module_lead_user_id: UUID | None = None,
         active_on: date | None = None,
-        limit: int | None = None,
-        offset: int = 0,
     ) -> list[Employee]:
         stmt = (
             select(Employee)
@@ -67,10 +65,6 @@ class HRRepository:
                 EmployeeModule.valid_to.is_(None) | (EmployeeModule.valid_to >= active_on),
             )
             stmt = stmt.where(Employee.id.in_(scoped))
-        if limit is not None:
-            stmt = stmt.limit(limit).offset(offset)
-        elif offset:
-            stmt = stmt.offset(offset)
         return list(self.db.scalars(stmt).all())
 
     def get_employee(self, employee_id: UUID) -> Employee | None:
@@ -122,15 +116,8 @@ class HRRepository:
         *,
         week_start: date | None = None,
         employee_id: UUID | None = None,
-        team_ids: list[UUID] | None = None,
     ) -> list[WorkPlan]:
         stmt = select(WorkPlan).order_by(WorkPlan.start_at)
-        if team_ids is not None:
-            if not team_ids:
-                return []
-            stmt = stmt.join(Employee, Employee.id == WorkPlan.employee_id).where(
-                Employee.team_id.in_(team_ids)
-            )
         if week_start is not None:
             stmt = stmt.where(WorkPlan.week_start == week_start)
         if employee_id is not None:
@@ -140,9 +127,7 @@ class HRRepository:
     def delete_work_plans_for_week(self, week_start: date) -> None:
         self.db.execute(delete(WorkPlan).where(WorkPlan.week_start == week_start))
 
-    def get_work_plan(self, wp_id: UUID, *, for_update: bool = False) -> WorkPlan | None:
-        if for_update:
-            return self.db.scalar(select(WorkPlan).where(WorkPlan.id == wp_id).with_for_update())
+    def get_work_plan(self, wp_id: UUID) -> WorkPlan | None:
         return self.db.get(WorkPlan, wp_id)
 
     def add_work_plan(self, wp: WorkPlan) -> WorkPlan:

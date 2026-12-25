@@ -11,10 +11,10 @@ module.exports = defineConfig({
   requestTimeout: 30000,
   responseTimeout: 30000,
   pageLoadTimeout: 90000,
-  expose: { apiUrl: process.env.CYPRESS_API_URL || "http://127.0.0.1:8000" },
+  expose: { apiUrl: process.env.CYPRESS_API_URL || "http://127.0.0.1:8011" },
   env: { testPassword: process.env.SLOTSYNC_TEST_PASSWORD },
   e2e: {
-    baseUrl: process.env.CYPRESS_BASE_URL || "http://127.0.0.1:3000",
+    baseUrl: process.env.CYPRESS_BASE_URL || "http://127.0.0.1:3011",
     specPattern: "cypress/e2e/**/*.cy.js",
     supportFile: false,
   },

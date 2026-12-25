@@ -109,19 +109,21 @@ export default function EmployeeLeavePage() {
 
       <div className="grid-split">
         {/* Danh sách đơn */}
-        {loading ? (
-          <LoadingPanel rows={3} />
-        ) : items.length === 0 ? (
-          <EmptyPanel
-            title="Chưa có đơn nghỉ nào"
-            description="Bạn chưa gửi yêu cầu nghỉ phép nào. Sử dụng biểu mẫu bên cạnh để đăng ký nghỉ theo kế hoạch hoặc báo nghỉ khẩn cấp."
-          />
-        ) : (
-          <section className="panel">
-            <div className="panel-head">
-              <h2 className="panel-title">Đơn nghỉ đã gửi ({items.length})</h2>
+        <section className="panel">
+          <div className="panel-head">
+            <h2 className="panel-title">Đơn nghỉ đã gửi ({items.length})</h2>
+          </div>
+          {loading ? (
+            <div className="panel-body"><LoadingPanel rows={3} /></div>
+          ) : items.length === 0 ? (
+            <div className="panel-body">
+              <EmptyPanel
+                title="Chưa có đơn nghỉ nào"
+                description="Bạn chưa gửi yêu cầu nghỉ phép nào. Sử dụng biểu mẫu bên cạnh để đăng ký nghỉ theo kế hoạch hoặc báo nghỉ khẩn cấp."
+              />
             </div>
-            {items.map((l) => {
+          ) : (
+            items.map((l) => {
               const canCancel =
                 l.status === "pending" || (l.status === "approved" && Date.parse(l.starts_at) > Date.now());
               const tone =
@@ -163,9 +165,9 @@ export default function EmployeeLeavePage() {
                   )}
                 </div>
               );
-            })}
-          </section>
-        )}
+            })
+          )}
+        </section>
 
         {/* Form gửi đơn */}
         <section className="panel">

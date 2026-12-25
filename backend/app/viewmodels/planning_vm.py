@@ -2,10 +2,9 @@ from calendar import monthrange
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
-from app.core.deps import RequestMeta
 from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
 from app.core.time import (
     VN_TZ,
@@ -42,9 +41,6 @@ from app.models.planning import (
 from app.models.requests import LeaveRequest
 from app.models.scheduling import Assignment, RuleVersion, ScheduleVersion
 from app.models.shifts import RotationConfig, ShiftInstance, ShiftTemplate, StaffingDemand, WorkPlan
-from app.repositories.ops_repo import OperationsRepository
-from app.repositories.planning_repo import PlanningRepository
-from app.scheduling.fingerprint import compute_data_fingerprint
 from app.scheduling.plan_calendar import expand_operating_days
 from app.schemas.planning import (
     AnnualPlanCreate,
@@ -68,11 +64,16 @@ from app.schemas.planning import (
 class PlanningViewModel:
     def __init__(self, db: Session) -> None:
         self.db = db
-        self.planning_repo = PlanningRepository(db)
-        self.ops_repo = OperationsRepository(db)
 
     def _assert_module_scope(self, actor: User, module_id: UUID | None) -> None:
         if actor.role == UserRole.MANAGER:
+            return
+        if actor.role == UserRole.SHIFT_LEAD:
+            if module_id is None:
+                raise ForbiddenError("SHIFT_LEAD chỉ được thao tác trên module được giao.")
+            mod = self.db.get(Module, module_id)
+            if mod is None or mod.shift_lead_user_id != actor.id:
+                raise ForbiddenError("Bạn không phải Trưởng ca phụ trách module này.")
             return
         raise ForbiddenError(f"Vai trò {actor.role.value} không có quyền thao tác kế hoạch module.")
 
@@ -82,96 +83,44 @@ class PlanningViewModel:
         rule = self.db.scalar(select(RuleVersion).where(RuleVersion.is_active.is_(True)))
         return weekly_cutoff_schedule(week_start, rule.extra_config if rule else None)
 
-    def assign_module_lead(
-        self,
-        actor: User,
-        module_id: UUID,
-        module_lead_user_id: UUID | None,
-        meta: RequestMeta | None = None,
-    ) -> Module:
+    def assign_module_shift_lead(self, actor: User, module_id: UUID, shift_lead_user_id: UUID | None) -> Module:
         if actor.role != UserRole.MANAGER:
-            raise ForbiddenError("Chỉ MANAGER mới được gán người phụ trách module.")
-        mod = self.planning_repo.get_module(module_id)
+            raise ForbiddenError("Chỉ MANAGER mới được gán Trưởng ca phụ trách module.")
+        mod = self.db.get(Module, module_id)
         if not mod:
             raise NotFoundError("Module không tồn tại")
-        if module_lead_user_id is not None:
-            target = self.db.get(User, module_lead_user_id)
-            if target is None or not target.is_active or target.role != UserRole.MANAGER:
-                raise BusinessRuleError("ERR_INVALID_MANAGER", "Người được gán phải có vai trò MANAGER đang hoạt động.")
-        before_lead = str(mod.shift_lead_user_id) if mod.shift_lead_user_id else None
-        mod.shift_lead_user_id = module_lead_user_id
-        self.ops_repo.add_audit_log(
-            AuditLog(
-                actor_user_id=actor.id,
-                audit_scope=AuditScope.SCHEDULING,
-                action="MODULE_LEAD_ASSIGNED",
-                entity_type="module",
-                entity_id=mod.id,
-                before_state={"module_lead_user_id": before_lead},
-                after_state={"module_lead_user_id": str(module_lead_user_id) if module_lead_user_id else None},
-                request_id=meta.request_id if meta else None,
-                ip_address=meta.ip_address if meta else None,
-                user_agent=meta.user_agent if meta else None,
-            )
-        )
+        if shift_lead_user_id is not None:
+            eligible = self.db.scalar(text("SELECT slotsync.is_active_shift_lead(:uid)"), {"uid": shift_lead_user_id})
+            if not eligible:
+                raise BusinessRuleError("ERR_INVALID_SHIFT_LEAD", "Người được gán phải có vai trò SHIFT_LEAD.")
+        mod.shift_lead_user_id = shift_lead_user_id
         self.db.commit()
         self.db.refresh(mod)
         return mod
 
-    def assign_module_shift_lead(
-        self,
-        actor: User,
-        module_id: UUID,
-        shift_lead_user_id: UUID | None,
-        meta: RequestMeta | None = None,
-    ) -> Module:
-        return self.assign_module_lead(actor, module_id, shift_lead_user_id, meta=meta)
-
     def list_modules(self, actor: User | None = None) -> list[Module]:
-        return self.planning_repo.list_modules(active_only=True)
+        query = select(Module).where(Module.is_active.is_(True))
+        if actor is not None and actor.role == UserRole.SHIFT_LEAD:
+            query = query.where(Module.shift_lead_user_id == actor.id)
+        return list(self.db.scalars(query.order_by(Module.code)))
 
     def list_rotations(self) -> list[RotationConfig]:
-        return self.planning_repo.list_rotations()
+        return list(self.db.scalars(select(RotationConfig).where(RotationConfig.is_active.is_(True)).order_by(RotationConfig.code)))
 
-    def create_module(
-        self,
-        payload: ModuleCreate,
-        actor: User | None = None,
-        meta: RequestMeta | None = None,
-    ) -> Module:
+    def create_module(self, payload: ModuleCreate) -> Module:
         if self.db.scalar(select(Module).where(Module.code == payload.code)):
             raise ConflictError("Module code already exists")
         row = Module(
             code=payload.code.strip(),
             name=payload.name.strip(),
-            shift_lead_user_id=payload.module_lead_user_id,
+            shift_lead_user_id=getattr(payload, "shift_lead_user_id", None),
         )
         self.db.add(row)
-        self.db.flush()
-        if actor is not None:
-            self.ops_repo.add_audit_log(
-                AuditLog(
-                    actor_user_id=actor.id,
-                    audit_scope=AuditScope.SCHEDULING,
-                    action="MODULE_CREATED",
-                    entity_type="module",
-                    entity_id=row.id,
-                    after_state={"code": row.code, "name": row.name},
-                    request_id=meta.request_id if meta else None,
-                    ip_address=meta.ip_address if meta else None,
-                    user_agent=meta.user_agent if meta else None,
-                )
-            )
         self.db.commit()
         self.db.refresh(row)
         return row
 
-    def assign_employee_module(
-        self,
-        payload: EmployeeModuleCreate,
-        actor: User | None = None,
-        meta: RequestMeta | None = None,
-    ) -> EmployeeModule:
+    def assign_employee_module(self, payload: EmployeeModuleCreate) -> EmployeeModule:
         if not self.db.get(Employee, payload.employee_id) or not self.db.get(Module, payload.module_id):
             raise NotFoundError("Employee or module not found")
         overlap = self.db.scalar(select(EmployeeModule).where(
@@ -188,53 +137,38 @@ class PlanningViewModel:
         return row
 
     def list_annual(self, year: int | None = None) -> list[AnnualOperatingPlan]:
-        return self.planning_repo.list_annual_plans(year=year)
+        query = select(AnnualOperatingPlan)
+        if year is not None:
+            query = query.where(AnnualOperatingPlan.plan_year == year)
+        return list(self.db.scalars(query.order_by(AnnualOperatingPlan.plan_year.desc())))
 
     def _annual_read_query(self, actor: User):
         query = select(AnnualOperatingPlan)
         if actor.role in {UserRole.MANAGER, UserRole.HR}:
             return query
+        if actor.role == UserRole.SHIFT_LEAD:
+            return query.join(Module).where(Module.shift_lead_user_id == actor.id, Module.is_active.is_(True))
         if actor.role == UserRole.TEAM_LEAD:
-            return query.outerjoin(EmployeeModule, EmployeeModule.module_id == AnnualOperatingPlan.module_id).outerjoin(
-                Employee, Employee.id == EmployeeModule.employee_id).outerjoin(Team, Team.id == Employee.team_id).where(
-                    (AnnualOperatingPlan.module_id.is_(None))
-                    | (
-                        (Team.lead_user_id == actor.id)
-                        & Team.is_active.is_(True)
-                        & (AnnualOperatingPlan.team_id.is_(None) | (AnnualOperatingPlan.team_id == Team.id))
-                        & (EmployeeModule.valid_from <= func.make_date(AnnualOperatingPlan.plan_year, 12, 31))
-                        & (EmployeeModule.valid_to.is_(None) | (EmployeeModule.valid_to >= func.make_date(AnnualOperatingPlan.plan_year, 1, 1)))
-                    )
+            return query.join(EmployeeModule, EmployeeModule.module_id == AnnualOperatingPlan.module_id).join(
+                Employee, Employee.id == EmployeeModule.employee_id).join(Team, Team.id == Employee.team_id).where(
+                    Team.lead_user_id == actor.id, Team.is_active.is_(True),
+                    AnnualOperatingPlan.team_id.is_(None) | (AnnualOperatingPlan.team_id == Team.id),
+                    EmployeeModule.valid_from <= func.make_date(AnnualOperatingPlan.plan_year, 12, 31),
+                    EmployeeModule.valid_to.is_(None) | (EmployeeModule.valid_to >= func.make_date(AnnualOperatingPlan.plan_year, 1, 1)),
                 ).distinct()
         raise ForbiddenError()
 
-    def list_annual_for_actor(
-        self,
-        actor: User,
-        year: int | None = None,
-        *,
-        limit: int = 100,
-        offset: int = 0,
-    ):
+    def list_annual_for_actor(self, actor: User, year: int | None = None):
         query = self._annual_read_query(actor)
         if year is not None:
             query = query.where(AnnualOperatingPlan.plan_year == year)
-        return list(
-            self.db.scalars(
-                query.order_by(AnnualOperatingPlan.plan_year.desc()).limit(limit).offset(offset)
-            )
-        )
+        return list(self.db.scalars(query.order_by(AnnualOperatingPlan.plan_year.desc())))
 
     def assert_annual_read_scope(self, actor: User, plan_id: UUID):
         if self.db.scalar(self._annual_read_query(actor).where(AnnualOperatingPlan.id == plan_id)) is None:
             raise NotFoundError("Kế hoạch không tồn tại trong phạm vi được giao.")
 
-    def create_annual(
-        self,
-        actor: User,
-        payload: AnnualPlanCreate,
-        meta: RequestMeta | None = None,
-    ) -> AnnualOperatingPlan:
+    def create_annual(self, actor: User, payload: AnnualPlanCreate) -> AnnualOperatingPlan:
         if self.db.get(Module, payload.module_id) is None:
             raise NotFoundError("Module không tồn tại")
         duplicate = self.db.scalar(select(AnnualOperatingPlan).where(
@@ -255,14 +189,8 @@ class PlanningViewModel:
         self.db.refresh(row)
         return row
 
-    def add_rule(
-        self,
-        plan_id: UUID,
-        payload: AnnualRuleCreate,
-        actor: User | None = None,
-        meta: RequestMeta | None = None,
-    ) -> AnnualPlanRule:
-        plan = self.planning_repo.get_annual_plan(plan_id, for_update=True)
+    def add_rule(self, plan_id: UUID, payload: AnnualRuleCreate) -> AnnualPlanRule:
+        plan = self.db.get(AnnualOperatingPlan, plan_id)
         if not plan:
             raise NotFoundError("Kế hoạch năm không tồn tại")
         if plan.status == "ARCHIVED" or payload.start_date.year != plan.plan_year or payload.end_date.year != plan.plan_year:
@@ -274,13 +202,7 @@ class PlanningViewModel:
         self.db.refresh(row)
         return row
 
-    def add_staffing_rule(
-        self,
-        plan_id: UUID,
-        payload: AnnualStaffingRuleCreate,
-        actor: User | None = None,
-        meta: RequestMeta | None = None,
-    ) -> AnnualStaffingRule:
+    def add_staffing_rule(self, plan_id: UUID, payload: AnnualStaffingRuleCreate) -> AnnualStaffingRule:
         plan = self.db.get(AnnualOperatingPlan, plan_id, with_for_update=True)
         if not plan:
             raise NotFoundError("Annual plan not found")
@@ -337,13 +259,7 @@ class PlanningViewModel:
             day += timedelta(days=1)
         return result
 
-    def submit_annual_review(
-        self,
-        actor: User,
-        plan_id: UUID,
-        payload: PlanSubmitReviewRequest,
-        meta: RequestMeta | None = None,
-    ) -> AnnualOperatingPlan:
+    def submit_annual_review(self, actor: User, plan_id: UUID, payload: PlanSubmitReviewRequest) -> AnnualOperatingPlan:
         plan = self.db.get(AnnualOperatingPlan, plan_id, with_for_update=True)
         if not plan:
             raise NotFoundError("Kế hoạch năm không tồn tại")
@@ -372,21 +288,12 @@ class PlanningViewModel:
             entity_id=plan.id,
             before_state=before_state,
             after_state={"status": plan.status, "revision": plan.revision, "note": payload.note},
-            request_id=meta.request_id if meta else None,
-            ip_address=meta.ip_address if meta else None,
-            user_agent=meta.user_agent if meta else None,
         ))
         self.db.commit()
         self.db.refresh(plan)
         return plan
 
-    def publish_annual(
-        self,
-        actor: User,
-        plan_id: UUID,
-        payload: PlanPublishRequest,
-        meta: RequestMeta | None = None,
-    ) -> AnnualOperatingPlan:
+    def publish_annual(self, actor: User, plan_id: UUID, payload: PlanPublishRequest) -> AnnualOperatingPlan:
         if actor.role != UserRole.MANAGER:
             raise ForbiddenError("Chỉ MANAGER mới có thẩm quyền công bố kế hoạch năm.")
         plan = self.db.get(AnnualOperatingPlan, plan_id, with_for_update=True)
@@ -461,21 +368,12 @@ class PlanningViewModel:
                 "effective_to": eff_to.isoformat(),
                 "superseded_ids": [str(o.id) for o in prev_active],
             },
-            request_id=meta.request_id if meta else None,
-            ip_address=meta.ip_address if meta else None,
-            user_agent=meta.user_agent if meta else None,
         ))
         self.db.commit()
         self.db.refresh(plan)
         return plan
 
-    def submit_monthly_review(
-        self,
-        actor: User,
-        plan_id: UUID,
-        payload: PlanSubmitReviewRequest,
-        meta: RequestMeta | None = None,
-    ) -> MonthlyWorkforcePlan:
+    def submit_monthly_review(self, actor: User, plan_id: UUID, payload: PlanSubmitReviewRequest) -> MonthlyWorkforcePlan:
         plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
         if not plan:
             raise NotFoundError("Kế hoạch tháng không tồn tại")
@@ -500,9 +398,6 @@ class PlanningViewModel:
             entity_id=plan.id,
             before_state=before_state,
             after_state={"status": plan.status, "revision": plan.revision, "note": payload.note},
-            request_id=meta.request_id if meta else None,
-            ip_address=meta.ip_address if meta else None,
-            user_agent=meta.user_agent if meta else None,
         ))
         self.db.commit()
         self.db.refresh(plan)
@@ -532,13 +427,7 @@ class PlanningViewModel:
                 f"Còn {len(missing)} ngày làm việc chưa có định biên (>0), ví dụ {missing[0].isoformat()}.",
             )
 
-    def publish_monthly(
-        self,
-        actor: User,
-        plan_id: UUID,
-        payload: PlanPublishRequest,
-        meta: RequestMeta | None = None,
-    ) -> MonthlyWorkforcePlan:
+    def publish_monthly(self, actor: User, plan_id: UUID, payload: PlanPublishRequest) -> MonthlyWorkforcePlan:
         if actor.role != UserRole.MANAGER:
             raise ForbiddenError("Chỉ MANAGER mới có thẩm quyền công bố kế hoạch tháng.")
         plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
@@ -594,20 +483,12 @@ class PlanningViewModel:
                 "effective_from": eff_from.isoformat(),
                 "effective_to": eff_to.isoformat(),
             },
-            request_id=meta.request_id if meta else None,
-            ip_address=meta.ip_address if meta else None,
-            user_agent=meta.user_agent if meta else None,
         ))
         self.db.commit()
         self.db.refresh(plan)
         return plan
 
-    def create_monthly(
-        self,
-        actor: User,
-        payload: MonthlyPlanCreate,
-        meta: RequestMeta | None = None,
-    ) -> MonthlyWorkforcePlan:
+    def create_monthly(self, actor: User, payload: MonthlyPlanCreate) -> MonthlyWorkforcePlan:
         annual = self.db.get(AnnualOperatingPlan, payload.annual_plan_id)
         if not annual:
             raise NotFoundError("Kế hoạch năm không tồn tại")
@@ -657,23 +538,12 @@ class PlanningViewModel:
         self.db.refresh(row)
         return row
 
-    def list_monthly(
-        self,
-        actor: User,
-        month_start: date | None = None,
-        *,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> list[MonthlyWorkforcePlan]:
+    def list_monthly(self, actor: User, month_start: date | None = None) -> list[MonthlyWorkforcePlan]:
         query = select(MonthlyWorkforcePlan).where(MonthlyWorkforcePlan.annual_plan_id.in_(
             self._annual_read_query(actor).with_only_columns(AnnualOperatingPlan.id)))
         if month_start:
             query = query.where(MonthlyWorkforcePlan.month_start == month_start)
-        return list(
-            self.db.scalars(
-                query.order_by(MonthlyWorkforcePlan.month_start.desc()).limit(limit).offset(offset)
-            )
-        )
+        return list(self.db.scalars(query.order_by(MonthlyWorkforcePlan.month_start.desc())))
 
     def monthly_days(self, actor: User, plan_id: UUID) -> list[MonthlyPlanDay]:
         plan = self.db.get(MonthlyWorkforcePlan, plan_id)
@@ -691,14 +561,7 @@ class PlanningViewModel:
             MonthlyStaffingRequirement.plan_id == plan_id,
         ).order_by(MonthlyStaffingRequirement.work_date)))
 
-    def patch_monthly_requirement(
-        self,
-        actor: User,
-        plan_id: UUID,
-        item_id: UUID,
-        payload: MonthlyRequirementPatch,
-        meta: RequestMeta | None = None,
-    ) -> MonthlyStaffingRequirement:
+    def patch_monthly_requirement(self, actor: User, plan_id: UUID, item_id: UUID, payload: MonthlyRequirementPatch) -> MonthlyStaffingRequirement:
         plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
         item = self.db.get(MonthlyStaffingRequirement, item_id)
         if not plan or not item or item.plan_id != plan_id:
@@ -715,13 +578,7 @@ class PlanningViewModel:
         self.db.refresh(item)
         return item
 
-    def add_monthly_requirement(
-        self,
-        actor: User,
-        plan_id: UUID,
-        payload: MonthlyRequirementCreate,
-        meta: RequestMeta | None = None,
-    ) -> MonthlyStaffingRequirement:
+    def add_monthly_requirement(self, actor: User, plan_id: UUID, payload: MonthlyRequirementCreate) -> MonthlyStaffingRequirement:
         plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
         if not plan:
             raise NotFoundError("Monthly plan not found")
@@ -752,14 +609,7 @@ class PlanningViewModel:
         self.db.refresh(row)
         return row
 
-    def patch_monthly_day(
-        self,
-        actor: User,
-        plan_id: UUID,
-        day_id: UUID,
-        payload: MonthlyDayPatch,
-        meta: RequestMeta | None = None,
-    ) -> MonthlyPlanDay:
+    def patch_monthly_day(self, actor: User, plan_id: UUID, day_id: UUID, payload: MonthlyDayPatch) -> MonthlyPlanDay:
         plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
         day = self.db.get(MonthlyPlanDay, day_id)
         if not plan or not day or day.plan_id != plan_id:
@@ -785,13 +635,7 @@ class PlanningViewModel:
         self.db.refresh(day)
         return day
 
-    def rebase_monthly(
-        self,
-        actor: User,
-        plan_id: UUID,
-        payload: MonthlyRebaseRequest,
-        meta: RequestMeta | None = None,
-    ) -> MonthlyWorkforcePlan:
+    def rebase_monthly(self, actor: User, plan_id: UUID, payload: MonthlyRebaseRequest) -> MonthlyWorkforcePlan:
         plan = self.db.get(MonthlyWorkforcePlan, plan_id, with_for_update=True)
         if not plan:
             raise NotFoundError("Monthly plan not found")
@@ -856,26 +700,9 @@ class PlanningViewModel:
         self.db.refresh(plan)
         return plan
 
-    def generate_week_from_monthly(
-        self,
-        actor: User,
-        payload: GenerateWeekFromMonthly,
-        meta: RequestMeta | None = None,
-    ) -> dict:
+    def generate_week_from_monthly(self, actor: User, payload: GenerateWeekFromMonthly) -> dict:
         if payload.week_start.weekday() != 0:
             raise BusinessRuleError("BR01", "Week must start on Monday")
-        request_hash = compute_data_fingerprint(payload.model_dump(mode="json"))
-        idem_key = meta.idempotency_key if meta else None
-        previous = self.ops_repo.find_idempotency(
-            actor.id, "planning/weekly/generate", idem_key, request_hash
-        )
-        if previous is not None:
-            body = previous.response_body or {}
-            return {
-                "week_start": date.fromisoformat(str(body["week_start"])),
-                "shift_count": int(body.get("shift_count", 0)),
-                "requirement_count": int(body.get("requirement_count", 0)),
-            }
         annual = self.db.get(AnnualOperatingPlan, payload.annual_plan_id)
         if not annual or annual.status == "ARCHIVED":
             raise NotFoundError("Annual plan not found")
@@ -978,44 +805,10 @@ class PlanningViewModel:
             ScheduleVersion.week_start == first,
             ScheduleVersion.status.in_((ScheduleStatus.DRAFT, ScheduleStatus.REVIEW)),
         ).values(readiness=ScheduleReadiness.STALE))
-        self.ops_repo.save_idempotency(
-            actor.id,
-            "planning/weekly/generate",
-            idem_key,
-            request_hash,
-            200,
-            {
-                "week_start": first.isoformat(),
-                "shift_count": shifts_created,
-                "requirement_count": demands_created,
-            },
-        )
-        self.ops_repo.add_audit_log(
-            AuditLog(
-                actor_user_id=actor.id,
-                audit_scope=AuditScope.SCHEDULING,
-                action="WEEKLY_SHIFTS_GENERATED_FROM_MONTHLY",
-                entity_type="monthly_workforce_plan",
-                entity_id=plans[0].id if plans else None,
-                after_state={
-                    "week_start": first.isoformat(),
-                    "shift_count": shifts_created,
-                    "requirement_count": demands_created,
-                },
-                request_id=meta.request_id if meta else None,
-                ip_address=meta.ip_address if meta else None,
-                user_agent=meta.user_agent if meta else None,
-            )
-        )
         self.db.commit()
         return {"week_start": first, "shift_count": shifts_created, "requirement_count": demands_created}
 
-    def register_overtime(
-        self,
-        actor: User,
-        payload: OvertimeRegistrationCreate,
-        meta: RequestMeta | None = None,
-    ) -> OvertimeRegistration:
+    def register_overtime(self, actor: User, payload: OvertimeRegistrationCreate) -> OvertimeRegistration:
         employee = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
         if not employee:
             raise BusinessRuleError("ERR_EMPLOYEE", "Tài khoản chưa gắn với nhân viên")
@@ -1150,14 +943,7 @@ class PlanningViewModel:
         self.db.refresh(row)
         return row
 
-    def list_overtime_registrations(
-        self,
-        actor: User,
-        week_start: date | None = None,
-        *,
-        limit: int = 200,
-        offset: int = 0,
-    ) -> list[OvertimeRegistration]:
+    def list_overtime_registrations(self, actor: User, week_start: date | None = None) -> list[OvertimeRegistration]:
         query = select(OvertimeRegistration)
         if actor.role == UserRole.EMPLOYEE:
             employee = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
@@ -1166,19 +952,9 @@ class PlanningViewModel:
             query = query.where(OvertimeRegistration.employee_id == employee.id)
         if week_start:
             query = query.where(OvertimeRegistration.week_start == week_start)
-        return list(
-            self.db.scalars(
-                query.order_by(OvertimeRegistration.created_at.desc()).limit(limit).offset(offset)
-            )
-        )
+        return list(self.db.scalars(query.order_by(OvertimeRegistration.created_at.desc())))
 
-    def decide_overtime_registration(
-        self,
-        actor: User,
-        registration_id: UUID,
-        payload: OvertimeRegistrationDecision,
-        meta: RequestMeta | None = None,
-    ) -> OvertimeRegistration:
+    def decide_overtime_registration(self, actor: User, registration_id: UUID, payload: OvertimeRegistrationDecision) -> OvertimeRegistration:
         row = self.db.get(OvertimeRegistration, registration_id, with_for_update=True)
         if not row:
             raise NotFoundError("Overtime registration not found")

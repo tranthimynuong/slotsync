@@ -3,22 +3,22 @@
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertCircle, ArrowRight, CalendarClock, Check, ChevronDown, Eye, EyeOff, Factory, Loader2, Lock, Mail, ShieldCheck, Users, Wrench } from "lucide-react";
+import { AlertCircle, ArrowRight, CalendarClock, Check, ChevronDown, Eye, EyeOff, Factory, Layers, Loader2, Lock, Mail, ShieldCheck, Users, Wrench } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { ApiError } from "@/lib/api";
 import { defaultRouteForUser } from "@/lib/rbac";
 import { BrandLogo } from "@/components/BrandLogo";
-import { DEMO_ACCOUNTS, DEMO_ACCOUNTS_ENABLED, DEMO_PASSWORD } from "@/lib/demoAccounts";
-import type { CoreRole } from "@/lib/types";
+import { DEMO_ACCOUNTS, DEMO_PASSWORD } from "@/lib/demoAccounts";
 import styles from "./login.module.css";
 
-const DEMO_ICONS: Record<CoreRole, typeof ShieldCheck> = {
+const DEMO_ICONS = {
   admin: ShieldCheck,
   manager: CalendarClock,
+  shift_lead: Layers,
   team_lead: Factory,
   hr: Users,
   employee: Wrench,
-};
+} as const;
 
 const DEMO_USERS = DEMO_ACCOUNTS.map((acc) => ({
   email: acc.email,
@@ -118,7 +118,7 @@ export default function LoginPage() {
             </button>
           </form>
 
-          {DEMO_ACCOUNTS_ENABLED && (
+          {process.env.NEXT_PUBLIC_ENABLE_DEMO_ACCOUNTS !== "false" && (
             <details className={styles.demo}>
               <summary><span>Chọn nhanh tài khoản demo</span><ChevronDown size={16} /></summary>
               <div className={styles.roles}>

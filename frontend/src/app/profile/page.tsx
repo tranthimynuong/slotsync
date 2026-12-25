@@ -1,17 +1,14 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { ArrowLeft, KeyRound, ShieldCheck, User as UserIcon } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { defaultRouteForUser, ROLE_BADGE_TONE, ROLE_LABELS } from "@/lib/rbac";
-import { AppShell } from "@/components/AppShell";
 import { Badge, LoadingPanel } from "@/components/ui";
 
 export default function ProfilePage() {
-  const router = useRouter();
   const { user, loading, logout, toast } = useAuth();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -19,23 +16,24 @@ export default function ProfilePage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!loading && !user) {
-      router.replace("/login");
-    }
-  }, [loading, user, router]);
-
-  if (loading || !user) {
+  if (loading) {
     return (
-      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
-        <div style={{ width: "min(560px, 100%)" }}>
-          <LoadingPanel rows={4} />
-        </div>
+      <div style={{ maxWidth: 760, margin: "40px auto", padding: "0 18px" }}>
+        <LoadingPanel rows={4} />
       </div>
     );
   }
 
-  const shellRole = user.role === "admin" ? "admin" : user.role === "employee" ? "employee" : "manager";
+  if (!user) {
+    return (
+      <div style={{ maxWidth: 760, margin: "40px auto", padding: "0 18px", textAlign: "center" }}>
+        <p style={{ color: "var(--text-2)", marginBottom: 14 }}>Bạn chưa đăng nhập.</p>
+        <Link href="/login" className="btn btn--primary">
+          Đi tới trang đăng nhập
+        </Link>
+      </div>
+    );
+  }
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,10 +63,10 @@ export default function ProfilePage() {
   };
 
   return (
-    <AppShell role={shellRole}>
+    <div style={{ maxWidth: 820, margin: "0 auto", padding: "28px 18px 56px", display: "flex", flexDirection: "column", gap: 18 }}>
       <div className="page-head">
         <div>
-          <div className="page-eyebrow">Tài khoản &amp; Bảo mật · FR21</div>
+          <div className="page-eyebrow">Tài khoản & Bảo mật · FR21</div>
           <h1 className="page-title">Hồ sơ cá nhân</h1>
           <p className="page-sub">
             Xem thông tin tài khoản, vai trò phân quyền và thay đổi mật khẩu đăng nhập.
@@ -172,11 +170,11 @@ export default function ProfilePage() {
           </label>
           <div>
             <button type="submit" className="btn btn--primary" disabled={submitting}>
-              <KeyRound size={14} /> {submitting ? "Đang cập nhật…" : "Cập nhật mật khẩu"}
+              <KeyRound size={14} /> {submitting ? "Đang cập nhật..." : "Cập nhật mật khẩu"}
             </button>
           </div>
         </form>
       </section>
-    </AppShell>
+    </div>
   );
 }

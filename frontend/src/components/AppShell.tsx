@@ -31,21 +31,15 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { DEMO_ACCOUNTS, DEMO_ACCOUNTS_ENABLED, DEMO_PASSWORD, type DemoAccount } from "@/lib/demoAccounts";
-import {
-  ROUTE_RULES,
-  ROLE_LABELS,
-  canAccessPath,
-  canEnterManagerWorkspace,
-  defaultRouteForUser,
-  hasAnyPermission,
-  hasPermission,
-} from "@/lib/rbac";
+import { DEMO_ACCOUNTS, DEMO_PASSWORD, type DemoAccount } from "@/lib/demoAccounts";
+
+const SHOW_DEMO_ACCOUNTS = process.env.NEXT_PUBLIC_ENABLE_DEMO_ACCOUNTS === "true";
+import { defaultRouteForUser, hasAnyPermission, hasPermission, ROLE_LABELS } from "@/lib/rbac";
 import { BrandLogo } from "@/components/BrandLogo";
 import { AiCopilotDrawer } from "@/components/ai/AiCopilotDrawer";
 import { CommandPalette, type CommandItem } from "@/components/CommandPalette";
 
-import { CORE_ROLES, type CoreRole } from "@/lib/types";
+import type { Role } from "@/lib/types";
 
 interface NavItem {
   href: string;
@@ -53,35 +47,13 @@ interface NavItem {
   icon: React.ReactNode;
   badge?: number;
   permission?: string;
-  excludeRoles?: CoreRole[];
+  excludeRoles?: Role[];
 }
 
 interface NavGroup {
   label: string;
   items: NavItem[];
 }
-
-const BADGE_TTL_MS = 12_000;
-interface ShellBadgeCounts {
-  unread: number;
-  pendingConsents: number;
-  pendingRequests: number;
-}
-const badgeCache = new Map<string, { expiresAt: number; data: ShellBadgeCounts }>();
-const badgeInFlight = new Map<string, Promise<ShellBadgeCounts>>();
-
-function clearShellBadgeCache() {
-  badgeCache.clear();
-  badgeInFlight.clear();
-}
-
-const REQUESTS_BADGE_PERMISSIONS =
-  ROUTE_RULES.find((rule) => rule.prefix === "/manager/requests")?.permissions ?? [
-    "leave.read",
-    "overtime.decide",
-    "transfer.read",
-    "swap.read",
-  ];
 
 function AppShellContent({
   role,
@@ -118,7 +90,6 @@ function AppShellContent({
   async function handleQuickSwitch(account: DemoAccount) {
     if (switchingEmail || user?.email?.toLowerCase() === account.email.toLowerCase()) return;
     setSwitchingEmail(account.email);
-    clearShellBadgeCache();
     try {
       const me = await login(account.email, DEMO_PASSWORD);
       toast(`Đã chuyển sang ${account.shortLabel} (${me.name})`, "success");
@@ -144,71 +115,31 @@ function AppShellContent({
   }, []);
 
   useEffect(() => {
-    if (!user) {
-      clearShellBadgeCache();
-      setUnread(0);
-      setPendingConsents(0);
-      setPendingRequests(0);
-      return;
-    }
+    if (!user) return;
     let alive = true;
-    const cacheKey = `${user.user_id}:${role}`;
-    for (const existingKey of badgeCache.keys()) {
-      if (existingKey !== cacheKey) badgeCache.delete(existingKey);
-    }
-
-    const cached = badgeCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      setUnread(cached.data.unread);
-      setPendingConsents(cached.data.pendingConsents);
-      setPendingRequests(cached.data.pendingRequests);
-      return;
-    }
-
-    const shouldFetchEmployeeOt = role === "employee";
-    const shouldFetchManagerDash = role === "manager" && hasAnyPermission(user, REQUESTS_BADGE_PERMISSIONS);
-
-    let req = badgeInFlight.get(cacheKey);
-    if (!req) {
-      req = Promise.all([
-        api.notifications().then((r) => r.items.filter((n) => !n.read).length),
-        shouldFetchEmployeeOt
-          ? api
-              .myOvertimeConsents("pending")
-              .then((r) => r.items.filter((c) => c.status === "pending").length)
-              .catch(() => 0)
-          : Promise.resolve(0),
-        shouldFetchManagerDash
-          ? api
-              .dashboardCounts()
-              .then((dash) => (dash.pending_leaves ?? 0) + (dash.pending_consents ?? 0))
-              .catch(() => 0)
-          : Promise.resolve(0),
-      ])
-        .then(([nextUnread, nextConsents, nextRequests]) => {
-          const data: ShellBadgeCounts = {
-            unread: nextUnread,
-            pendingConsents: nextConsents,
-            pendingRequests: nextRequests,
-          };
-          badgeCache.set(cacheKey, { expiresAt: Date.now() + BADGE_TTL_MS, data });
-          return data;
-        })
-        .finally(() => {
-          badgeInFlight.delete(cacheKey);
-        });
-      badgeInFlight.set(cacheKey, req);
-    }
-
-    req
-      .then((data) => {
-        if (!alive) return;
-        setUnread(data.unread);
-        setPendingConsents(data.pendingConsents);
-        setPendingRequests(data.pendingRequests);
+    api
+      .notifications()
+      .then((r) => {
+        if (alive) setUnread(r.items.filter((n) => !n.read).length);
       })
       .catch(() => {});
-
+    if (role === "employee") {
+      api
+        .myOvertimeConsents("pending")
+        .then((r) => {
+          if (alive) setPendingConsents(r.items.length);
+        })
+        .catch(() => {});
+    }
+    if (role === "manager" && hasAnyPermission(user, ["leave.read", "overtime.decide", "transfer.read"])) {
+      api
+        .dashboardCounts()
+        .then((dash) => {
+          if (!alive) return;
+          setPendingRequests((dash.pending_leaves ?? 0) + (dash.pending_consents ?? 0));
+        })
+        .catch(() => {});
+    }
     return () => {
       alive = false;
     };
@@ -222,12 +153,7 @@ function AppShellContent({
     ],
   };
 
-  const normalizedCoreRole: CoreRole | undefined = user
-    ? (CORE_ROLES as readonly string[]).includes(user.role)
-      ? (user.role as CoreRole)
-      : "manager"
-    : undefined;
-  const isDeptManager = normalizedCoreRole === "manager";
+  const isDeptManager = user?.role === "manager";
   const managerGroups: NavGroup[] = [
     {
       label: "",
@@ -238,20 +164,20 @@ function AppShellContent({
     {
       label: "Điều hành",
       items: [
-        { href: "/manager/scheduling", label: isDeptManager ? "Lịch kế hoạch" : "Lịch tuần", icon: <Calendar size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "hr"] },
-        { href: "/manager/people", label: user?.role === "team_lead" ? "Nhân sự tổ tôi" : "Nhân sự & tổ", icon: <Users size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "manager"] },
-        { href: "/manager/requests", label: user?.role === "team_lead" ? "Đề xuất điều chuyển" : "Yêu cầu & phê duyệt", icon: <CalendarClock size={16} strokeWidth={1.75} />, badge: pendingRequests || undefined, excludeRoles: ["admin", "hr"] },
-        { href: "/manager/incidents", label: "Sự cố trong ca", icon: <ShieldAlert size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "hr"] },
-        { href: "/manager/drafts", label: "Duyệt & công bố", icon: <Layers size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "hr", "team_lead"] },
-        { href: "/manager/attendance", label: user?.role === "team_lead" ? "Xác nhận chấm công" : "Chấm công & bảng công", icon: <CalendarCheck size={16} strokeWidth={1.75} />, excludeRoles: ["admin"] },
-        { href: "/manager/payroll", label: "Bảng lương tháng", icon: <FileCheck2 size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "manager", "team_lead"] },
+        { href: "/manager/scheduling", label: isDeptManager ? "Lịch kế hoạch" : "Lịch tuần", icon: <Calendar size={16} strokeWidth={1.75} />, permission: "schedule.read", excludeRoles: ["admin", "hr"] },
+        { href: "/manager/people", label: user?.role === "team_lead" ? "Nhân sự tổ tôi" : "Nhân sự & tổ", icon: <Users size={16} strokeWidth={1.75} />, permission: "hr.read", excludeRoles: ["admin", "manager", "shift_lead"] },
+        { href: "/manager/requests", label: user?.role === "team_lead" ? "Đề xuất điều chuyển" : "Yêu cầu & phê duyệt", icon: <CalendarClock size={16} strokeWidth={1.75} />, badge: pendingRequests || undefined, permission: "leave.read|overtime.decide|transfer.read", excludeRoles: ["admin", "hr"] },
+        { href: "/manager/incidents", label: "Sự cố trong ca", icon: <ShieldAlert size={16} strokeWidth={1.75} />, permission: "incidents.manage", excludeRoles: ["admin", "hr"] },
+        { href: "/manager/drafts", label: "Duyệt & công bố", icon: <Layers size={16} strokeWidth={1.75} />, permission: "schedule.draft", excludeRoles: ["admin", "hr", "team_lead"] },
+        { href: "/manager/attendance", label: user?.role === "team_lead" ? "Xác nhận chấm công" : "Chấm công & bảng công", icon: <CalendarCheck size={16} strokeWidth={1.75} />, permission: "attendance.read", excludeRoles: ["admin", "manager", "shift_lead"] },
+        { href: "/manager/payroll", label: "Bảng lương tháng", icon: <FileCheck2 size={16} strokeWidth={1.75} />, permission: "payroll.read", excludeRoles: ["admin", "manager", "shift_lead", "team_lead"] },
       ],
     },
     {
       label: "Theo dõi",
       items: [
         { href: role === "admin" ? "/admin/notifications" : "/manager/notifications", label: hasPermission(user, "audit.read") ? "Thông báo & Nhật ký" : "Thông báo", icon: <Bell size={16} strokeWidth={1.75} />, badge: unread || undefined },
-        { href: "/manager/versions", label: "Phiên bản lịch", icon: <GitBranch size={16} strokeWidth={1.75} />, excludeRoles: ["admin", "hr", "team_lead"] },
+        { href: "/manager/versions", label: "Phiên bản lịch", icon: <GitBranch size={16} strokeWidth={1.75} />, permission: "schedule.read", excludeRoles: ["admin", "hr", "team_lead"] },
       ],
     },
   ];
@@ -260,20 +186,22 @@ function AppShellContent({
     {
       label: "Cổng nhân viên",
       items: [
-        { href: "/employee", label: "Lịch của tôi", icon: <Calendar size={16} strokeWidth={1.75} /> },
-        { href: "/employee/leave", label: "Đơn nghỉ của tôi", icon: <CalendarClock size={16} strokeWidth={1.75} /> },
+        { href: "/employee", label: "Lịch của tôi", icon: <Calendar size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
+        { href: "/employee/leave", label: "Đơn nghỉ của tôi", icon: <CalendarClock size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
         {
           href: "/employee/overtime",
           label: "Đăng ký tăng ca",
           icon: <FileCheck2 size={16} strokeWidth={1.75} />,
           badge: pendingConsents || undefined,
+          permission: "employee.self_service",
         },
         {
           href: "/employee/swaps",
           label: "Đổi ca / Nhượng ca",
           icon: <RefreshCw size={16} strokeWidth={1.75} />,
+          permission: "employee.self_service",
         },
-        { href: "/employee/payslips", label: "Phiếu lương của tôi", icon: <FileCheck2 size={16} strokeWidth={1.75} /> },
+        { href: "/employee/payslips", label: "Phiếu lương của tôi", icon: <FileCheck2 size={16} strokeWidth={1.75} />, permission: "employee.self_service" },
       ],
     },
     {
@@ -290,22 +218,20 @@ function AppShellContent({
         ...g,
         items: g.items.filter(
           (it) =>
-            (!it.excludeRoles || !normalizedCoreRole || !it.excludeRoles.includes(normalizedCoreRole)) &&
-            canAccessPath(user, it.href) &&
+            (!it.excludeRoles || !user?.role || !it.excludeRoles.includes(user.role)) &&
             (!it.permission || it.permission.split("|").some((permission) => hasPermission(user, permission))),
         ),
       }))
       .filter((g) => g.items.length > 0);
 
   const showAdminNav = hasAnyPermission(user, ["admin.users", "admin.rbac"]);
-  const showManagerNav = canEnterManagerWorkspace(user);
   const groups =
     role === "employee"
       ? filterGroups(employeeGroups)
-      : filterGroups([...(showAdminNav ? [adminGroup] : []), ...(showManagerNav ? managerGroups : [])]);
+      : filterGroups([...(showAdminNav ? [adminGroup] : []), ...managerGroups]);
 
   const homeHref = defaultRouteForUser(user);
-  const roleLabel = user ? ROLE_LABELS[user.role] : role === "admin" ? "Quản trị viên" : role === "manager" ? "Quản lý bộ phận" : "Nhân viên";
+  const roleLabel = user ? ROLE_LABELS[user.role] : role === "admin" ? "Quản trị viên" : role === "manager" ? "Quản lý ca" : "Nhân viên";
   const notifHref =
     role === "employee"
       ? "/employee/notifications"
@@ -385,7 +311,6 @@ function AppShellContent({
       group: "Tài khoản",
       icon: <LogOut size={16} strokeWidth={1.75} />,
       onSelect: () => {
-        clearShellBadgeCache();
         void logout();
       },
     },
@@ -475,10 +400,7 @@ function AppShellContent({
                 type="button"
                 className="btn btn--ghost btn--sm"
                 style={{ padding: "0 7px", minHeight: 30 }}
-                onClick={() => {
-                  clearShellBadgeCache();
-                  void logout();
-                }}
+                onClick={logout}
                 title="Đăng xuất"
                 aria-label="Đăng xuất"
               >
@@ -523,7 +445,7 @@ function AppShellContent({
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-            {DEMO_ACCOUNTS_ENABLED && (
+            {SHOW_DEMO_ACCOUNTS && (
               <div className="demo-switcher" title="Chuyển nhanh tài khoản demo">
                 <span className="demo-switcher__tag">Demo</span>
                 <select
@@ -630,12 +552,7 @@ function AppShellContent({
         </nav>
       )}
 
-      <AiCopilotDrawer
-        open={aiOpen}
-        onClose={() => setAiOpen(false)}
-        role={user?.role ?? null}
-        userKey={user?.user_id ?? user?.email ?? null}
-      />
+      <AiCopilotDrawer open={aiOpen} onClose={() => setAiOpen(false)} role={user?.role ?? null} />
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} items={commandItems} />
 
       <style jsx>{`

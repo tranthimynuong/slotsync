@@ -28,7 +28,6 @@ class GreedySolver:
         t0 = pytime.perf_counter()
         emp_map = {e.id: e for e in snapshot.employees}
         shift_map = {s.id: s for s in snapshot.shifts}
-        demand_map = {(d.shift_id, d.position_id): d.required_count for d in snapshot.demands}
         week_start_utc, week_end_utc = week_bounds_utc(snapshot.week_start)
         rules = snapshot.rules
         min_rest = timedelta(hours=rules.min_rest_hours)
@@ -74,16 +73,14 @@ class GreedySolver:
                         )
                     )
                     filled_slots[(base.shift_id, base.position_id, base.slot_no, base.segment_no)] = base.employee_id
-                    if base.employee_id in emp_map:
-                        emp_sessions[base.employee_id].append((base.shift_id, base.start_at, base.end_at))
-                        if shift_map[base.shift_id].week_start == snapshot.week_start:
-                            emp_shifts[base.employee_id].add(base.shift_id)
-                        emp_week_mins[base.employee_id] += overlap_minutes(
-                            base.start_at, base.end_at, week_start_utc, week_end_utc
-                        )
-                        _, day_slices = compute_ot_slices(emp_map[base.employee_id], base.start_at, base.end_at)
-                        for d, m in day_slices.items():
-                            emp_ot_day[base.employee_id][d] = emp_ot_day[base.employee_id].get(d, 0) + m
+                    emp_sessions[base.employee_id].append((base.shift_id, base.start_at, base.end_at))
+                    emp_shifts[base.employee_id].add(base.shift_id)
+                    emp_week_mins[base.employee_id] += overlap_minutes(
+                        base.start_at, base.end_at, week_start_utc, week_end_utc
+                    )
+                    _, day_slices = compute_ot_slices(emp_map[base.employee_id], base.start_at, base.end_at)
+                    for d, m in day_slices.items():
+                        emp_ot_day[base.employee_id][d] = emp_ot_day[base.employee_id].get(d, 0) + m
 
         def can_assign(
             emp: EmployeeSpec,
@@ -91,8 +88,7 @@ class GreedySolver:
             position_id: UUID,
             seg_intervals: list[tuple[datetime, datetime]],
         ) -> tuple[bool, int, dict[date, int]]:
-            shift = shift_map[shift_id]
-            if not is_module_allowed(emp, shift):
+            if not is_module_allowed(emp, shift_map[shift_id]):
                 return False, 0, {}
             req_caps = snapshot.position_required_caps.get(position_id, frozenset())
             for seg_s, seg_e in seg_intervals:
@@ -103,7 +99,7 @@ class GreedySolver:
                 if has_approved_leave_conflict(emp, seg_s, seg_e):
                     return False, 0, {}
 
-            # Check overlap and min_rest against existing sessions
+            # Check overlap and 12h rest against existing sessions
             cand_start = min(s for s, _ in seg_intervals)
             cand_end = max(e for _, e in seg_intervals)
             for exist_shift_id, ex_s, ex_e in emp_sessions[emp.id]:
@@ -116,13 +112,12 @@ class GreedySolver:
                 if ex_s >= cand_end and (ex_s - cand_end) < min_rest:
                     return False, 0, {}
 
-            # Check max shifts/week (only shifts belonging to snapshot.week_start)
-            if shift.week_start == snapshot.week_start:
-                new_shift_count = len(emp_shifts[emp.id] | {shift_id})
-                if new_shift_count > rules.max_shifts_week:
-                    return False, 0, {}
+            # Check max 4 shifts/week
+            new_shift_count = len(emp_shifts[emp.id] | {shift_id})
+            if new_shift_count > rules.max_shifts_week:
+                return False, 0, {}
 
-            # Check max hours/week
+            # Check max 48h/week
             added_week_mins = sum(
                 overlap_minutes(seg_s, seg_e, week_start_utc, week_end_utc)
                 for seg_s, seg_e in seg_intervals
@@ -145,6 +140,7 @@ class GreedySolver:
                     merged_days[d] = merged_days.get(d, 0) + m
                     if merged_days[d] > rules.ot_daily_limit_minutes:
                         return False, 0, {}
+                # Monthly & yearly checks for touched months/years
                 touched_months = {(d.year, d.month) for d in added_ot_days}
                 touched_years = {d.year for d in added_ot_days}
                 for yr, mo in touched_months:
@@ -158,98 +154,6 @@ class GreedySolver:
 
             return True, added_ot_total, added_ot_days
 
-        # In REPLAN mode, preserve unaffected future base_assignments first (minimizes churn & honors BR05)
-        if snapshot.mode == OptimizationMode.REPLAN and snapshot.base_assignments:
-            future_by_slot: dict[tuple[UUID, UUID, int], dict[int, AssignmentSpec]] = defaultdict(dict)
-            for base in snapshot.base_assignments:
-                shift = shift_map.get(base.shift_id)
-                if shift is None:
-                    continue
-                if snapshot.replan_at is not None and shift.start_at <= snapshot.replan_at:
-                    continue
-                req = demand_map.get((base.shift_id, base.position_id), 0)
-                if not 1 <= base.slot_no <= req:
-                    continue
-                future_by_slot[(base.shift_id, base.position_id, base.slot_no)][base.segment_no] = base
-
-            for (shift_id, position_id, slot_no), seg_map in sorted(
-                future_by_slot.items(),
-                key=lambda item: (shift_map[item[0][0]].start_at, str(item[0][0]), str(item[0][1]), item[0][2]),
-            ):
-                shift = shift_map[shift_id]
-                seg1 = seg_map.get(1)
-                seg2 = seg_map.get(2)
-                if seg1 and seg2 and seg1.employee_id == seg2.employee_id:
-                    emp = emp_map.get(seg1.employee_id)
-                    if emp is None:
-                        continue
-                    if (shift_id, position_id, slot_no, 1) in filled_slots or (shift_id, position_id, slot_no, 2) in filled_slots:
-                        continue
-                    s1_s, s1_e = segment_bounds(shift.start_at, shift.split_minutes, shift.duration_minutes, 1)
-                    s2_s, s2_e = segment_bounds(shift.start_at, shift.split_minutes, shift.duration_minutes, 2)
-                    ok, _, ot_days = can_assign(emp, shift_id, position_id, [(s1_s, s1_e), (s2_s, s2_e)])
-                    if ok:
-                        ot1, _ = compute_ot_slices(emp, s1_s, s1_e)
-                        ot2, _ = compute_ot_slices(emp, s2_s, s2_e)
-                        for seg_no, seg_s, seg_e, seg_ot in ((1, s1_s, s1_e, ot1), (2, s2_s, s2_e, ot2)):
-                            assignments.append(
-                                AssignmentSpec(
-                                    employee_id=emp.id,
-                                    shift_id=shift_id,
-                                    position_id=position_id,
-                                    slot_no=slot_no,
-                                    segment_no=seg_no,
-                                    start_at=seg_s,
-                                    end_at=seg_e,
-                                    home_team_id=emp.team_id,
-                                    assigned_team_id=shift.expected_team_id or emp.team_id,
-                                    overtime_minutes=seg_ot,
-                                    is_split=False,
-                                    is_locked=False,
-                                )
-                            )
-                            filled_slots[(shift_id, position_id, slot_no, seg_no)] = emp.id
-                            emp_sessions[emp.id].append((shift_id, seg_s, seg_e))
-                            emp_week_mins[emp.id] += overlap_minutes(seg_s, seg_e, week_start_utc, week_end_utc)
-                        if shift.week_start == snapshot.week_start:
-                            emp_shifts[emp.id].add(shift_id)
-                        for d, m in ot_days.items():
-                            emp_ot_day[emp.id][d] = emp_ot_day[emp.id].get(d, 0) + m
-                else:
-                    for seg_no in (1, 2):
-                        base_seg = seg_map.get(seg_no)
-                        if base_seg is None or (shift_id, position_id, slot_no, seg_no) in filled_slots:
-                            continue
-                        emp = emp_map.get(base_seg.employee_id)
-                        if emp is None:
-                            continue
-                        seg_s, seg_e = segment_bounds(shift.start_at, shift.split_minutes, shift.duration_minutes, seg_no)
-                        ok, seg_ot, ot_days = can_assign(emp, shift_id, position_id, [(seg_s, seg_e)])
-                        if ok:
-                            assignments.append(
-                                AssignmentSpec(
-                                    employee_id=emp.id,
-                                    shift_id=shift_id,
-                                    position_id=position_id,
-                                    slot_no=slot_no,
-                                    segment_no=seg_no,
-                                    start_at=seg_s,
-                                    end_at=seg_e,
-                                    home_team_id=emp.team_id,
-                                    assigned_team_id=shift.expected_team_id or emp.team_id,
-                                    overtime_minutes=seg_ot,
-                                    is_split=True,
-                                    is_locked=False,
-                                )
-                            )
-                            filled_slots[(shift_id, position_id, slot_no, seg_no)] = emp.id
-                            emp_sessions[emp.id].append((shift_id, seg_s, seg_e))
-                            if shift.week_start == snapshot.week_start:
-                                emp_shifts[emp.id].add(shift_id)
-                            emp_week_mins[emp.id] += overlap_minutes(seg_s, seg_e, week_start_utc, week_end_utc)
-                            for d, m in ot_days.items():
-                                emp_ot_day[emp.id][d] = emp_ot_day[emp.id].get(d, 0) + m
-
         approved_ot_set = set(snapshot.approved_ot_registrations)
 
         def rank_key(
@@ -258,29 +162,28 @@ class GreedySolver:
             position_id: UUID,
             segment_nos: tuple[int, ...],
             ot_mins: int,
-        ) -> tuple[int, int, int, int, int, int, str, str]:
+        ) -> tuple[int, int, int, int, int, int, str]:
             shift = shift_map[shift_id]
             off_team = 0 if (shift.expected_team_id is None or emp.team_id == shift.expected_team_id) else 1
             pref = snapshot.preferences.get((emp.id, shift_id))
             pref_rank = 0 if pref == PreferenceType.PREFER else (2 if pref == PreferenceType.AVOID else 1)
             is_ot = 1 if ot_mins > 0 else 0
+            # When OT is required, strictly prioritize employees with approved OT registrations
             ot_reg_rank = 0
             if is_ot:
                 registered_segs = sum(
                     1 for seg in segment_nos if (emp.id, shift_id, position_id, seg) in approved_ot_set
                 )
                 ot_reg_rank = 0 if registered_segs == len(segment_nos) else (1 if registered_segs > 0 else 2)
-            return (is_ot, ot_reg_rank, ot_mins, off_team, pref_rank, emp_week_mins[emp.id], emp.emp_code, str(emp.id))
+            return (is_ot, ot_reg_rank, ot_mins, off_team, pref_rank, emp_week_mins[emp.id], emp.emp_code)
 
-        # Sort demands deterministically: start_at ASC, MAINTENANCE before others, position_code, shift_id, position_id
+        # Sort demands: start_at ASC, MAINTENANCE before OPERATOR (Section 3.2.4)
         sorted_demands = sorted(
             snapshot.demands,
             key=lambda d: (
                 shift_map[d.shift_id].start_at,
                 0 if d.position_code == "MAINTENANCE" else 1,
                 d.position_code,
-                str(d.shift_id),
-                str(d.position_id),
             ),
         )
 
@@ -299,7 +202,7 @@ class GreedySolver:
                     2,
                 ) in filled_slots:
                     continue
-                candidates: list[tuple[tuple[int, int, int, int, int, int, str, str], EmployeeSpec, dict[date, int]]] = []
+                candidates: list[tuple[tuple[int, int, int, int, int, int, str], EmployeeSpec, dict[date, int]]] = []
                 for emp in snapshot.employees:
                     ok, ot_m, ot_days = can_assign(emp, demand.shift_id, demand.position_id, [(s1_s, s1_e), (s2_s, s2_e)])
                     if ok:
@@ -331,8 +234,7 @@ class GreedySolver:
                     filled_slots[(demand.shift_id, demand.position_id, slot_no, seg_no)] = chosen.id
                     emp_sessions[chosen.id].append((demand.shift_id, seg_s, seg_e))
                     emp_week_mins[chosen.id] += overlap_minutes(seg_s, seg_e, week_start_utc, week_end_utc)
-                if shift.week_start == snapshot.week_start:
-                    emp_shifts[chosen.id].add(demand.shift_id)
+                emp_shifts[chosen.id].add(demand.shift_id)
                 for d, m in chosen_ot_days.items():
                     emp_ot_day[chosen.id][d] = emp_ot_day[chosen.id].get(d, 0) + m
 
@@ -359,7 +261,7 @@ class GreedySolver:
                             continue
                         other_emp = filled_slots.get((demand.shift_id, demand.position_id, slot_no, 2 if seg_no == 1 else 1))
                         seg_s, seg_e = segment_bounds(shift.start_at, shift.split_minutes, shift.duration_minutes, seg_no)
-                        candidates_seg: list[tuple[tuple[int, int, int, int, int, int, str, str], EmployeeSpec, int, dict[date, int]]] = []
+                        candidates_seg: list[tuple[tuple[int, int, int, int, int, int, str], EmployeeSpec, int, dict[date, int]]] = []
                         for emp in snapshot.employees:
                             if other_emp is not None and emp.id == other_emp:
                                 continue  # BR06: two distinct employees for split-shift
@@ -388,8 +290,7 @@ class GreedySolver:
                         )
                         filled_slots[(demand.shift_id, demand.position_id, slot_no, seg_no)] = chosen.id
                         emp_sessions[chosen.id].append((demand.shift_id, seg_s, seg_e))
-                        if shift.week_start == snapshot.week_start:
-                            emp_shifts[chosen.id].add(demand.shift_id)
+                        emp_shifts[chosen.id].add(demand.shift_id)
                         emp_week_mins[chosen.id] += overlap_minutes(seg_s, seg_e, week_start_utc, week_end_utc)
                         for d, m in chosen_ot_days.items():
                             emp_ot_day[chosen.id][d] = emp_ot_day[chosen.id].get(d, 0) + m

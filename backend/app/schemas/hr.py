@@ -85,14 +85,13 @@ class EmployeeOut(ORMModel):
 
 class WorkPlanGenerateRequest(BaseModel):
     week_start: date
-    rotation_code: str = "ROT_4T_3S_8H"
+    rotation_code: str = "CYCLE_42D_4TEAMS"
     overwrite: bool = False
 
 
 class WorkPlanUpdate(BaseModel):
     start_at: datetime | None = None
     end_at: datetime | None = None
-    revision: int | None = Field(default=None, ge=1)
 
 
 class WorkPlanOut(ORMModel):

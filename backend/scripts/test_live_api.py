@@ -1,4 +1,4 @@
-"""Five-role Live API smoke checks; only authentication sessions are written."""
+"""Six-role Live API smoke checks; only authentication sessions are written."""
 import argparse
 import os
 from uuid import uuid4
@@ -55,11 +55,11 @@ def verify(base_url):
                     if role.value in {"EMPLOYEE", "TEAM_LEAD"}:
                         assert {e["employee_id"] for e in entries} <= {e["id"] for e in employees}
                     expect(client.get(f"/api/v1/attendance/periods/{period['id']}/lines", headers=headers),
-                           403 if role.value == "TEAM_LEAD" else 200, f"{role.value} monthly totals")
+                           403 if role.value in {"SHIFT_LEAD", "TEAM_LEAD"} else 200, f"{role.value} monthly totals")
             finally:
                 expect(client.post("/api/v1/auth/logout", headers=headers,
                                    json={"refresh_token": auth["refresh_token"]}), 200, f"{role.value} logout")
-    print("All five-role Live API smoke checks passed.")
+    print("All six-role Live API smoke checks passed.")
 
 
 if __name__ == "__main__":

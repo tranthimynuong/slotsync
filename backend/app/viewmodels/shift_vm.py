@@ -71,19 +71,9 @@ class ShiftViewModel:
                 )
                 self.shift_repo.add_shift(shift)
                 for pos in positions:
-                    is_operator_line = pos.code in {
-                        "OPERATOR",
-                        "KV01_OP",
-                        "KV02_OP",
-                        "KV02_ASM",
-                        "KV03_OP",
-                        "KV03_QC",
-                        "KV04_QC",
-                        "KV05_PKG",
-                    }
                     req_cnt = (
                         payload.default_operator_count
-                        if is_operator_line
+                        if pos.code == "OPERATOR"
                         else payload.default_maintenance_count
                     )
                     self.shift_repo.add_demand(
@@ -125,7 +115,7 @@ class ShiftViewModel:
         payload: DemandUpdate,
         meta: RequestMeta,
     ) -> StaffingDemand:
-        demand = self.shift_repo.get_demand(demand_id, for_update=True)
+        demand = self.shift_repo.get_demand(demand_id)
         if demand is None:
             raise NotFoundError("Không tìm thấy định biên ca.")
         if demand.revision != payload.revision:

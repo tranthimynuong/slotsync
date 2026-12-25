@@ -24,6 +24,7 @@ ShiftReadDep = Annotated[
     Depends(
         require_roles(
             UserRole.MANAGER,
+            UserRole.SHIFT_LEAD,
             UserRole.TEAM_LEAD,
             UserRole.HR,
             UserRole.EMPLOYEE,

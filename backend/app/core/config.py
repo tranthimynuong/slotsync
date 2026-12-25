@@ -1,4 +1,3 @@
-import ipaddress
 from functools import lru_cache
 from pathlib import Path
 
@@ -7,8 +6,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PARENTS = Path(__file__).resolve().parents
 ROOT_ENV_FILE = (_PARENTS[3] if len(_PARENTS) > 3 else _PARENTS[-1]) / ".env"
-
-IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
 def to_psycopg_dsn(url: str) -> str:
@@ -61,7 +58,6 @@ class Settings(BaseSettings):
             if self.jwt_secret_key.startswith("dev-only-") or len(self.jwt_secret_key) < 32:
                 raise ValueError("JWT_SECRET_KEY must be a unique >=32-char secret when APP_ENV=production")
         return self
-
     access_token_expire_minutes: int = 60
     refresh_token_expire_days: int = 7
 
@@ -73,28 +69,14 @@ class Settings(BaseSettings):
 
     ai_enabled: bool = True
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash-lite"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_timeout_seconds: float = 15.0
 
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
-    trusted_proxy_cidrs: str = "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
 
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
-
-    @property
-    def trusted_proxy_networks(self) -> tuple[IPNetwork, ...]:
-        nets: list[IPNetwork] = []
-        for token in self.trusted_proxy_cidrs.split(","):
-            raw = token.strip()
-            if not raw:
-                continue
-            try:
-                nets.append(ipaddress.ip_network(raw, strict=False))
-            except ValueError:
-                continue
-        return tuple(nets)
 
 
 @lru_cache

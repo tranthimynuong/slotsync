@@ -34,6 +34,7 @@ HRReadDep = Annotated[
         require_roles(
             UserRole.HR,
             UserRole.MANAGER,
+            UserRole.SHIFT_LEAD,
             UserRole.TEAM_LEAD,
             UserRole.EMPLOYEE,
         )
@@ -45,6 +46,7 @@ WorkPlanReadDep = Annotated[
         require_roles(
             UserRole.HR,
             UserRole.MANAGER,
+            UserRole.SHIFT_LEAD,
             UserRole.TEAM_LEAD,
             UserRole.EMPLOYEE,
         )
@@ -72,10 +74,8 @@ def list_employees(
     actor: HRReadDep,
     db: DbDep,
     status_filter: Annotated[EmployeeStatus | None, Query(alias="status")] = None,
-    limit: Annotated[int, Query(ge=1, le=500)] = 200,
-    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[EmployeeOut]:
-    emps = HRViewModel(db).list_employees(actor, status=status_filter, limit=limit, offset=offset)
+    emps = HRViewModel(db).list_employees(actor, status=status_filter)
     return [EmployeeOut.model_validate(e) for e in emps]
 
 

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Calculator, CheckCircle2, CreditCard, Download, Plus, RefreshCw } from "lucide-react";
 import {
   api,
@@ -26,27 +26,12 @@ export default function ManagerPayrollPage() {
   const [payslips, setPayslips] = useState<Payslip[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [paymentRef, setPaymentRef] = useState("");
-  const [baseLoading, setBaseLoading] = useState(true);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const selectedPeriodIdRef = useRef(selectedPeriodId);
-  selectedPeriodIdRef.current = selectedPeriodId;
-  const baseSeqRef = useRef(0);
-  const detailSeqRef = useRef(0);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const loadBase = useCallback(async () => {
-    const seq = ++baseSeqRef.current;
-    setBaseLoading(true);
+  const load = useCallback(async () => {
+    setLoading(true);
     setError(null);
     try {
       const [pps, tss, emps] = await Promise.all([
@@ -54,88 +39,33 @@ export default function ManagerPayrollPage() {
         api.listTimesheetPeriods(),
         api.employees(),
       ]);
-      if (!mountedRef.current || seq !== baseSeqRef.current) return null;
       setPeriods(pps);
       setLockedTimesheets(tss.filter((t) => t.status === "LOCKED"));
       setEmployees(emps.items);
-      const currentPid = selectedPeriodIdRef.current;
-      const nextPid = currentPid && pps.some((p) => p.id === currentPid) ? currentPid : pps[0]?.id ?? "";
-      if (nextPid !== currentPid) {
-        if (nextPid) setDetailLoading(true);
-        setSelectedPeriodId(nextPid);
-      }
-      return nextPid;
-    } catch (e) {
-      if (!mountedRef.current || seq !== baseSeqRef.current) return null;
-      setError((e as Error).message);
-      return null;
-    } finally {
-      if (mountedRef.current && seq === baseSeqRef.current) {
-        setBaseLoading(false);
-      }
-    }
-  }, []);
-
-  const loadPeriodDetails = useCallback(async (pid: string) => {
-    const seq = ++detailSeqRef.current;
-    if (!pid) {
-      setRuns([]);
-      setPayslips([]);
-      setDetailLoading(false);
-      return;
-    }
-    setDetailLoading(true);
-    setError(null);
-    try {
-      const rs = await api.listPayrollRuns(pid);
-      if (!mountedRef.current || seq !== detailSeqRef.current) return;
-      setRuns(rs);
-      if (rs[0]) {
-        const slips = await api.listPayslips(rs[0].id);
-        if (!mountedRef.current || seq !== detailSeqRef.current) return;
-        setPayslips(slips);
+      const pid = selectedPeriodId || pps[0]?.id || "";
+      setSelectedPeriodId(pid);
+      if (pid) {
+        const rs = await api.listPayrollRuns(pid);
+        setRuns(rs);
+        if (rs[0]) {
+          setPayslips(await api.listPayslips(rs[0].id));
+        } else {
+          setPayslips([]);
+        }
       } else {
+        setRuns([]);
         setPayslips([]);
       }
     } catch (e) {
-      if (!mountedRef.current || seq !== detailSeqRef.current) return;
       setError((e as Error).message);
     } finally {
-      if (mountedRef.current && seq === detailSeqRef.current) {
-        setDetailLoading(false);
-      }
+      setLoading(false);
     }
-  }, []);
+  }, [selectedPeriodId]);
 
   useEffect(() => {
-    void loadBase();
-    return () => {
-      baseSeqRef.current += 1;
-    };
-  }, [loadBase]);
-
-  useEffect(() => {
-    if (!selectedPeriodId) {
-      setRuns([]);
-      setPayslips([]);
-      setDetailLoading(false);
-      return;
-    }
-    void loadPeriodDetails(selectedPeriodId);
-    return () => {
-      detailSeqRef.current += 1;
-    };
-  }, [selectedPeriodId, loadPeriodDetails]);
-
-  const refreshAll = useCallback(async () => {
-    const currentPid = selectedPeriodIdRef.current;
-    const nextPid = await loadBase();
-    if (nextPid && nextPid === currentPid) {
-      await loadPeriodDetails(nextPid);
-    }
-  }, [loadBase, loadPeriodDetails]);
-
-  const loading = baseLoading || detailLoading;
+    load();
+  }, [load]);
 
   const empName = (id: string) => {
     const emp = employees.find((e) => e.id === id);
@@ -195,7 +125,7 @@ export default function ManagerPayrollPage() {
       const kind = selectedPeriod.status === "FINALIZED" || selectedPeriod.status === "PAID" ? "ADJUSTMENT" : "REGULAR";
       await api.calculatePayrollDraft(selectedPeriod.id, kind);
       toast("Đã tính bảng lương nháp theo chính sách 2026 & NĐ 145/2020.", "success");
-      await refreshAll();
+      await load();
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -210,7 +140,7 @@ export default function ManagerPayrollPage() {
     try {
       await api.finalizePayrollRun(latestRun.id, selectedPeriod.revision);
       toast("Đã chốt bảng lương (FINALIZED) và phát hành phiếu lương cho nhân viên.", "success");
-      await refreshAll();
+      await load();
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -226,7 +156,7 @@ export default function ManagerPayrollPage() {
       await api.markPayrollPaid(selectedPeriod.id, selectedPeriod.revision, paymentRef.trim());
       setPaymentRef("");
       toast("Đã xác nhận chi trả bảng lương (PAID).", "success");
-      await refreshAll();
+      await load();
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -238,7 +168,7 @@ export default function ManagerPayrollPage() {
     <>
       <div className="page-head">
         <div>
-          <div className="page-eyebrow">Quản trị C&amp;B (Chỉ HR)</div>
+          <div className="page-eyebrow">Quản trị C&B (Chỉ HR)</div>
           <h1 className="page-title">Bảng lương tháng</h1>
         </div>
         <div className="page-actions">
@@ -260,7 +190,7 @@ export default function ManagerPayrollPage() {
               </option>
             ))}
           </select>
-          <button type="button" className="btn btn--secondary btn--sm" disabled={loading || busy} onClick={() => void refreshAll()}>
+          <button type="button" className="btn btn--secondary btn--sm" onClick={load}>
             <RefreshCw size={14} /> Làm mới
           </button>
           {selectedPeriod && payslips.length > 0 && (
@@ -338,11 +268,11 @@ export default function ManagerPayrollPage() {
         </div>
       )}
 
-      {error && <ErrorPanel message={error} onRetry={refreshAll} />}
+      {error && <ErrorPanel message={error} onRetry={load} />}
 
       {selectedPeriod && !loading && !error && (
         <section aria-labelledby="payroll-overview-title" style={{ marginBottom: 16 }}>
-          <h2 id="payroll-overview-title" className="panel-title" style={{ marginBottom: 12 }}>Tổng quan quỹ lương &amp; Tiến độ phát hành</h2>
+          <h2 id="payroll-overview-title" className="panel-title" style={{ marginBottom: 12 }}>Tổng quan quỹ lương & Tiến độ phát hành</h2>
           <div className="payroll-overview-grid">
             <div className="panel">
               <div className="panel-head" style={{ flexWrap: "wrap", gap: 8 }}>

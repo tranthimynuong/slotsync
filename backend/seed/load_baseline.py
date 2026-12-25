@@ -54,6 +54,7 @@ BASELINE_WEEK = date(2027, 1, 4)
 DEMO_USERS = [
     ("admin@slotsync.vn", "ADMIN", UserRole.ADMIN),
     ("manager@slotsync.vn", "MANAGER", UserRole.MANAGER),
+    ("shift_lead@slotsync.vn", "SHIFT_LEAD", UserRole.SHIFT_LEAD),
     ("team_lead@slotsync.vn", "TEAM_LEAD", UserRole.TEAM_LEAD),
     ("hr@slotsync.vn", "HR", UserRole.HR),
     ("employee@slotsync.vn", "EMPLOYEE", UserRole.EMPLOYEE),
@@ -108,7 +109,7 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
                 for monthly_plan in existing_months:
                     if monthly_plan.status != "ACTIVE" or monthly_plan.source_annual_revision != annual_plan.revision:
                         raise RuntimeError(f"Existing monthly plan {monthly_plan.month_start} needs review or rebase.")
-        # 1. Seed five RBAC demo accounts without rewriting existing identities.
+        # 1. Seed six RBAC demo accounts without rewriting existing identities.
         users_by_email: dict[str, User] = {}
         for email, username, role in DEMO_USERS:
             user = db.scalar(select(User).where(User.email == email))
@@ -126,11 +127,11 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
                 raise RuntimeError(f"Existing demo account {email} has a different role; review it before seeding.")
             users_by_email[email] = user
 
-        # Assign Team Lead A to TEAM_A and Manager to active modules
+        # Assign Team Lead A to TEAM_A and Shift Lead to active modules
         teams_by_code = {t.code: t for t in db.scalars(select(Team)).all()}
         teams_by_code["TEAM_A"].lead_user_id = users_by_email["team_lead@slotsync.vn"].id
 
-        module_lead_user = users_by_email["manager@slotsync.vn"]
+        shift_lead_user = users_by_email["shift_lead@slotsync.vn"]
         default_modules_spec = [
             ("MOD_FAB", "Phân xưởng Sản xuất Chính"),
             ("MOD_TEST", "Phân xưởng Kiểm định & Đóng gói"),
@@ -144,14 +145,14 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
                         code=m_code,
                         name=m_name,
                         is_active=True,
-                        shift_lead_user_id=module_lead_user.id,
+                        shift_lead_user_id=shift_lead_user.id,
                     )
                     db.add(m)
                     db.flush()
                     active_modules.append(m)
         for mod in active_modules:
             if mod.shift_lead_user_id is None:
-                mod.shift_lead_user_id = module_lead_user.id
+                mod.shift_lead_user_id = shift_lead_user.id
 
         caps_by_code = {c.code: c for c in db.scalars(select(Capability)).all()}
         valid_from = datetime(2026, 1, 1, 0, 0, tzinfo=VN_TZ)
@@ -341,7 +342,7 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
                                 required_count=required,
                             ))
                     annual_2027 = planning_vm.submit_annual_review(
-                        module_lead_user, annual_2027.id,
+                        shift_lead_user, annual_2027.id,
                         PlanSubmitReviewRequest(revision=annual_2027.revision),
                     )
                     annual_2027 = planning_vm.publish_annual(
@@ -357,11 +358,11 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
                 ))
                 if monthly_2027 is None:
                     monthly_2027 = planning_vm.create_monthly(
-                        module_lead_user,
+                        shift_lead_user,
                         MonthlyPlanCreate(annual_plan_id=annual_2027.id, month_start=january),
                     )
                     monthly_2027 = planning_vm.submit_monthly_review(
-                        module_lead_user, monthly_2027.id,
+                        shift_lead_user, monthly_2027.id,
                         PlanSubmitReviewRequest(revision=monthly_2027.revision),
                     )
                     monthly_2027 = planning_vm.publish_monthly(
@@ -409,7 +410,7 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
                                 required_count=count,
                             ))
                     previous = planning_vm.submit_annual_review(
-                        module_lead_user, previous.id, PlanSubmitReviewRequest(revision=previous.revision),
+                        shift_lead_user, previous.id, PlanSubmitReviewRequest(revision=previous.revision),
                     )
                     previous = planning_vm.publish_annual(
                         users_by_email["manager@slotsync.vn"], previous.id,
@@ -424,11 +425,11 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
                 ))
                 if previous_month is None:
                     previous_month = planning_vm.create_monthly(
-                        module_lead_user,
+                        shift_lead_user,
                         MonthlyPlanCreate(annual_plan_id=previous.id, month_start=december),
                     )
                     previous_month = planning_vm.submit_monthly_review(
-                        module_lead_user, previous_month.id,
+                        shift_lead_user, previous_month.id,
                         PlanSubmitReviewRequest(revision=previous_month.revision),
                     )
                     previous_month = planning_vm.publish_monthly(
@@ -458,7 +459,7 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
                                 required_count=count,
                             ))
                     annual = planning_vm.submit_annual_review(
-                        module_lead_user, annual.id, PlanSubmitReviewRequest(revision=annual.revision),
+                        shift_lead_user, annual.id, PlanSubmitReviewRequest(revision=annual.revision),
                     )
                     annual = planning_vm.publish_annual(
                         users_by_email["manager@slotsync.vn"], annual.id,
@@ -484,10 +485,10 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
                     ))
                     if monthly is None:
                         monthly = planning_vm.create_monthly(
-                            module_lead_user, MonthlyPlanCreate(annual_plan_id=annual.id, month_start=month_start),
+                            shift_lead_user, MonthlyPlanCreate(annual_plan_id=annual.id, month_start=month_start),
                         )
                         monthly = planning_vm.submit_monthly_review(
-                            module_lead_user, monthly.id, PlanSubmitReviewRequest(revision=monthly.revision),
+                            shift_lead_user, monthly.id, PlanSubmitReviewRequest(revision=monthly.revision),
                         )
                         monthly = planning_vm.publish_monthly(
                             users_by_email["manager@slotsync.vn"], monthly.id,
@@ -594,8 +595,8 @@ def main(*, year_2026: bool = False, year_2027: bool = False) -> None:
                     attendance_vm.reconcile_period(hr_user, period.id)
 
     print(
-        f"Seeded 5 RBAC demo users, 30 employees + employment/compensation terms, "
-        f"module lead assignments, shifts & work plans for week {BASELINE_WEEK} -> {BASELINE_WEEK + timedelta(days=6)}."
+        f"Seeded 6 RBAC demo users, 30 employees + employment/compensation terms, "
+        f"module shift_lead assignments, shifts & work plans for week {BASELINE_WEEK} -> {BASELINE_WEEK + timedelta(days=6)}."
     )
 
 

@@ -34,22 +34,11 @@ def provision(admin_url, api_password, worker_password):
             conn.execute(sql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(role), sql.Literal(password)))
             conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(database), sql.Identifier(role)))
         # pg_restore --no-acl intentionally omits ACLs. Reapply only audited grants.
-        conn.execute("GRANT USAGE ON SCHEMA slotsync TO slotsync_api,slotsync_worker")
-        if conn.execute("SELECT 1 FROM pg_namespace WHERE nspname='extensions'").fetchone():
-            conn.execute("GRANT USAGE ON SCHEMA extensions TO slotsync_api,slotsync_worker")
+        conn.execute("GRANT USAGE ON SCHEMA slotsync,extensions TO slotsync_api,slotsync_worker")
         conn.execute("REVOKE ALL ON SCHEMA slotsync FROM PUBLIC")
         conn.execute("REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA slotsync FROM PUBLIC")
         conn.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA slotsync TO slotsync_api")
-        conn.execute("REVOKE UPDATE,DELETE ON slotsync.audit_logs,slotsync.timesheet_period_history FROM slotsync_api")
-        conn.execute("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA slotsync TO slotsync_api")
-        conn.execute("REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA slotsync FROM slotsync_worker")
-        for fn_sig in (
-            "slotsync.version_is_draft(UUID)",
-            "slotsync.active_manager_ids()",
-            "slotsync.active_admin_ids()",
-        ):
-            if conn.execute("SELECT to_regprocedure(%s)", (fn_sig,)).fetchone()[0]:
-                conn.execute(f"GRANT EXECUTE ON FUNCTION {fn_sig} TO slotsync_worker")
+        conn.execute("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA slotsync TO slotsync_api,slotsync_worker")
         conn.execute("REVOKE ALL ON ALL TABLES IN SCHEMA slotsync FROM slotsync_worker")
         rows = conn.execute("SELECT tablename,policyname FROM pg_policies WHERE schemaname='slotsync' "
                             "AND policyname IN ('worker_read','worker_write','worker_insert')").fetchall()

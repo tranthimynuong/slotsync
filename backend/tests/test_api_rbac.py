@@ -1,12 +1,11 @@
 import asyncio
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient  # noqa: F401
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
@@ -36,35 +35,30 @@ async def _request(method: str, path: str, **kwargs) -> httpx.Response:
 
 
 def test_health_and_openapi_routes() -> None:
-    app.dependency_overrides[get_db] = _dummy_db
-    try:
-        resp = asyncio.run(_request("GET", "/health"))
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "ok"
+    resp = asyncio.run(_request("GET", "/health"))
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"
 
-        schema = asyncio.run(_request("GET", "/openapi.json")).json()
-        paths = set(schema["paths"].keys())
-        expected_prefixes = {
-            "/api/v1/auth/login",
-            "/api/v1/users",
-            "/api/v1/employees",
-            "/api/v1/shifts/generate-week",
-            "/api/v1/optimization-runs",
-            "/api/v1/schedules/{version_id}/publish",
-            "/api/v1/overtime-requests/{ot_id}/respond",
-            "/api/v1/audit-logs",
-        }
-        assert expected_prefixes.issubset(paths)
-    finally:
-        app.dependency_overrides.clear()
+    schema = asyncio.run(_request("GET", "/openapi.json")).json()
+    paths = set(schema["paths"].keys())
+    expected_prefixes = {
+        "/api/v1/auth/login",
+        "/api/v1/users",
+        "/api/v1/employees",
+        "/api/v1/shifts/generate-week",
+        "/api/v1/optimization-runs",
+        "/api/v1/schedules/{version_id}/publish",
+        "/api/v1/overtime-requests/{ot_id}/respond",
+        "/api/v1/audit-logs",
+    }
+    assert expected_prefixes.issubset(paths)
 
 
 def test_t21_rbac_blocks_admin_and_employee_from_publishing_schedule() -> None:
     """T21: Neither ADMIN, EMPLOYEE, HR nor TEAM_LEAD may publish a schedule (403 Forbidden)."""
     app.dependency_overrides[get_db] = _dummy_db
     try:
-        assert {r.value for r in UserRole} == {"ADMIN", "MANAGER", "TEAM_LEAD", "HR", "EMPLOYEE"}
-        for role in (UserRole.ADMIN, UserRole.EMPLOYEE, UserRole.HR, UserRole.TEAM_LEAD):
+        for role in (UserRole.ADMIN, UserRole.EMPLOYEE, UserRole.HR, UserRole.TEAM_LEAD, UserRole.SHIFT_LEAD):
             app.dependency_overrides[get_current_user] = lambda r=role: _fake_user(r)
             resp = asyncio.run(
                 _request(
@@ -101,8 +95,8 @@ def test_br10_emergency_replan_accepts_only_owners_approved_emergency_leave() ->
     vm.hr_repo.get_employee_by_user.return_value = SimpleNamespace(id=employee_id)
     vm.req_repo.get_leave_request.return_value = SimpleNamespace(
         employee_id=employee_id, leave_type=LeaveType.EMERGENCY, status=LeaveStatus.APPROVED,
-        start_at=datetime(2027, 1, 4, 0, tzinfo=UTC),
-        end_at=datetime(2027, 1, 4, 0, tzinfo=UTC) + timedelta(hours=12),
+        start_at=datetime(2027, 1, 4, 0, tzinfo=timezone.utc),
+        end_at=datetime(2027, 1, 4, 0, tzinfo=timezone.utc) + timedelta(hours=12),
     )
     vm.sched_repo.get_published_version.return_value = SimpleNamespace(id=uuid4())
     shift_id, position_id = uuid4(), uuid4()
@@ -111,8 +105,8 @@ def test_br10_emergency_replan_accepts_only_owners_approved_emergency_leave() ->
             week_start=date(2027, 1, 4), rules=RuleConfig(), employees=(),
             position_required_caps={position_id: frozenset()},
             shifts=(ShiftSpec(shift_id, date(2027, 1, 4),
-                              datetime(2027, 1, 4, 0, tzinfo=UTC),
-                              datetime(2027, 1, 4, 12, tzinfo=UTC)),),
+                              datetime(2027, 1, 4, 0, tzinfo=timezone.utc),
+                              datetime(2027, 1, 4, 12, tzinfo=timezone.utc)),),
             demands=(DemandSpec(shift_id, position_id, "OPERATOR", 1),),
         ), SimpleNamespace(id=uuid4()), "fingerprint",
     ))
@@ -175,10 +169,13 @@ def test_unauthenticated_request_returns_standard_401_envelope() -> None:
         app.dependency_overrides.clear()
 
 
-def test_get_current_user_queries_db_without_stale_in_process_cache() -> None:
+def test_get_current_user_cache_hit_and_invalidation() -> None:
+    from types import SimpleNamespace
+    from app.core.deps import invalidate_user_auth_cache
     from app.core.security import create_access_token
     from app.models.scheduling import ScheduleVersion
 
+    invalidate_user_auth_cache()
     user_id = uuid4()
     token = create_access_token(user_id=user_id, role=UserRole.MANAGER.value, token_version=1)
     creds = SimpleNamespace(credentials=token)
@@ -200,46 +197,16 @@ def test_get_current_user_queries_db_without_stale_in_process_cache() -> None:
     db = CountingDB()
     u1 = get_current_user(db=db, credentials=creds)
     u2 = get_current_user(db=db, credentials=creds)
-    assert db.calls == 2
+    assert db.calls == 1
     assert u1.id == u2.id == user_id
+
+    invalidate_user_auth_cache(user_id)
+    get_current_user(db=db, credentials=creds)
+    assert db.calls == 2
+    invalidate_user_auth_cache()
 
     ver = ScheduleVersion(week_start=None, version_no=1, rule_version_id=uuid4(), data_fingerprint="a" * 64)
     ver._assignment_count = 7
     ver._shortage_count = 2
     assert ver.assignment_count == 7
     assert ver.shortage_count == 2
-
-
-def test_v7_fingerprint_routes_and_rbac_hardening() -> None:
-    app.dependency_overrides[get_db] = _dummy_db
-    try:
-        with TestClient(app) as client:
-            paths = set(client.get("/openapi.json").json()["paths"].keys())
-            assert "/api/v1/attendance/events/import" in paths
-            for removed in (
-                "/api/v1/attendance/geofences",
-                "/api/v1/attendance/gates",
-                "/api/v1/attendance/events/self",
-                "/api/v1/attendance/consents",
-            ):
-                assert removed not in paths
-
-        # EMPLOYEE blocked from period history
-        app.dependency_overrides[get_current_user] = lambda: _fake_user(UserRole.EMPLOYEE)
-        resp_hist = asyncio.run(_request("GET", f"/api/v1/attendance/periods/{uuid4()}/history"))
-        assert resp_hist.status_code == 403
-
-        # Only HR may bulk-import fingerprint device events
-        for role in (UserRole.ADMIN, UserRole.MANAGER, UserRole.TEAM_LEAD, UserRole.EMPLOYEE):
-            app.dependency_overrides[get_current_user] = lambda r=role: _fake_user(r)
-            resp_imp = asyncio.run(
-                _request(
-                    "POST",
-                    "/api/v1/attendance/events/import",
-                    json={"events": []},
-                )
-            )
-            assert resp_imp.status_code == 403
-    finally:
-        app.dependency_overrides.clear()
-

@@ -9,15 +9,8 @@ from app.models.enums import (
     IncidentStatus,
     OTRequestStatus,
     ProposalStatus,
-    UserRole,
 )
 from app.schemas.common import ORMModel
-
-
-class RbacOverrideItem(BaseModel):
-    role: UserRole
-    permission_key: str
-    granted: bool
 
 
 class OvertimeRespondRequest(BaseModel):

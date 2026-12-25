@@ -1,8 +1,14 @@
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.scheduling.attendance_antifraud import validate_cidrs
+from app.scheduling.geofence import validate_boundary
+
+Longitude = Annotated[float, Field(ge=-180, le=180)]
+Latitude = Annotated[float, Field(ge=-90, le=90)]
 
 
 class EmploymentTermCreate(BaseModel):
@@ -11,10 +17,10 @@ class EmploymentTermCreate(BaseModel):
     effective_from: date
     effective_to: date | None = None
     standard_daily_minutes: int = Field(default=480, ge=240, le=720)
-    shift_break_minutes: int = Field(default=30, ge=0, le=180)
-    max_regular_shift_minutes: int = Field(default=480, ge=240, le=720)
+    shift_break_minutes: int = Field(default=60, ge=0, le=180)
+    max_regular_shift_minutes: int = Field(default=660, ge=240, le=720)
     weekly_rest_weekday: int = Field(default=7, ge=1, le=7)
-    is_paid_break: bool = True
+    is_paid_break: bool = False
     dependents_count: int = Field(default=0, ge=0, le=20)
     tax_residency: str = Field(default="RESIDENT")
     social_insurance_eligible: bool = True
@@ -41,15 +47,19 @@ class EmploymentTermOut(EmploymentTermCreate):
 
 class AttendanceEventCreate(BaseModel):
     employee_id: UUID
-    event_type: Literal["CHECK_IN", "CHECK_OUT"]
+    event_type: str
     occurred_at: datetime
-    source: Literal["HR_MANUAL", "IMPORT_CSV", "DEVICE", "ADJUSTMENT"] = "HR_MANUAL"
-    external_event_id: str | None = Field(default=None, max_length=128)
-    device_code: str | None = Field(default=None, max_length=64)
+    source: str = Field(default="HR_MANUAL")
+    external_event_id: str | None = None
+    device_code: str | None = None
     note: str | None = None
 
     @model_validator(mode="after")
-    def validate_tz(self):
+    def validate_type(self):
+        if self.event_type not in {"CHECK_IN", "CHECK_OUT"}:
+            raise ValueError("event_type must be CHECK_IN or CHECK_OUT")
+        if self.source not in {"HR_MANUAL", "IMPORT_CSV", "DEVICE", "ADJUSTMENT", "EMPLOYEE_GEOFENCE"}:
+            raise ValueError("Invalid attendance event source")
         if self.occurred_at.tzinfo is None or self.occurred_at.utcoffset() is None:
             raise ValueError("occurred_at must include a timezone")
         return self
@@ -67,43 +77,140 @@ class AttendanceEventOut(BaseModel):
     shift_id: UUID | None = None
     module_id: UUID | None = None
     note: str | None = None
+    risk_score: int = 0
+    risk_level: Literal["LOW", "MEDIUM", "HIGH"] = "LOW"
+    fraud_flags: list[str] = Field(default_factory=list)
+    gate_id: UUID | None = None
     created_at: datetime
 
 
-class FingerprintEventRow(BaseModel):
-    employee_id: UUID | None = None
-    emp_code: str | None = Field(default=None, max_length=32)
-    event_type: Literal["CHECK_IN", "CHECK_OUT"]
-    occurred_at: datetime
-    device_code: str = Field(min_length=1, max_length=64)
-    external_event_id: str | None = Field(default=None, max_length=128)
-    note: str | None = Field(default=None, max_length=500)
+class GeofenceConfig(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    radius_m: int = Field(ge=30, le=2000)
+    max_accuracy_m: int = Field(default=100, ge=10, le=500)
+    edge_tolerance_m: int = Field(default=20, ge=0, le=100)
+    allowed_cidrs: list[str] = Field(default_factory=list, max_length=32)
+    network_mode: Literal["OFF", "SIGNAL", "STRICT"] = "SIGNAL"
+    require_gate_qr: bool = False
+    qr_window_seconds: int = Field(default=30, ge=15, le=120)
+    boundary: list[tuple[Longitude, Latitude]] | None = Field(default=None, min_length=4, max_length=121)
 
-    @model_validator(mode="after")
-    def validate_row(self):
-        if self.employee_id is None and (not self.emp_code or not self.emp_code.strip()):
-            raise ValueError("Cần cung cấp employee_id hoặc emp_code")
-        if self.occurred_at.tzinfo is None or self.occurred_at.utcoffset() is None:
-            raise ValueError("occurred_at must include a timezone")
-        return self
+    @field_validator("boundary")
+    @classmethod
+    def check_boundary(cls, boundary: list[tuple[float, float]] | None):
+        if boundary is not None:
+            validate_boundary(boundary)
+        return boundary
+
+    @field_validator("allowed_cidrs")
+    @classmethod
+    def check_cidrs(cls, cidrs: list[str]):
+        return validate_cidrs(cidrs)
 
 
-class FingerprintImportRequest(BaseModel):
-    source: Literal["DEVICE", "IMPORT_CSV"] = "DEVICE"
-    events: list[FingerprintEventRow] = Field(min_length=1, max_length=5000)
+class GeofenceOut(GeofenceConfig):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    is_active: bool
 
 
-class FingerprintImportError(BaseModel):
-    row_index: int
-    external_event_id: str | None = None
-    emp_code: str | None = None
+class EmployeeGeofenceOut(BaseModel):
+    """Sanitized geofence metadata for EMPLOYEE role — never leaks factory coordinates."""
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    name: str
+    max_accuracy_m: int
+    edge_tolerance_m: int
+    network_mode: Literal["OFF", "SIGNAL", "STRICT"]
+    require_gate_qr: bool
+    is_active: bool
+
+
+class GpsSampleIn(BaseModel):
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy_m: float = Field(ge=0, le=5000)
+    timestamp_ms: int = Field(ge=0)
+    altitude_m: float | None = None
+    speed_mps: float | None = None
+
+
+class EmployeeLocationCheck(BaseModel):
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy_m: float = Field(ge=0, le=5000)
+    gps_timestamp_ms: int | None = Field(default=None, ge=0)
+
+
+class LocationCheckOut(BaseModel):
+    status: Literal["INSIDE", "INSIDE_NEAR_EDGE", "EDGE_TOLERANCE", "OUTSIDE", "LOW_ACCURACY", "INVALID_ACCURACY"]
+    allowed: bool
+    near_boundary: bool
+    accuracy_m: float
+    max_accuracy_m: int
+    on_factory_network: bool | None = None
+    network_mode: Literal["OFF", "SIGNAL", "STRICT"] = "SIGNAL"
+    require_gate_qr: bool = False
     message: str
 
 
-class FingerprintImportResult(BaseModel):
-    imported_count: int
-    skipped_duplicates: int
-    errors: list[FingerprintImportError] = Field(default_factory=list)
+class EmployeePunch(BaseModel):
+    event_type: str
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy_m: float = Field(ge=0, le=5000)
+    idempotency_key: str | None = Field(default=None, min_length=4, max_length=128)
+    qr_token: str | None = Field(default=None, max_length=256)
+    device_id: str | None = Field(default=None, min_length=8, max_length=128)
+    gps_timestamp_ms: int | None = Field(default=None, ge=0)
+    samples: list[GpsSampleIn] = Field(default_factory=list, max_length=5)
+
+    @model_validator(mode="after")
+    def validate_type(self):
+        if self.event_type not in {"CHECK_IN", "CHECK_OUT"}:
+            raise ValueError("event_type must be CHECK_IN or CHECK_OUT")
+        return self
+
+
+class AttendanceGateCreate(BaseModel):
+    gate_code: str = Field(min_length=2, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
+    name: str = Field(min_length=2, max_length=120)
+
+
+class AttendanceGateOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    geofence_id: UUID
+    gate_code: str
+    name: str
+    is_active: bool
+    created_at: datetime
+
+
+class GateQrTokenOut(BaseModel):
+    gate_id: UUID
+    gate_code: str
+    gate_name: str
+    qr_token: str
+    window_seconds: int
+    expires_at: datetime
+
+
+class GpsConsentAction(BaseModel):
+    granted: bool
+    policy_version: str = Field(default="2026-12-v1", min_length=3, max_length=32)
+    consent_text_snapshot: str = Field(min_length=10, max_length=1000)
+
+
+class GpsConsentStatusOut(BaseModel):
+    purpose: str = "ATTENDANCE_GPS_LOCATION"
+    is_sensitive_data: bool = True
+    granted: bool
+    status: Literal["NONE", "GRANTED", "WITHDRAWN"]
+    policy_version: str | None = None
+    recorded_at: datetime | None = None
 
 
 class TimesheetPeriodCreate(BaseModel):
@@ -177,6 +284,7 @@ class TimesheetPeriodReadinessOut(BaseModel):
     pending_ot_entries_count: int
     pending_ot_minutes: int
     pending_adjustments_count: int
+    unconfirmed_high_risk_count: int = 0
     can_approve: bool
     can_lock: bool
     blockers: list[TimesheetPeriodBlocker]
@@ -221,8 +329,11 @@ class AttendanceEntryOut(BaseModel):
     anomaly_resolved: bool
     resolution_note: str | None = None
     confirmed_by_lead_id: UUID | None
-    confirmed_by_lead_role: Literal["TEAM_LEAD"] | None = None
+    confirmed_by_lead_role: Literal["TEAM_LEAD", "SHIFT_LEAD"] | None = None
     confirmed_by_manager_id: UUID | None
+    risk_score: int = 0
+    risk_level: Literal["LOW", "MEDIUM", "HIGH"] = "LOW"
+    fraud_flags: list[str] = Field(default_factory=list)
 
 
 class AttendanceAdjustmentCreate(BaseModel):

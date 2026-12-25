@@ -47,9 +47,7 @@ class ShiftRepository:
         )
         return list(self.db.scalars(stmt).all())
 
-    def get_demand(self, demand_id: UUID, *, for_update: bool = False) -> StaffingDemand | None:
-        if for_update:
-            return self.db.scalar(select(StaffingDemand).where(StaffingDemand.id == demand_id).with_for_update())
+    def get_demand(self, demand_id: UUID) -> StaffingDemand | None:
         return self.db.get(StaffingDemand, demand_id)
 
     def add_demand(self, demand: StaffingDemand) -> StaffingDemand:
