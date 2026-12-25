@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.models.enums import SwapStatus
@@ -22,12 +22,31 @@ class SwapRepository:
         self,
         *,
         status_filter: SwapStatus | None = None,
+        employee_id: UUID | None = None,
+        team_emp_ids: set[UUID] | None = None,
         limit: int = 200,
         offset: int = 0,
     ) -> list[ShiftSwapRequest]:
         stmt = select(ShiftSwapRequest).order_by(ShiftSwapRequest.created_at.desc())
         if status_filter is not None:
             stmt = stmt.where(ShiftSwapRequest.status == status_filter)
+        if employee_id is not None:
+            stmt = stmt.where(
+                or_(
+                    ShiftSwapRequest.requester_employee_id == employee_id,
+                    ShiftSwapRequest.target_employee_id == employee_id,
+                    ShiftSwapRequest.status == SwapStatus.OPEN,
+                )
+            )
+        if team_emp_ids is not None:
+            if not team_emp_ids:
+                return []
+            stmt = stmt.where(
+                or_(
+                    ShiftSwapRequest.requester_employee_id.in_(team_emp_ids),
+                    ShiftSwapRequest.target_employee_id.in_(team_emp_ids),
+                )
+            )
         return list(self.db.scalars(stmt.limit(limit).offset(offset)).all())
 
     def find_active_for_assignments(

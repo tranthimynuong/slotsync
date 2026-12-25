@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from fastapi.testclient import TestClient  # noqa: F401
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
@@ -38,24 +38,23 @@ async def _request(method: str, path: str, **kwargs) -> httpx.Response:
 def test_health_and_openapi_routes() -> None:
     app.dependency_overrides[get_db] = _dummy_db
     try:
-        with TestClient(app) as client:
-            resp = client.get("/health")
-            assert resp.status_code == 200
-            assert resp.json()["status"] == "ok"
+        resp = asyncio.run(_request("GET", "/health"))
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ok"
 
-            schema = client.get("/openapi.json").json()
-            paths = set(schema["paths"].keys())
-            expected_prefixes = {
-                "/api/v1/auth/login",
-                "/api/v1/users",
-                "/api/v1/employees",
-                "/api/v1/shifts/generate-week",
-                "/api/v1/optimization-runs",
-                "/api/v1/schedules/{version_id}/publish",
-                "/api/v1/overtime-requests/{ot_id}/respond",
-                "/api/v1/audit-logs",
-            }
-            assert expected_prefixes.issubset(paths)
+        schema = asyncio.run(_request("GET", "/openapi.json")).json()
+        paths = set(schema["paths"].keys())
+        expected_prefixes = {
+            "/api/v1/auth/login",
+            "/api/v1/users",
+            "/api/v1/employees",
+            "/api/v1/shifts/generate-week",
+            "/api/v1/optimization-runs",
+            "/api/v1/schedules/{version_id}/publish",
+            "/api/v1/overtime-requests/{ot_id}/respond",
+            "/api/v1/audit-logs",
+        }
+        assert expected_prefixes.issubset(paths)
     finally:
         app.dependency_overrides.clear()
 

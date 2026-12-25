@@ -3,7 +3,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
-import { api, getToken, onUnauthenticated, setToken } from "./api";
+import {
+  api,
+  clearTokens,
+  getRefreshToken,
+  getToken,
+  onUnauthenticated,
+  refreshAccessToken,
+  setTokens,
+} from "./api";
 import type { Me } from "./types";
 
 interface ToastItem {
@@ -41,7 +49,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshUser = useCallback(async () => {
-    const token = getToken();
+    let token = getToken();
+    if (!token && getRefreshToken()) {
+      token = await refreshAccessToken();
+    }
     if (!token) {
       setUser(null);
       setLoading(false);
@@ -51,7 +62,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const me = await api.me();
       setUser(me);
     } catch {
-      setToken(null);
+      clearTokens();
       setUser(null);
     } finally {
       setLoading(false);
@@ -72,7 +83,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const res = await api.login(email, password);
-    setToken(res.access_token);
+    setTokens(res.access_token, res.refresh_token);
     setExpiredMessage(null);
     const me: Me = res.user ?? {
       user_id: res.user_id,
@@ -92,7 +103,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       /* bỏ qua */
     }
-    setToken(null);
+    clearTokens();
     setUser(null);
     router.replace("/login");
   }, [router]);

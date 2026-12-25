@@ -64,14 +64,25 @@ class HRViewModel:
             for p in positions
         ]
 
-    def list_employees(self, actor: User, status: EmployeeStatus | None = None) -> list[Employee]:
+    def list_employees(
+        self,
+        actor: User,
+        status: EmployeeStatus | None = None,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[Employee]:
         if actor.role == UserRole.TEAM_LEAD:
             teams = self.hr_repo.get_teams_by_lead(actor.id)
-            return self.hr_repo.list_employees(team_ids=[t.id for t in teams], status=status)
+            return self.hr_repo.list_employees(
+                team_ids=[t.id for t in teams], status=status, limit=limit, offset=offset
+            )
         if actor.role == UserRole.EMPLOYEE:
             emp = self.hr_repo.get_employee_by_user(actor.id, include_capabilities=True)
-            return [emp] if emp else []
-        return self.hr_repo.list_employees(status=status)
+            if emp is None or offset > 0:
+                return []
+            return [emp]
+        return self.hr_repo.list_employees(status=status, limit=limit, offset=offset)
 
     def create_employee(self, actor: User, payload: EmployeeCreate, meta: RequestMeta) -> Employee:
         emp = Employee(
@@ -350,10 +361,18 @@ class HRViewModel:
         for emp in active_emps:
             emps_by_team.setdefault(emp.team_id, []).append(emp)
 
+        is_pattern_3x8 = "pattern" in (rot.phase_rules or {}) and "team_offsets" in (rot.phase_rules or {})
+        shift_slots = (
+            (("M", time(6, 0), 8), ("A", time(14, 0), 8), ("N", time(22, 0), 8))
+            if is_pattern_3x8
+            else (("DAY", time(7, 0), 12), ("NIGHT", time(19, 0), 12))
+        )
+
         shifts_by_key = {}
         ambiguous_shift_keys = set()
         for sh in self.shift_repo.list_shifts_for_week(payload.week_start):
-            key = (sh.start_at.astimezone(VN_TZ).date(), sh.template.shift_type.value)
+            code_or_type = sh.template.code if is_pattern_3x8 else sh.template.shift_type.value
+            key = (sh.start_at.astimezone(VN_TZ).date(), code_or_type)
             if key in shifts_by_key:
                 ambiguous_shift_keys.add(key)
             else:
@@ -362,13 +381,13 @@ class HRViewModel:
         created: list[WorkPlan] = []
         for offset in range(7):
             day = payload.week_start + timedelta(days=offset)
-            for shift_kind, start_clock in (("DAY", time(7, 0)), ("NIGHT", time(19, 0))):
+            for shift_kind, start_clock, duration_hours in shift_slots:
                 team_code = rotation_team_code(day, rot.anchor_date, rot.cycle_days, rot.phase_rules, shift_kind)
                 team = teams_by_code.get(team_code)
                 if team is None:
                     continue
                 start_dt = datetime.combine(day, start_clock, tzinfo=VN_TZ)
-                end_dt = start_dt + timedelta(hours=12)
+                end_dt = start_dt + timedelta(hours=duration_hours)
                 shift_key = (day, shift_kind)
                 # A cycle work plan reserves a time window, not an arbitrary module.
                 shift_obj = None if shift_key in ambiguous_shift_keys else shifts_by_key.get(shift_key)
@@ -412,13 +431,17 @@ class HRViewModel:
         payload: WorkPlanUpdate,
         meta: RequestMeta,
     ) -> WorkPlan:
-        wp = self.hr_repo.get_work_plan(wp_id)
+        wp = self.hr_repo.get_work_plan(wp_id, for_update=True)
         if wp is None:
             raise NotFoundError("Không tìm thấy work plan.")
+        if payload.revision is not None and wp.revision != payload.revision:
+            raise ConflictError("Work plan đã bị thay đổi bởi thao tác khác (revision không khớp).")
         if payload.start_at is not None:
             wp.start_at = payload.start_at
         if payload.end_at is not None:
             wp.end_at = payload.end_at
+        if wp.end_at <= wp.start_at:
+            raise BusinessRuleError("BR01", "Thời điểm kết thúc work plan phải sau thời điểm bắt đầu.")
         wp.source = WorkPlanSource.HR_MANUAL
         wp.revision += 1
 

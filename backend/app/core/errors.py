@@ -63,6 +63,51 @@ class BusinessRuleError(AppError):
         super().__init__(code, message, status_code, details)
 
 
+def classify_integrity_error(exc: IntegrityError) -> tuple[int, str, str]:
+    """Map PostgreSQL / SQLAlchemy IntegrityError to HTTP status, domain code, and Vietnamese message."""
+    orig = getattr(exc, "orig", exc)
+    raw = str(orig)
+    if "ERR_TIMESHEET_LOCKED" in raw:
+        return (
+            status.HTTP_409_CONFLICT,
+            "ERR_TIMESHEET_LOCKED",
+            "Kỳ bảng công đã khóa; không thể chỉnh sửa dữ liệu gốc.",
+        )
+    if "ERR_TIMESHEET_APPROVED" in raw:
+        return (
+            status.HTTP_409_CONFLICT,
+            "ERR_TIMESHEET_APPROVED",
+            "Kỳ bảng công đã duyệt; cần HR trả về trạng thái Mở trước khi chỉnh sửa.",
+        )
+
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    orig_name = type(orig).__name__
+
+    if sqlstate == "23503" or "ForeignKeyViolation" in orig_name or "foreign key constraint" in raw.lower():
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "ERR_FOREIGN_KEY_VIOLATION",
+            "Dữ liệu tham chiếu không tồn tại hoặc đang được bản ghi khác sử dụng.",
+        )
+    if sqlstate == "23514" or "CheckViolation" in orig_name or "check constraint" in raw.lower():
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "ERR_CHECK_VIOLATION",
+            "Giá trị dữ liệu không thỏa mãn điều kiện ràng buộc hợp lệ của hệ thống.",
+        )
+    if sqlstate == "23505" or "UniqueViolation" in orig_name or "unique constraint" in raw.lower():
+        return (
+            status.HTTP_409_CONFLICT,
+            "ERR_UNIQUE_CONFLICT",
+            "Dữ liệu bị trùng khóa hoặc giá trị duy nhất đã tồn tại.",
+        )
+    return (
+        status.HTTP_409_CONFLICT,
+        "ERR_INTEGRITY_CONFLICT",
+        "Xung đột toàn vẹn dữ liệu (trùng khóa hoặc vi phạm ràng buộc hệ thống).",
+    )
+
+
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def handle_app_error(_request: Request, exc: AppError) -> JSONResponse:
@@ -122,36 +167,15 @@ def register_error_handlers(app: FastAPI) -> None:
         _request: Request,
         exc: IntegrityError,
     ) -> JSONResponse:
-        raw = str(getattr(exc, "orig", exc))
-        if "ERR_TIMESHEET_LOCKED" in raw:
-            return JSONResponse(
-                status_code=status.HTTP_409_CONFLICT,
-                content={
-                    "error": {
-                        "code": "ERR_TIMESHEET_LOCKED",
-                        "message": "Kỳ bảng công đã khóa; không thể chỉnh sửa dữ liệu gốc.",
-                        "details": [],
-                    }
-                },
-            )
-        if "ERR_TIMESHEET_APPROVED" in raw:
-            return JSONResponse(
-                status_code=status.HTTP_409_CONFLICT,
-                content={
-                    "error": {
-                        "code": "ERR_TIMESHEET_APPROVED",
-                        "message": "Kỳ bảng công đã duyệt; cần HR trả về trạng thái Mở trước khi chỉnh sửa.",
-                        "details": [],
-                    }
-                },
-            )
-        logger.warning("Database integrity error: %s", raw)
+        status_code, code, message = classify_integrity_error(exc)
+        if code not in {"ERR_TIMESHEET_LOCKED", "ERR_TIMESHEET_APPROVED"}:
+            logger.warning("Database integrity error (%s): %s", code, getattr(exc, "orig", exc))
         return JSONResponse(
-            status_code=status.HTTP_409_CONFLICT,
+            status_code=status_code,
             content={
                 "error": {
-                    "code": "ERR_INTEGRITY_CONFLICT",
-                    "message": "Xung đột toàn vẹn dữ liệu (trùng khóa hoặc vi phạm ràng buộc hệ thống).",
+                    "code": code,
+                    "message": message,
                     "details": [],
                 }
             },

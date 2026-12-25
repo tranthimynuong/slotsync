@@ -53,6 +53,8 @@ class RequestRepository:
         status: LeaveStatus | None = None,
         overlap_start: datetime | None = None,
         overlap_end: datetime | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[LeaveRequest]:
         stmt = select(LeaveRequest).order_by(LeaveRequest.created_at.desc())
         if employee_id is not None:
@@ -68,9 +70,15 @@ class RequestRepository:
                 LeaveRequest.start_at < overlap_end,
                 LeaveRequest.end_at > overlap_start,
             )
+        if limit is not None:
+            stmt = stmt.limit(limit).offset(offset)
+        elif offset:
+            stmt = stmt.offset(offset)
         return list(self.db.scalars(stmt).all())
 
-    def get_leave_request(self, leave_id: UUID) -> LeaveRequest | None:
+    def get_leave_request(self, leave_id: UUID, *, for_update: bool = False) -> LeaveRequest | None:
+        if for_update:
+            return self.db.scalar(select(LeaveRequest).where(LeaveRequest.id == leave_id).with_for_update())
         return self.db.get(LeaveRequest, leave_id)
 
     def add_leave_request(self, leave: LeaveRequest) -> LeaveRequest:

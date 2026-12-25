@@ -3,7 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 
-from app.core.deps import ROLE_PERMISSIONS, CurrentUserDep, DbDep, RequestMetaDep, require_roles
+from app.core.deps import CurrentUserDep, DbDep, RequestMetaDep, require_roles
 from app.models.enums import IncidentStatus, UserRole
 from app.models.identity import User
 from app.schemas.operations import (
@@ -56,8 +56,12 @@ def list_overtime_requests(
     actor: OTReadDep,
     db: DbDep,
     version_id: Annotated[UUID | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[OvertimeRequestOut]:
-    rows = OperationsViewModel(db).list_overtime_requests(actor, version_id=version_id)
+    rows = OperationsViewModel(db).list_overtime_requests(
+        actor, version_id=version_id, limit=limit, offset=offset
+    )
     return [OvertimeRequestOut.model_validate(r) for r in rows]
 
 
@@ -78,8 +82,10 @@ def list_incidents(
     _actor: ManagerDep,
     db: DbDep,
     status_filter: Annotated[IncidentStatus | None, Query(alias="status")] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[IncidentOut]:
-    rows = OperationsViewModel(db).list_incidents(status=status_filter)
+    rows = OperationsViewModel(db).list_incidents(status=status_filter, limit=limit, offset=offset)
     return [IncidentOut.model_validate(i) for i in rows]
 
 
@@ -107,15 +113,13 @@ def resolve_incident(
 
 
 @router.get("/transfer-proposals")
-def list_transfer_proposals(actor: ProposalReadDep, db: DbDep) -> list[TransferProposalOut]:
-    rows = OperationsViewModel(db).list_transfer_proposals(actor)
-    result = []
-    for proposal in rows:
-        item = TransferProposalOut.model_validate(proposal)
-        shift = proposal.target_shift
-        item.target_start_at = shift.start_at if shift else None
-        result.append(item)
-    return result
+def list_transfer_proposals(
+    actor: ProposalReadDep,
+    db: DbDep,
+    limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[TransferProposalOut]:
+    return OperationsViewModel(db).list_transfer_proposals_out(actor, limit=limit, offset=offset)
 
 
 @router.post("/transfer-proposals", status_code=status.HTTP_201_CREATED)
@@ -191,9 +195,4 @@ def list_audit_logs(
 
 @router.get("/rbac/permissions")
 def get_rbac_permissions(_admin: AdminDep) -> list[RbacOverrideItem]:
-    keys = sorted({p for permissions in ROLE_PERMISSIONS.values() for p in permissions})
-    return [
-        RbacOverrideItem(role=role, permission_key=key, granted=key in permissions)
-        for role, permissions in ROLE_PERMISSIONS.items()
-        for key in keys
-    ]
+    return OperationsViewModel.get_rbac_permissions()

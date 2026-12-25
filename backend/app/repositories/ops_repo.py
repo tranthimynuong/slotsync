@@ -60,18 +60,33 @@ class OperationsRepository:
         *,
         version_id: UUID | None = None,
         employee_id: UUID | None = None,
+        employee_ids: list[UUID] | None = None,
         status: OTRequestStatus | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[OvertimeRequest]:
         stmt = select(OvertimeRequest).order_by(OvertimeRequest.created_at.desc())
         if version_id is not None:
             stmt = stmt.where(OvertimeRequest.version_id == version_id)
         if employee_id is not None:
             stmt = stmt.where(OvertimeRequest.employee_id == employee_id)
+        if employee_ids is not None:
+            if not employee_ids:
+                return []
+            stmt = stmt.where(OvertimeRequest.employee_id.in_(employee_ids))
         if status is not None:
             stmt = stmt.where(OvertimeRequest.status == status)
+        if limit is not None:
+            stmt = stmt.limit(limit).offset(offset)
+        elif offset:
+            stmt = stmt.offset(offset)
         return list(self.db.scalars(stmt).all())
 
-    def get_overtime_request(self, ot_id: UUID) -> OvertimeRequest | None:
+    def get_overtime_request(self, ot_id: UUID, *, for_update: bool = False) -> OvertimeRequest | None:
+        if for_update:
+            return self.db.scalar(
+                select(OvertimeRequest).where(OvertimeRequest.id == ot_id).with_for_update()
+            )
         return self.db.get(OvertimeRequest, ot_id)
 
     def add_overtime_request(self, req: OvertimeRequest) -> OvertimeRequest:
@@ -122,13 +137,25 @@ class OperationsRepository:
         return entry
 
     # ---- Incidents ----
-    def list_incidents(self, *, status: IncidentStatus | None = None) -> list[Incident]:
+    def list_incidents(
+        self,
+        *,
+        status: IncidentStatus | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[Incident]:
         stmt = select(Incident).order_by(Incident.created_at.desc())
         if status is not None:
             stmt = stmt.where(Incident.status == status)
+        if limit is not None:
+            stmt = stmt.limit(limit).offset(offset)
+        elif offset:
+            stmt = stmt.offset(offset)
         return list(self.db.scalars(stmt).all())
 
-    def get_incident(self, incident_id: UUID) -> Incident | None:
+    def get_incident(self, incident_id: UUID, *, for_update: bool = False) -> Incident | None:
+        if for_update:
+            return self.db.scalar(select(Incident).where(Incident.id == incident_id).with_for_update())
         return self.db.get(Incident, incident_id)
 
     def add_incident(self, inc: Incident) -> Incident:
@@ -142,6 +169,8 @@ class OperationsRepository:
         *,
         team_ids: list[UUID] | None = None,
         status: ProposalStatus | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[TransferProposal]:
         stmt = (
             select(TransferProposal)
@@ -149,12 +178,22 @@ class OperationsRepository:
             .order_by(TransferProposal.created_at.desc())
         )
         if team_ids is not None:
+            if not team_ids:
+                return []
             stmt = stmt.where(TransferProposal.team_id.in_(team_ids))
         if status is not None:
             stmt = stmt.where(TransferProposal.status == status)
+        if limit is not None:
+            stmt = stmt.limit(limit).offset(offset)
+        elif offset:
+            stmt = stmt.offset(offset)
         return list(self.db.scalars(stmt).all())
 
-    def get_transfer_proposal(self, proposal_id: UUID) -> TransferProposal | None:
+    def get_transfer_proposal(self, proposal_id: UUID, *, for_update: bool = False) -> TransferProposal | None:
+        if for_update:
+            return self.db.scalar(
+                select(TransferProposal).where(TransferProposal.id == proposal_id).with_for_update()
+            )
         return self.db.get(TransferProposal, proposal_id)
 
     def add_transfer_proposal(self, proposal: TransferProposal) -> TransferProposal:

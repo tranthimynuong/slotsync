@@ -24,7 +24,7 @@ def test_copilot_chat_uses_fallback_when_ai_disabled() -> None:
     vm.settings = SimpleNamespace(
         ai_enabled=False,
         gemini_api_key="",
-        gemini_model="gemini-2.5-flash",
+        gemini_model="gemini-2.5-flash-lite",
         gemini_timeout_seconds=12.0,
     )
     res = vm.copilot_chat(_actor(), CopilotRequest(prompt="Lịch trực tuần này thế nào?"))
@@ -37,7 +37,7 @@ def test_copilot_chat_calls_google_genai_sdk_and_falls_back_on_error() -> None:
     vm.settings = SimpleNamespace(
         ai_enabled=True,
         gemini_api_key="test-key",
-        gemini_model="gemini-2.5-flash",
+        gemini_model="gemini-2.5-flash-lite",
         gemini_timeout_seconds=12.0,
     )
 
@@ -47,7 +47,7 @@ def test_copilot_chat_calls_google_genai_sdk_and_falls_back_on_error() -> None:
     )
     with patch("app.viewmodels.ai_vm.genai.Client", return_value=fake_client):
         res = vm.copilot_chat(_actor(UserRole.EMPLOYEE), CopilotRequest(prompt="Giờ ca sáng?"))
-    assert res.model == "gemini-2.5-flash"
+    assert res.model == "gemini-2.5-flash-lite"
     assert "3 ca 8 tiếng" in res.reply
 
     fake_client.models.generate_content.side_effect = RuntimeError("upstream timeout")
@@ -75,7 +75,7 @@ def test_parse_preference_parses_gemini_json_and_falls_back_on_invalid_json() ->
     vm.settings = SimpleNamespace(
         ai_enabled=True,
         gemini_api_key="test-key",
-        gemini_model="gemini-2.5-flash",
+        gemini_model="gemini-2.5-flash-lite",
         gemini_timeout_seconds=12.0,
     )
     req = ParsePreferenceRequest(week_start=date(2027, 1, 4), text="Bận thứ 4 không làm ca đêm")
@@ -87,12 +87,12 @@ def test_parse_preference_parses_gemini_json_and_falls_back_on_invalid_json() ->
         '"reason":"Bận thứ 4","warnings":[]}\n'
         '```'
     )
-    with patch.object(vm, "_call_gemini", return_value=(valid_json, "gemini-2.5-flash")):
+    with patch.object(vm, "_call_gemini", return_value=(valid_json, "gemini-2.5-flash-lite")):
         parsed = vm.parse_preference(req)
     assert parsed.avoid_dates == ["2027-01-06"]
     assert parsed.avoid_shift_kind == "NIGHT"
 
-    with patch.object(vm, "_call_gemini", return_value=("not-json", "gemini-2.5-flash")):
+    with patch.object(vm, "_call_gemini", return_value=("not-json", "gemini-2.5-flash-lite")):
         fallback = vm.parse_preference(req)
     assert fallback.avoid_dates == ["2027-01-06"]
     assert fallback.avoid_shift_kind == "NIGHT"

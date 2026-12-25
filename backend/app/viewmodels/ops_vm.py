@@ -3,8 +3,8 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.deps import RequestMeta
-from app.core.errors import BusinessRuleError, ForbiddenError, NotFoundError
+from app.core.deps import ROLE_PERMISSIONS, RequestMeta
+from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
 from app.core.time import now_utc
 from app.models.enums import (
     AuditScope,
@@ -35,7 +35,9 @@ from app.schemas.operations import (
     IncidentCreate,
     IncidentResolveRequest,
     OvertimeRespondRequest,
+    RbacOverrideItem,
     TransferProposalCreate,
+    TransferProposalOut,
     TransferProposalReview,
 )
 from app.schemas.scheduling import RuleVersionCreate
@@ -54,18 +56,24 @@ class OperationsViewModel:
         self,
         actor: User,
         version_id: UUID | None = None,
+        *,
+        limit: int = 200,
+        offset: int = 0,
     ) -> list[OvertimeRequest]:
         if actor.role == UserRole.EMPLOYEE:
             emp = self.hr_repo.get_employee_by_user(actor.id)
             if emp is None:
                 return []
-            return self.ops_repo.list_overtime_requests(version_id=version_id, employee_id=emp.id)
-        rows = self.ops_repo.list_overtime_requests(version_id=version_id)
+            return self.ops_repo.list_overtime_requests(
+                version_id=version_id, employee_id=emp.id, limit=limit, offset=offset
+            )
         if actor.role == UserRole.TEAM_LEAD:
             team_ids = [t.id for t in self.hr_repo.get_teams_by_lead(actor.id)]
-            allowed_emp_ids = {e.id for e in self.hr_repo.list_employees(team_ids=team_ids)}
-            return [r for r in rows if r.employee_id in allowed_emp_ids]
-        return rows
+            allowed_emp_ids = [e.id for e in self.hr_repo.list_employees(team_ids=team_ids)]
+            return self.ops_repo.list_overtime_requests(
+                version_id=version_id, employee_ids=allowed_emp_ids, limit=limit, offset=offset
+            )
+        return self.ops_repo.list_overtime_requests(version_id=version_id, limit=limit, offset=offset)
 
     def respond_overtime(
         self,
@@ -77,7 +85,7 @@ class OperationsViewModel:
         if payload.decision not in (OTRequestStatus.ACCEPTED, OTRequestStatus.REJECTED):
             raise BusinessRuleError("BR07", "Phản hồi OT chỉ chấp nhận ACCEPTED hoặc REJECTED.")
 
-        req = self.ops_repo.get_overtime_request(ot_id)
+        req = self.ops_repo.get_overtime_request(ot_id, for_update=True)
         if req is None:
             raise NotFoundError("Không tìm thấy đề nghị OT.")
 
@@ -119,8 +127,14 @@ class OperationsViewModel:
         return req
 
     # ---- Incidents (BR09, T08) ----
-    def list_incidents(self, status: IncidentStatus | None = None) -> list[Incident]:
-        return self.ops_repo.list_incidents(status=status)
+    def list_incidents(
+        self,
+        status: IncidentStatus | None = None,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[Incident]:
+        return self.ops_repo.list_incidents(status=status, limit=limit, offset=offset)
 
     def create_incident(self, actor: User, payload: IncidentCreate, meta: RequestMeta) -> Incident:
         inc = Incident(
@@ -155,9 +169,11 @@ class OperationsViewModel:
         payload: IncidentResolveRequest,
         meta: RequestMeta,
     ) -> Incident:
-        inc = self.ops_repo.get_incident(incident_id)
+        inc = self.ops_repo.get_incident(incident_id, for_update=True)
         if inc is None:
             raise NotFoundError("Không tìm thấy sự cố.")
+        if inc.status != IncidentStatus.OPEN:
+            raise ConflictError("Sự cố này đã được xử lý trước đó.")
         inc.status = IncidentStatus.RESOLVED
         inc.resolution_note = payload.resolution_note
         inc.resolved_by = actor.id
@@ -178,11 +194,42 @@ class OperationsViewModel:
         return inc
 
     # ---- Transfer Proposals (FR08, FR12) ----
-    def list_transfer_proposals(self, actor: User) -> list[TransferProposal]:
+    def list_transfer_proposals(
+        self,
+        actor: User,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[TransferProposal]:
         if actor.role == UserRole.TEAM_LEAD:
             team_ids = [t.id for t in self.hr_repo.get_teams_by_lead(actor.id)]
-            return self.ops_repo.list_transfer_proposals(team_ids=team_ids)
-        return self.ops_repo.list_transfer_proposals()
+            return self.ops_repo.list_transfer_proposals(team_ids=team_ids, limit=limit, offset=offset)
+        return self.ops_repo.list_transfer_proposals(limit=limit, offset=offset)
+
+    def list_transfer_proposals_out(
+        self,
+        actor: User,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[TransferProposalOut]:
+        rows = self.list_transfer_proposals(actor, limit=limit, offset=offset)
+        result: list[TransferProposalOut] = []
+        for proposal in rows:
+            item = TransferProposalOut.model_validate(proposal)
+            shift = proposal.target_shift
+            item.target_start_at = shift.start_at if shift else None
+            result.append(item)
+        return result
+
+    @staticmethod
+    def get_rbac_permissions() -> list[RbacOverrideItem]:
+        keys = sorted({p for permissions in ROLE_PERMISSIONS.values() for p in permissions})
+        return [
+            RbacOverrideItem(role=role, permission_key=key, granted=key in permissions)
+            for role, permissions in ROLE_PERMISSIONS.items()
+            for key in keys
+        ]
 
     def create_transfer_proposal(
         self,
@@ -236,9 +283,11 @@ class OperationsViewModel:
     ) -> TransferProposal:
         if payload.decision not in (ProposalStatus.APPROVED, ProposalStatus.REJECTED):
             raise BusinessRuleError("BR05", "Chỉ chấp nhận APPROVED hoặc REJECTED.")
-        proposal = self.ops_repo.get_transfer_proposal(proposal_id)
+        proposal = self.ops_repo.get_transfer_proposal(proposal_id, for_update=True)
         if proposal is None:
             raise NotFoundError("Không tìm thấy đề xuất điều chuyển.")
+        if proposal.status != ProposalStatus.PENDING:
+            raise ConflictError("Đề xuất điều chuyển này đã được xử lý trước đó.")
         proposal.status = payload.decision
         proposal.reviewed_by = actor.id
         proposal.reviewed_at = now_utc()

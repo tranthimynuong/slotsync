@@ -73,7 +73,7 @@ class Settings(BaseSettings):
 
     ai_enabled: bool = True
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-2.5-flash-lite"
     gemini_timeout_seconds: float = 15.0
 
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"

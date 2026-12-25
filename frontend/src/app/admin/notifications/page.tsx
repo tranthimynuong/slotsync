@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Bell, CheckCheck, RefreshCw, ShieldAlert } from "lucide-react";
 import { api } from "@/lib/api";
 import type { AppNotification, AuditLog } from "@/lib/types";
@@ -13,33 +13,56 @@ export default function AdminNotificationsPage() {
   const [notifs, setNotifs] = useState<AppNotification[]>([]);
   const [audits, setAudits] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [marking, setMarking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const [nRes, aRes] = await Promise.all([api.notifications(), api.auditLogs()]);
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setNotifs(nRes.items);
       setAudits(aRes.items);
     } catch (e) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setError((e as Error).message);
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const markAllRead = async () => {
+    if (marking) return;
+    setMarking(true);
     try {
       await api.markAllNotificationsRead();
+      if (!mountedRef.current) return;
       toast("Đã đánh dấu tất cả thông báo là đã đọc.", "success");
-      load();
+      await load();
     } catch (e) {
-      toast((e as Error).message, "error");
+      if (mountedRef.current) {
+        toast((e as Error).message, "error");
+      }
+    } finally {
+      if (mountedRef.current) setMarking(false);
     }
   };
 
@@ -53,18 +76,18 @@ export default function AdminNotificationsPage() {
           <h1 className="page-title">Thông báo & Nhật ký bảo mật</h1>
         </div>
         <div className="page-actions">
-          <button type="button" className="btn btn--secondary" onClick={load} disabled={loading}>
-            <RefreshCw size={14} /> Làm mới
+          <button type="button" className="btn btn--secondary" onClick={() => void load()} disabled={loading}>
+            <RefreshCw size={14} aria-hidden="true" /> Làm mới
           </button>
           {unreadCount > 0 && (
-            <button type="button" className="btn btn--primary" onClick={markAllRead}>
-              <CheckCheck size={14} /> Đánh dấu đã đọc ({unreadCount})
+            <button type="button" className="btn btn--primary" onClick={() => void markAllRead()} disabled={marking}>
+              <CheckCheck size={14} aria-hidden="true" /> Đánh dấu đã đọc ({unreadCount})
             </button>
           )}
         </div>
       </div>
 
-      {error && <ErrorPanel message={error} onRetry={load} />}
+      {error && <ErrorPanel message={error} onRetry={() => void load()} />}
 
       {loading ? (
         <LoadingPanel rows={5} />
@@ -74,7 +97,7 @@ export default function AdminNotificationsPage() {
             <div className="panel-head">
               <div>
                 <h2 className="panel-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <Bell size={16} /> Thông báo quản trị ({notifs.length})
+                  <Bell size={16} aria-hidden="true" /> Thông báo quản trị ({notifs.length})
                 </h2>
               </div>
               <Badge tone={unreadCount > 0 ? "accent" : "ok"}>
@@ -83,7 +106,7 @@ export default function AdminNotificationsPage() {
             </div>
             {notifs.length === 0 ? (
               <div className="panel-body" style={{ textAlign: "center", padding: "32px 20px", color: "var(--text-2)" }}>
-                <Bell size={22} style={{ marginBottom: 8, opacity: 0.45 }} />
+                <Bell size={22} aria-hidden="true" style={{ marginBottom: 8, opacity: 0.45 }} />
                 <div style={{ fontWeight: 600, fontSize: 13.5, color: "var(--text)" }}>Chưa có thông báo mới</div>
                 <div style={{ fontSize: 12.5, marginTop: 4 }}>
                   Các cảnh báo bảo mật hoặc thông báo hệ thống gửi đến Admin sẽ xuất hiện tại đây.
@@ -113,20 +136,20 @@ export default function AdminNotificationsPage() {
             <div className="panel-head">
               <div>
                 <h2 className="panel-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <ShieldAlert size={16} /> Nhật ký kiểm toán kỹ thuật & tài khoản ({audits.length})
+                  <ShieldAlert size={16} aria-hidden="true" /> Nhật ký kiểm toán kỹ thuật & tài khoản ({audits.length})
                 </h2>
               </div>
             </div>
             {audits.length === 0 ? (
               <div className="panel-body" style={{ textAlign: "center", padding: "32px 20px", color: "var(--text-2)" }}>
-                <ShieldAlert size={22} style={{ marginBottom: 8, opacity: 0.45 }} />
+                <ShieldAlert size={22} aria-hidden="true" style={{ marginBottom: 8, opacity: 0.45 }} />
                 <div style={{ fontWeight: 600, fontSize: 13.5, color: "var(--text)" }}>Chưa có bản ghi kiểm toán</div>
                 <div style={{ fontSize: 12.5, marginTop: 4 }}>
                   Mọi thao tác quản trị tài khoản sẽ tự động được ghi nhận bất biến tại bảng audit_logs.
                 </div>
               </div>
             ) : (
-              <div style={{ overflowX: "auto" }}>
+              <div className="table-wrap">
                 <table className="table">
                   <thead>
                     <tr>

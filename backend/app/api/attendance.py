@@ -60,8 +60,13 @@ def list_employment_terms(
 
 
 @router.post("/employment-terms", response_model=EmploymentTermOut, status_code=status.HTTP_201_CREATED)
-def create_employment_term(payload: EmploymentTermCreate, actor: HRDep, db: DbDep):
-    return AttendanceViewModel(db).create_employment_term(actor, payload)
+def create_employment_term(
+    payload: EmploymentTermCreate,
+    actor: HRDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return AttendanceViewModel(db).create_employment_term(actor, payload, meta=meta)
 
 
 @router.get("/events", response_model=list[AttendanceEventOut])
@@ -79,8 +84,13 @@ def list_attendance_events(
 
 
 @router.post("/events", response_model=AttendanceEventOut, status_code=status.HTTP_201_CREATED)
-def create_attendance_event(payload: AttendanceEventCreate, actor: HRDep, db: DbDep):
-    return AttendanceViewModel(db).create_event(actor, payload)
+def create_attendance_event(
+    payload: AttendanceEventCreate,
+    actor: HRDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return AttendanceViewModel(db).create_event(actor, payload, meta=meta)
 
 
 @router.post("/events/import", response_model=FingerprintImportResult, status_code=status.HTTP_201_CREATED)
@@ -104,13 +114,23 @@ def list_timesheet_periods(
 
 
 @router.post("/periods", response_model=TimesheetPeriodOut, status_code=status.HTTP_201_CREATED)
-def create_timesheet_period(payload: TimesheetPeriodCreate, actor: HRDep, db: DbDep):
-    return AttendanceViewModel(db).create_period(actor, payload)
+def create_timesheet_period(
+    payload: TimesheetPeriodCreate,
+    actor: HRDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return AttendanceViewModel(db).create_period(actor, payload, meta=meta)
 
 
 @router.post("/periods/{period_id}/reconcile", response_model=list[TimesheetLineOut])
-def reconcile_timesheet_period(period_id: UUID, actor: HRDep, db: DbDep):
-    return AttendanceViewModel(db).reconcile_period(actor, period_id)
+def reconcile_timesheet_period(
+    period_id: UUID,
+    actor: HRDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return AttendanceViewModel(db).reconcile_period(actor, period_id, meta=meta)
 
 
 @router.get("/periods/{period_id}/entries", response_model=list[AttendanceEntryOut])
@@ -140,9 +160,10 @@ def confirm_attendance_entry(
     entry_id: UUID,
     actor: OpsConfirmDep,
     db: DbDep,
+    meta: RequestMetaDep,
     payload: AttendanceEntryConfirm | None = None,
 ):
-    return AttendanceViewModel(db).confirm_entry(actor, entry_id, payload)
+    return AttendanceViewModel(db).confirm_entry(actor, entry_id, payload, meta=meta)
 
 
 @router.get("/adjustments", response_model=list[AttendanceAdjustmentOut])
@@ -161,8 +182,9 @@ def create_attendance_adjustment(
     payload: AttendanceAdjustmentCreate,
     actor: Annotated[User, Depends(require_roles(UserRole.EMPLOYEE, UserRole.HR))],
     db: DbDep,
+    meta: RequestMetaDep,
 ):
-    return AttendanceViewModel(db).create_adjustment(actor, payload)
+    return AttendanceViewModel(db).create_adjustment(actor, payload, meta=meta)
 
 
 @router.post("/adjustments/{adjustment_id}/decision", response_model=AttendanceAdjustmentOut)
@@ -171,8 +193,9 @@ def decide_attendance_adjustment(
     payload: AttendanceAdjustmentDecision,
     actor: AdjustReviewDep,
     db: DbDep,
+    meta: RequestMetaDep,
 ):
-    return AttendanceViewModel(db).decide_adjustment(actor, adjustment_id, payload)
+    return AttendanceViewModel(db).decide_adjustment(actor, adjustment_id, payload, meta=meta)
 
 
 @router.get("/periods/{period_id}/history", response_model=list[TimesheetPeriodHistoryOut])
@@ -197,20 +220,39 @@ def submit_timesheet_review(
     payload: TimesheetPeriodAction,
     actor: OpsHistoryDep,
     db: DbDep,
+    meta: RequestMetaDep,
 ):
-    return AttendanceViewModel(db).submit_period_review(actor, period_id, payload)
+    return AttendanceViewModel(db).submit_period_review(actor, period_id, payload, meta=meta)
 
 
 @router.post("/periods/{period_id}/return", response_model=TimesheetPeriodOut)
-def return_timesheet_period(period_id: UUID, payload: TimesheetPeriodReturn, actor: HRDep, db: DbDep):
-    return AttendanceViewModel(db).return_period(actor, period_id, payload)
+def return_timesheet_period(
+    period_id: UUID,
+    payload: TimesheetPeriodReturn,
+    actor: HRDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return AttendanceViewModel(db).return_period(actor, period_id, payload, meta=meta)
 
 
 @router.post("/periods/{period_id}/approve", response_model=TimesheetPeriodOut)
-def approve_timesheet_period(period_id: UUID, payload: TimesheetPeriodAction, actor: HRDep, db: DbDep):
-    return AttendanceViewModel(db).approve_period(actor, period_id, payload)
+def approve_timesheet_period(
+    period_id: UUID,
+    payload: TimesheetPeriodAction,
+    actor: HRDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return AttendanceViewModel(db).approve_period(actor, period_id, payload, meta=meta)
 
 
 @router.post("/periods/{period_id}/lock", response_model=TimesheetPeriodOut)
-def lock_timesheet_period(period_id: UUID, payload: TimesheetPeriodAction, actor: HRDep, db: DbDep):
-    return AttendanceViewModel(db).lock_period(actor, period_id, payload)
+def lock_timesheet_period(
+    period_id: UUID,
+    payload: TimesheetPeriodAction,
+    actor: HRDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return AttendanceViewModel(db).lock_period(actor, period_id, payload, meta=meta)

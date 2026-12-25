@@ -1,6 +1,6 @@
-import { getToken } from "@/lib/api";
+"use client";
 
-const BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+import { rawRequest } from "./http";
 
 export interface AIParsePreferenceResponse {
   preferred_dates: string[];
@@ -11,25 +11,13 @@ export interface AIParsePreferenceResponse {
   warnings: string[];
 }
 
-async function aiPost<T>(path: string, body: unknown): Promise<T> {
-  const token = getToken();
-  const res = await fetch(`${BASE}${path}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err?.detail || `Lỗi AI (${res.status})`);
-  }
-  return res.json() as Promise<T>;
-}
-
 export const aiApi = {
-  copilot: (prompt: string) => aiPost<{ reply: string; model: string }>("/ai/copilot", { prompt }),
+  copilot: (prompt: string) =>
+    rawRequest<{ reply: string; model: string }>("POST", "/ai/copilot", {
+      body: { prompt },
+    }),
   parsePreference: (text: string, week_start: string) =>
-    aiPost<AIParsePreferenceResponse>("/ai/parse-preference", { text, week_start }),
+    rawRequest<AIParsePreferenceResponse>("POST", "/ai/parse-preference", {
+      body: { text, week_start },
+    }),
 };

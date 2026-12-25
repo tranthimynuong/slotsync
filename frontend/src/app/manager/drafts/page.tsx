@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Plus, Sparkles } from "lucide-react";
@@ -21,34 +21,75 @@ function DraftsListContent() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await api.drafts();
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setItems(res.items);
     } catch (e) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError((e as Error).message);
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let alive = true;
+    const seq = ++loadSeqRef.current;
+    setLoading(true);
+    setError(null);
+    api
+      .drafts()
+      .then((res) => {
+        if (!alive || !mountedRef.current || seq !== loadSeqRef.current) return;
+        setItems(res.items);
+      })
+      .catch((e) => {
+        if (!alive || !mountedRef.current || seq !== loadSeqRef.current) return;
+        setError((e as Error).message);
+      })
+      .finally(() => {
+        if (alive && mountedRef.current && seq === loadSeqRef.current) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const handleCreate = async () => {
     if (busy) return;
     setBusy(true);
     try {
       const d = await api.createDraft(weekStart, null, algorithm);
-      toast(`Đã tạo bản nháp (${algorithm === "GREEDY" ? "Greedy" : "CP-SAT"}) cho tuần ${weekLabel(weekStart)}`, "success");
+      if (!mountedRef.current) return;
+      toast(
+        `Đã tạo bản nháp (${algorithm === "GREEDY" ? "Greedy" : "CP-SAT"}) cho tuần ${weekLabel(weekStart)}`,
+        "success",
+      );
       router.push(`/manager/drafts/${d.id}`);
     } catch (e) {
+      if (!mountedRef.current) return;
       toast(e instanceof ApiError ? e.message : (e as Error).message, "error");
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 

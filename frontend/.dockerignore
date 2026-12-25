@@ -2,5 +2,9 @@ node_modules
 .next
 .next-acceptance
 cypress
+cypress.config.cjs
 .env*
+!.env.example
 *.tsbuildinfo
+*.md
+.git

@@ -45,8 +45,13 @@ def list_compensation_terms(
 
 
 @router.post("/compensation-terms", response_model=CompensationTermOut, status_code=status.HTTP_201_CREATED)
-def create_compensation_term(payload: CompensationTermCreate, actor: HRDep, db: DbDep):
-    return PayrollViewModel(db).create_compensation_term(actor, payload)
+def create_compensation_term(
+    payload: CompensationTermCreate,
+    actor: HRDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return PayrollViewModel(db).create_compensation_term(actor, payload, meta=meta)
 
 
 @router.get("/policies", response_model=list[PayrollPolicyOut])
@@ -65,8 +70,13 @@ def list_payroll_periods(
 
 
 @router.post("/periods", response_model=PayrollPeriodOut, status_code=status.HTTP_201_CREATED)
-def create_payroll_period(payload: PayrollPeriodCreate, actor: HRDep, db: DbDep):
-    return PayrollViewModel(db).create_period(actor, payload)
+def create_payroll_period(
+    payload: PayrollPeriodCreate,
+    actor: HRDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return PayrollViewModel(db).create_period(actor, payload, meta=meta)
 
 
 @router.post("/periods/{period_id}/calculate", response_model=PayrollRunOut, status_code=status.HTTP_201_CREATED)
@@ -92,13 +102,25 @@ def list_payroll_runs(
 
 
 @router.post("/runs/{run_id}/finalize", response_model=PayrollRunOut)
-def finalize_payroll_run(run_id: UUID, payload: PayrollRunAction, actor: HRDep, db: DbDep):
-    return PayrollViewModel(db).finalize_run(actor, run_id, payload)
+def finalize_payroll_run(
+    run_id: UUID,
+    payload: PayrollRunAction,
+    actor: HRDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return PayrollViewModel(db).finalize_run(actor, run_id, payload, meta=meta)
 
 
 @router.post("/periods/{period_id}/mark-paid", response_model=PayrollPeriodOut)
-def mark_payroll_paid(period_id: UUID, payload: PayrollRunAction, actor: HRDep, db: DbDep):
-    return PayrollViewModel(db).mark_paid(actor, period_id, payload)
+def mark_payroll_paid(
+    period_id: UUID,
+    payload: PayrollRunAction,
+    actor: HRDep,
+    db: DbDep,
+    meta: RequestMetaDep,
+):
+    return PayrollViewModel(db).mark_paid(actor, period_id, payload, meta=meta)
 
 
 @router.get("/payslips", response_model=list[PayslipOut])

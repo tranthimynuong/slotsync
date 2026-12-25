@@ -1,9 +1,9 @@
 from calendar import monthrange
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -14,7 +14,7 @@ from app.core.time import now_utc, to_vn
 from app.models.enums import AuditScope, UserRole
 from app.models.hr import Employee
 from app.models.identity import User
-from app.models.operations import AuditLog, IdempotencyKey
+from app.models.operations import AuditLog
 from app.models.payroll import (
     AttendanceAdjustment,
     CompensationTerm,
@@ -26,6 +26,7 @@ from app.models.payroll import (
     TimesheetLine,
     TimesheetPeriod,
 )
+from app.repositories.ops_repo import OperationsRepository
 from app.repositories.payroll_repo import PayrollRepository
 from app.scheduling.payroll_engine import (
     CompensationSlice,
@@ -46,6 +47,7 @@ class PayrollViewModel:
     def __init__(self, db: Session) -> None:
         self.db = db
         self.payroll_repo = PayrollRepository(db)
+        self.ops_repo = OperationsRepository(db)
 
     def my_accrual(self, actor: User) -> EmployeeAccrualOut:
         emp = self.db.scalar(select(Employee).where(Employee.user_id == actor.id))
@@ -131,7 +133,12 @@ class PayrollViewModel:
             employee_id=employee_id, limit=limit, offset=offset
         )
 
-    def create_compensation_term(self, actor: User, payload: CompensationTermCreate) -> CompensationTerm:
+    def create_compensation_term(
+        self,
+        actor: User,
+        payload: CompensationTermCreate,
+        meta: RequestMeta | None = None,
+    ) -> CompensationTerm:
         self._require_hr(actor)
         if not self.db.get(Employee, payload.employee_id):
             raise NotFoundError("Không tìm thấy nhân viên.")
@@ -149,6 +156,9 @@ class PayrollViewModel:
             entity_type="compensation_term",
             entity_id=row.id,
             after_state={"employee_id": str(row.employee_id), "effective_from": row.effective_from.isoformat()},
+            request_id=meta.request_id if meta else None,
+            ip_address=meta.ip_address if meta else None,
+            user_agent=meta.user_agent if meta else None,
         ))
         self.db.commit()
         self.db.refresh(row)
@@ -164,7 +174,12 @@ class PayrollViewModel:
         self._require_hr(actor)
         return self.payroll_repo.list_periods(limit=limit, offset=offset)
 
-    def create_period(self, actor: User, payload: PayrollPeriodCreate) -> PayrollPeriod:
+    def create_period(
+        self,
+        actor: User,
+        payload: PayrollPeriodCreate,
+        meta: RequestMeta | None = None,
+    ) -> PayrollPeriod:
         self._require_hr(actor)
         ts = self.db.get(TimesheetPeriod, payload.timesheet_period_id)
         if not ts:
@@ -193,6 +208,18 @@ class PayrollViewModel:
             created_by=actor.id,
         )
         self.db.add(row)
+        self.db.flush()
+        self.db.add(AuditLog(
+            actor_user_id=actor.id,
+            audit_scope=AuditScope.PAYROLL,
+            action="PAYROLL_PERIOD_CREATED",
+            entity_type="payroll_period",
+            entity_id=row.id,
+            after_state={"period_month": row.period_month.isoformat()},
+            request_id=meta.request_id if meta else None,
+            ip_address=meta.ip_address if meta else None,
+            user_agent=meta.user_agent if meta else None,
+        ))
         self.db.commit()
         self.db.refresh(row)
         return row
@@ -205,24 +232,17 @@ class PayrollViewModel:
         meta: RequestMeta | None = None,
     ) -> PayrollRun:
         self._require_hr(actor)
-        idem_endpoint = f"POST:/api/v1/payroll/periods/{period_id}/calculate"
+        idem_route = f"payroll/periods/{period_id}/calculate"
         idem_hash = sha256_hex(f"{period_id}:{run_kind}")
-        if meta and meta.idempotency_key:
-            existing_idem = self.db.scalar(
-                select(IdempotencyKey).where(
-                    IdempotencyKey.user_id == actor.id,
-                    IdempotencyKey.endpoint == idem_endpoint,
-                    IdempotencyKey.key == meta.idempotency_key,
-                )
-            )
-            if existing_idem is not None:
-                if existing_idem.request_hash != idem_hash:
-                    raise ConflictError("Idempotency-Key đã được dùng cho tham số khác.")
-                run_id = (existing_idem.response_body or {}).get("run_id")
-                if run_id:
-                    found = self.payroll_repo.get_run(UUID(run_id))
-                    if found is not None:
-                        return found
+        idem_key = meta.idempotency_key if meta else None
+        previous = self.ops_repo.find_idempotency(actor.id, idem_route, idem_key, idem_hash)
+        if previous is not None:
+            run_id = (previous.response_body or {}).get("run_id")
+            if run_id:
+                found = self.payroll_repo.get_run(UUID(str(run_id)))
+                if found is not None:
+                    return found
+            raise ConflictError("Đợt tính lương trước đó không còn tồn tại.")
 
         period = self.payroll_repo.get_period(period_id, for_update=True)
         if not period:
@@ -440,18 +460,9 @@ class PayrollViewModel:
         run.total_employer_insurance = total_empr_ins
         period.revision += 1
 
-        if meta and meta.idempotency_key:
-            self.db.add(
-                IdempotencyKey(
-                    user_id=actor.id,
-                    endpoint=idem_endpoint,
-                    key=meta.idempotency_key,
-                    request_hash=idem_hash,
-                    response_status=201,
-                    response_body={"run_id": str(run.id)},
-                    expires_at=now_utc() + timedelta(hours=24),
-                )
-            )
+        self.ops_repo.save_idempotency(
+            actor.id, idem_route, idem_key, idem_hash, 201, {"run_id": str(run.id)}
+        )
 
         self.db.add(
             AuditLog(
@@ -461,6 +472,9 @@ class PayrollViewModel:
                 entity_type="payroll_run",
                 entity_id=run.id,
                 after_state={"run_no": run.run_no, "total_gross": str(total_gross), "total_net": str(total_net)},
+                request_id=meta.request_id if meta else None,
+                ip_address=meta.ip_address if meta else None,
+                user_agent=meta.user_agent if meta else None,
             )
         )
         self.db.commit()
@@ -471,8 +485,26 @@ class PayrollViewModel:
         self._require_hr(actor)
         return self.payroll_repo.list_runs(period_id, limit=limit, offset=offset)
 
-    def finalize_run(self, actor: User, run_id: UUID, payload: PayrollRunAction) -> PayrollRun:
+    def finalize_run(
+        self,
+        actor: User,
+        run_id: UUID,
+        payload: PayrollRunAction,
+        meta: RequestMeta | None = None,
+    ) -> PayrollRun:
         self._require_hr(actor)
+        idem_route = f"payroll/runs/{run_id}/finalize"
+        idem_hash = sha256_hex(f"{run_id}:{payload.revision}:{payload.note or ''}")
+        idem_key = meta.idempotency_key if meta else None
+        previous = self.ops_repo.find_idempotency(actor.id, idem_route, idem_key, idem_hash)
+        if previous is not None:
+            found_id = (previous.response_body or {}).get("run_id")
+            if found_id:
+                found = self.payroll_repo.get_run(UUID(str(found_id)))
+                if found is not None:
+                    return found
+            raise ConflictError("Đợt lương trước đó không còn tồn tại.")
+
         run = self.payroll_repo.get_run(run_id, for_update=True)
         if not run:
             raise NotFoundError("Không tìm thấy đợt tính lương.")
@@ -495,23 +527,24 @@ class PayrollViewModel:
         period.finalized_at = now
         period.revision += 1
 
-        payslips = list(self.db.scalars(select(Payslip).where(Payslip.payroll_run_id == run.id)))
-        for ps in payslips:
-            ps.status = "FINALIZED"
+        self.db.execute(
+            update(Payslip).where(Payslip.payroll_run_id == run.id).values(status="FINALIZED")
+        )
 
         adj_ids = (run.input_snapshot or {}).get("post_lock_adjustment_ids") or []
         if run.run_kind == "ADJUSTMENT" and adj_ids:
-            adjs = list(
-                self.db.scalars(
-                    select(AttendanceAdjustment).where(
-                        AttendanceAdjustment.id.in_([UUID(x) for x in adj_ids]),
-                        AttendanceAdjustment.applied_period_id.is_(None),
-                    )
+            self.db.execute(
+                update(AttendanceAdjustment)
+                .where(
+                    AttendanceAdjustment.id.in_([UUID(x) for x in adj_ids]),
+                    AttendanceAdjustment.applied_period_id.is_(None),
                 )
+                .values(applied_period_id=period.timesheet_period_id)
             )
-            for adj in adjs:
-                adj.applied_period_id = period.timesheet_period_id
 
+        self.ops_repo.save_idempotency(
+            actor.id, idem_route, idem_key, idem_hash, 200, {"run_id": str(run.id)}
+        )
         self.db.add(
             AuditLog(
                 actor_user_id=actor.id,
@@ -520,14 +553,37 @@ class PayrollViewModel:
                 entity_type="payroll_run",
                 entity_id=run.id,
                 after_state={"status": "FINALIZED", "total_net": str(run.total_net)},
+                request_id=meta.request_id if meta else None,
+                ip_address=meta.ip_address if meta else None,
+                user_agent=meta.user_agent if meta else None,
             )
         )
         self.db.commit()
         self.db.refresh(run)
         return run
 
-    def mark_paid(self, actor: User, period_id: UUID, payload: PayrollRunAction) -> PayrollPeriod:
+    def mark_paid(
+        self,
+        actor: User,
+        period_id: UUID,
+        payload: PayrollRunAction,
+        meta: RequestMeta | None = None,
+    ) -> PayrollPeriod:
         self._require_hr(actor)
+        idem_route = f"payroll/periods/{period_id}/mark-paid"
+        idem_hash = sha256_hex(
+            f"{period_id}:{payload.revision}:{(payload.payment_reference or '').strip()}:{payload.note or ''}"
+        )
+        idem_key = meta.idempotency_key if meta else None
+        previous = self.ops_repo.find_idempotency(actor.id, idem_route, idem_key, idem_hash)
+        if previous is not None:
+            found_id = (previous.response_body or {}).get("period_id")
+            if found_id:
+                found = self.payroll_repo.get_period(UUID(str(found_id)))
+                if found is not None:
+                    return found
+            raise ConflictError("Kỳ lương trước đó không còn tồn tại.")
+
         period = self.payroll_repo.get_period(period_id, for_update=True)
         if not period:
             raise NotFoundError("Không tìm thấy kỳ lương.")
@@ -554,12 +610,17 @@ class PayrollViewModel:
             )
         )
         run_ids = [r.id for r in final_runs]
-        for run in final_runs:
-            run.status = "PAID"
         if run_ids:
-            for ps in self.db.scalars(select(Payslip).where(Payslip.payroll_run_id.in_(run_ids))):
-                ps.status = "PAID"
+            self.db.execute(
+                update(PayrollRun).where(PayrollRun.id.in_(run_ids)).values(status="PAID")
+            )
+            self.db.execute(
+                update(Payslip).where(Payslip.payroll_run_id.in_(run_ids)).values(status="PAID")
+            )
 
+        self.ops_repo.save_idempotency(
+            actor.id, idem_route, idem_key, idem_hash, 200, {"period_id": str(period.id)}
+        )
         self.db.add(
             AuditLog(
                 actor_user_id=actor.id,
@@ -568,6 +629,9 @@ class PayrollViewModel:
                 entity_type="payroll_period",
                 entity_id=period.id,
                 after_state={"status": "PAID", "payment_reference": period.payment_reference},
+                request_id=meta.request_id if meta else None,
+                ip_address=meta.ip_address if meta else None,
+                user_agent=meta.user_agent if meta else None,
             )
         )
         self.db.commit()

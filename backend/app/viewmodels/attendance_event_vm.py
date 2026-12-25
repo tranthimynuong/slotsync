@@ -16,6 +16,8 @@ from app.models.identity import User
 from app.models.operations import AuditLog
 from app.models.payroll import AttendanceEvent, EmploymentTerm, TimesheetPeriod
 from app.repositories.attendance_repo import AttendanceRepository
+from app.repositories.ops_repo import OperationsRepository
+from app.scheduling.fingerprint import compute_data_fingerprint
 from app.schemas.attendance import (
     AttendanceEventCreate,
     EmploymentTermCreate,
@@ -37,6 +39,7 @@ class AttendanceEventViewModel:
     ) -> None:
         self.db = db
         self.att_repo = AttendanceRepository(db)
+        self.ops_repo = OperationsRepository(db)
         self._scope = scope_fn
         self._lock_open_period = lock_open_period_fn
 
@@ -57,7 +60,12 @@ class AttendanceEventViewModel:
             raise ForbiddenError("Chỉ HR hoặc chính nhân viên mới được xem điều khoản hợp đồng.")
         return self.att_repo.list_employment_terms(employee_id=employee_id, limit=limit, offset=offset)
 
-    def create_employment_term(self, actor: User, payload: EmploymentTermCreate) -> EmploymentTerm:
+    def create_employment_term(
+        self,
+        actor: User,
+        payload: EmploymentTermCreate,
+        meta: RequestMeta | None = None,
+    ) -> EmploymentTerm:
         if actor.role != UserRole.HR:
             raise ForbiddenError("Chỉ HR mới được cấu hình điều khoản nhân sự.")
         if not self.db.get(Employee, payload.employee_id):
@@ -77,13 +85,21 @@ class AttendanceEventViewModel:
                 entity_type="employment_term",
                 entity_id=row.id,
                 after_state={"employee_id": str(row.employee_id), "effective_from": row.effective_from.isoformat()},
+                request_id=meta.request_id if meta else None,
+                ip_address=meta.ip_address if meta else None,
+                user_agent=meta.user_agent if meta else None,
             )
         )
         self.db.commit()
         self.db.refresh(row)
         return row
 
-    def create_event(self, actor: User, payload: AttendanceEventCreate) -> AttendanceEvent:
+    def create_event(
+        self,
+        actor: User,
+        payload: AttendanceEventCreate,
+        meta: RequestMeta | None = None,
+    ) -> AttendanceEvent:
         if actor.role != UserRole.HR:
             raise ForbiddenError("Chỉ HR mới được ghi nhận/import sự kiện chấm công gốc.")
         if not self.db.get(Employee, payload.employee_id):
@@ -110,6 +126,9 @@ class AttendanceEventViewModel:
                     "source": row.source,
                     "device_code": row.device_code,
                 },
+                request_id=meta.request_id if meta else None,
+                ip_address=meta.ip_address if meta else None,
+                user_agent=meta.user_agent if meta else None,
             )
         )
         self.db.commit()
@@ -153,6 +172,14 @@ class AttendanceEventViewModel:
         """HR bulk import for fingerprint time-clock logs (DEVICE/IMPORT_CSV) with idempotent deduplication."""
         if actor.role != UserRole.HR:
             raise ForbiddenError("Chỉ HR mới được nhập dữ liệu máy chấm công vân tay.")
+
+        idem_key = meta.idempotency_key if meta else None
+        request_hash = compute_data_fingerprint(payload.model_dump(mode="json"))
+        previous = self.ops_repo.find_idempotency(
+            actor.id, "attendance/events/import", idem_key, request_hash
+        )
+        if previous is not None:
+            return FingerprintImportResult.model_validate(previous.response_body)
 
         req_emp_ids = {row.employee_id for row in payload.events if row.employee_id is not None}
         req_emp_codes = {row.emp_code.strip().upper() for row in payload.events if row.emp_code}
@@ -266,10 +293,18 @@ class AttendanceEventViewModel:
                 user_agent=meta.user_agent if meta else None,
             )
         )
-        self.db.commit()
-
-        return FingerprintImportResult(
+        result = FingerprintImportResult(
             imported_count=imported_count,
             skipped_duplicates=skipped_duplicates,
             errors=errors,
         )
+        self.ops_repo.save_idempotency(
+            actor.id,
+            "attendance/events/import",
+            idem_key,
+            request_hash,
+            201,
+            result.model_dump(mode="json"),
+        )
+        self.db.commit()
+        return result
